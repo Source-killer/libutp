@@ -532,6 +532,8 @@ struct UTPSocket {
 	bool fast_timeout:1;
 	// A tail loss probe went out since the peer last acknowledged a packet
 	bool probe_sent:1;
+	// A timeout shrank the window and the peer has acknowledged nothing since
+	bool timeout_undo_pending:1;
 	// The RTT has been sampled (rtt is 0 on links faster than a millisecond)
 	bool got_rtt:1;
 
@@ -667,6 +669,12 @@ struct UTPSocket {
 	// the slow-start threshold, in bytes
 	size_t ssthresh;
 
+	// The congestion state before the last timeout, restored if it proves spurious
+	size_t undo_max_window;
+	bool undo_slow_start;
+
+	void undo_spurious_timeout(int acks);
+
 	void log(int level, char const *fmt, ...)
 	{
 		va_list va;
@@ -718,6 +726,13 @@ struct UTPSocket {
 	}
 
 	void resend_lost_packets(uint16 reported_end);
+
+	// The shortest round trip seen recently, in milliseconds
+	uint shortest_rtt() const
+	{
+		return rtt_hist.delay_base_initialized ? rtt_hist.delay_base : rtt;
+	}
+
 	// If we can, decay max window, returns true if we actually did so
 	void maybe_decay_win(uint64 current_ms)
 	{
@@ -1501,6 +1516,14 @@ void UTPSocket::check_timeouts()
 					// don't set it any lower than the packet size though
 					max_window = std::max<size_t>(max_window * 2 / 3, size_t(packet_size));
 				} else {
+					// The first timeout of these packets may be spurious: a delay spike, not a
+					// loss. Keep the state it replaces, for the first ACK to judge.
+					timeout_undo_pending = retransmit_count == 0 && cur_window_packets > 0;
+					if (retransmit_count == 0) {
+						undo_max_window = max_window;
+						undo_slow_start = slow_start;
+					}
+
 					// our delay was so high that our congestion window
 					// was shrunk below one packet, preventing us from
 					// sending anything for one time-out period. Now, reset
@@ -1693,6 +1716,36 @@ void UTPSocket::mtu_reset()
 // 0: the packet was acked.
 // 1: it means that the packet had already been acked
 // 2: the packet has not been sent yet
+// Judges the last timeout by the first ACK after it that acknowledges anything. The timeout was
+// spurious, a delay spike and not a loss, if that ACK covers the oldest packet less than a round trip
+// after the timeout resent it: it answers a copy sent before the timeout, the original or a tail loss
+// probe (the test ack_packet() makes, RFC 8985 step 2). Then the window from before the timeout comes
+// back, and the packets the timeout marked lost count as in flight again, so they are not resent
+// (the Eifel response, RFC 4015).
+void UTPSocket::undo_spurious_timeout(int acks)
+{
+	timeout_undo_pending = false;
+
+	// A selective ACK without the oldest packet: it is missing
+	if (acks == 0) return;
+
+	const OutgoingPacket *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
+	if (oldest == NULL || oldest->transmissions < 2
+		|| utp_call_get_microseconds(this->ctx, this) - oldest->time_sent >= uint64(shortest_rtt()) * 1000U)
+		return;
+
+	log(UTP_LOG_NORMAL, "Spurious timeout. max_window:%u -> %u", (uint)max_window, (uint)undo_max_window);
+	max_window = undo_max_window;
+	slow_start = undo_slow_start;
+	fast_timeout = false;
+	for (int i = 0; i < cur_window_packets; ++i) {
+		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
+		if (pkt == NULL || !pkt->need_resend) continue;
+		pkt->need_resend = false;
+		cur_window += pkt->payload;
+	}
+}
+
 int UTPSocket::ack_packet(uint16 seq)
 {
 	OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq);
@@ -1725,9 +1778,8 @@ int UTPSocket::ack_packet(uint16 seq)
 
 	// An ACK that comes less than a round trip after a resend answers an earlier copy, so the
 	// resend's send time says nothing about what the peer has received (RFC 8985, step 2).
-	const uint min_rtt = rtt_hist.delay_base_initialized ? rtt_hist.delay_base : rtt;
 	if (pkt->transmissions == 1
-		|| utp_call_get_microseconds(this->ctx, this) - pkt->time_sent >= uint64(min_rtt) * 1000U)
+		|| utp_call_get_microseconds(this->ctx, this) - pkt->time_sent >= uint64(shortest_rtt()) * 1000U)
 		latest_acked_send_time = std::max(latest_acked_send_time, pkt->time_sent);
 	outbuf.put(seq, NULL);
 
@@ -2395,6 +2447,10 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		// and fast_resend_seq_nr <= ack_nr + 1
 		//    resend ack_nr + 1
 		// also call maybe_decay_win()
+	}
+
+	if (conn->timeout_undo_pending && (acks > 0 || selack_ptr != NULL)) {
+		conn->undo_spurious_timeout(acks);
 	}
 
 	// figure out how many bytes were acked
@@ -3069,6 +3125,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->got_fin				= false;
 	conn->fast_timeout			= false;
 	conn->probe_sent			= false;
+	conn->timeout_undo_pending	= false;
 	conn->got_rtt				= false;
 	conn->last_acked			= 0;
 	conn->latest_acked_send_time	= 0;
