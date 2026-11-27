@@ -903,8 +903,10 @@ struct UTPSocket {
 	// Mark the socket writable if the window has room again
 	void notify_writable();
 	// the most bytes in flight: the congestion window, the peer's receive
-	// window and opt_sndbuf
-	size_t max_send() const { return std::min({ max_window, opt_sndbuf, max_window_user }); }
+	// window and opt_sndbuf. Not std::min() over an initializer list: that puts
+	// the values in an array on the stack, and GCC then keeps is_full() out of line.
+	// NOLINTNEXTLINE(modernize-min-max-use-initializer-list)
+	size_t max_send() const { return std::min(std::min(max_window, opt_sndbuf), max_window_user); }
 	// The smoothed round trip time in ms, rounded, for the RTO and the logs
 	uint rtt_ms() const { return (uint)((rtt_us + 500) / 1000); }
 	bool flush_packets();
