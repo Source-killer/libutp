@@ -185,16 +185,6 @@ uint32 utp_call_get_random(utp_context *ctx, utp_socket *socket)
 	return (uint32)ctx->callbacks[UTP_GET_RANDOM](&args);
 }
 
-size_t utp_call_get_read_buffer_size(utp_context *ctx, utp_socket *socket)
-{
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_GET_READ_BUFFER_SIZE]) return 0;
-	args.callback_type = UTP_GET_READ_BUFFER_SIZE;
-	args.context = ctx;
-	args.socket = socket;
-	return (size_t)ctx->callbacks[UTP_GET_READ_BUFFER_SIZE](&args);
-}
-
 void utp_call_log(utp_context *ctx, utp_socket *socket, const byte *buf)
 {
 	utp_callback_arguments args;
@@ -204,20 +194,5 @@ void utp_call_log(utp_context *ctx, utp_socket *socket, const byte *buf)
 	args.socket = socket;
 	args.buf = buf;
 	ctx->callbacks[UTP_LOG](&args);
-}
-
-void utp_call_sendto(utp_context *ctx, utp_socket *socket, const byte *buf, size_t len, const struct sockaddr *address, socklen_t address_len, uint32 flags)
-{
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_SENDTO]) return;
-	args.callback_type = UTP_SENDTO;
-	args.context = ctx;
-	args.socket = socket;
-	args.buf = buf;
-	args.len = len;
-	args.address = address;
-	args.address_len = address_len;
-	args.flags = flags;
-	ctx->callbacks[UTP_SENDTO](&args);
 }
 

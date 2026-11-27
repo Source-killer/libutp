@@ -382,7 +382,7 @@ void SizableCircularBuffer::grow(size_t item, size_t index)
 // into account. if lhs is close to UINT_MAX and rhs
 // is close to 0, lhs is assumed to have wrapped and
 // considered smaller
-bool wrapping_compare_less(uint32 lhs, uint32 rhs, uint32 mask)
+static inline bool wrapping_compare_less(uint32 lhs, uint32 rhs, uint32 mask)
 {
 	// distance walking from lhs to rhs, downwards
 	const uint32 dist_down = (lhs - rhs) & mask;
@@ -921,7 +921,9 @@ struct UTPSocket {
 	void selective_ack(uint base, const byte *mask, byte len, uint64 now, uint32 peer_time, uint32 peer_reply_micro);
 	bool resend_lost(uint16 v, OutgoingPacket *pkt);
 	int apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt);
-	size_t get_packet_size() const;
+	// returns the max number of bytes of payload the uTP
+	// connection is allowed to send
+	size_t get_packet_size() const { return mtu_floor - get_header_size(); }
 };
 
 static void removeSocketFromAckList(UTPSocket *conn)
@@ -2794,13 +2796,6 @@ static void utp_register_recv_packet(UTPSocket *conn, size_t len)
 		} else
 			conn->ctx->context_stats._nraw_recv[PACKET_SIZE_HUGE_BUCKET]++;
 	}
-}
-
-// returns the max number of bytes of payload the uTP
-// connection is allowed to send
-size_t UTPSocket::get_packet_size() const
-{
-	return mtu_floor - get_header_size();
 }
 
 // Walks the extension chain of a packet of `len` bytes, at least a header. Returns where the
