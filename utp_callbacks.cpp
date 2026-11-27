@@ -140,24 +140,38 @@ uint16 utp_call_get_udp_overhead(utp_context *ctx, utp_socket *socket, const str
 	return (uint16)ctx->callbacks[UTP_GET_UDP_OVERHEAD](&args);
 }
 
+// A time set by utp_context_set_time() may be ahead of the clock. Until the clock catches up, a
+// read returns the latest time handed out, so libutp's clock does not go back. A step back of half
+// the 32-bit range or more is a wrapping counter, such as GetTickCount(), and passes through.
+uint64 utp_clock_floor(uint64 now, uint64 *last, bool *floor)
+{
+	if (*floor && now < *last && *last - now < 0x80000000ULL)
+		return *last;
+	*floor = false;
+	*last = now;
+	return now;
+}
+
 uint64 utp_call_get_milliseconds(utp_context *ctx, utp_socket *socket)
 {
+	if (ctx->time_held) return ctx->fixed_time_ms;
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_GET_MILLISECONDS]) return 0;
 	args.callback_type = UTP_GET_MILLISECONDS;
 	args.context = ctx;
 	args.socket = socket;
-	return ctx->callbacks[UTP_GET_MILLISECONDS](&args);
+	return utp_clock_floor(ctx->callbacks[UTP_GET_MILLISECONDS](&args), &ctx->last_time_ms, &ctx->floor_ms);
 }
 
 uint64 utp_call_get_microseconds(utp_context *ctx, utp_socket *socket)
 {
+	if (ctx->time_held) return ctx->fixed_time_us;
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_GET_MICROSECONDS]) return 0;
 	args.callback_type = UTP_GET_MICROSECONDS;
 	args.context = ctx;
 	args.socket = socket;
-	return ctx->callbacks[UTP_GET_MICROSECONDS](&args);
+	return utp_clock_floor(ctx->callbacks[UTP_GET_MICROSECONDS](&args), &ctx->last_time_us, &ctx->floor_us);
 }
 
 uint32 utp_call_get_random(utp_context *ctx, utp_socket *socket)
