@@ -5,8 +5,8 @@
 // Two links:
 // - In memory (default): libutp's sendto callback queues the packet, and the loop hands it to the other
 //   context once the link's delay has passed. No syscalls, so a profile shows libutp's own cost. The link
-//   can add delay, loss, reordering, a bottleneck and rate steps; each packet goes through them in
-//   that order: loss, bottleneck and delay, reordering.
+//   can add delay, loss, reordering, a bottleneck, rate steps and a path MTU; each packet goes through
+//   them in that order: MTU, loss, bottleneck and delay, reordering.
 // - UDP (--udp): two sockets on 127.0.0.1. Like Retransmission's
 //   tr-udp.cc, --mmsg batches sends and reads with sendmmsg()/recvmmsg(), --gso sends runs of same-size
 //   datagrams as one UDP_SEGMENT message, and --gro lets the kernel coalesce reads. Run it under
@@ -66,6 +66,7 @@ namespace
 using Clock = std::chrono::steady_clock;
 
 constexpr size_t Batch = 64; // datagrams per sendmmsg()/recvmmsg(), and segments per GSO message
+constexpr size_t IpUdpHeaders = 20 + 8; // IPv4: the links carry sockaddr_in peers only
 
 // ---------------------------------------------------------------------------------------------------
 // Options
@@ -104,6 +105,8 @@ struct Options
     std::vector<std::pair<double, double>> rate_steps; // (seconds after the start, bytes per ns), ascending
     std::chrono::nanoseconds queue_limit{ std::chrono::milliseconds(100) };
     size_t queue_packets = 0;
+    size_t path_mtu = 0; // 0: no limit
+    bool icmp = false;
     // UDP link
     bool udp = false;
     bool mmsg = false;
@@ -113,6 +116,8 @@ struct Options
     Span span = Span::Rule;
     uint16_t port = 0; // --udp: 0 binds free ports
     // libutp
+    uint64_t udp_mtu = 0; // 0: libutp's default
+    bool log_mtu = false;
     bool hold_time = false;
     // output
     int sample_ms = 0;
@@ -205,6 +210,17 @@ OptionSpec const options[] = {
     { "--queue-packets", "N", Scope::Memory, "--rate-mbit|--rate-steps",
       "drop-tail when N packets wait at the bottleneck (netem's limit), instead of --queue-ms",
       NUM(o.queue_packets = static_cast<size_t>(v)) },
+    { "--path-mtu", "N>28", Scope::Memory, nullptr,
+      "the link's IP MTU: drop a datagram whose UDP payload is over N - 28 (adds mtu_drops icmp max_datagram)",
+      [](Options& o, char const* a)
+      {
+          double v = 0;
+          o.path_mtu = number(a, v) ? static_cast<size_t>(v) : 0;
+          return o.path_mtu > IpUdpHeaders;
+      } },
+    { "--icmp", nullptr, Scope::Memory, "--path-mtu",
+      "report each such drop to the sender, as ICMP \"fragmentation needed\" with next-hop MTU N would",
+      FLAG(o.icmp = true) },
     { "--udp", nullptr, Scope::Any, nullptr, "two UDP sockets instead of the in-memory link", FLAG(o.udp = true) },
     { "--mmsg", nullptr, Scope::Udp, nullptr, "send and read up to 64 datagrams per sendmmsg()/recvmmsg()",
       FLAG(o.mmsg = true) },
@@ -225,6 +241,10 @@ OptionSpec const options[] = {
       } },
     { "--port", "P", Scope::Udp, nullptr, "the receiver's UDP port; the sender's is P + 1 (default: free ports)",
       NUM(o.port = static_cast<uint16_t>(v)) },
+    { "--udp-mtu", "N", Scope::Any, nullptr, "what UTP_GET_UDP_MTU returns (libutp's default: 1402 for IPv4)",
+      NUM(o.udp_mtu = static_cast<uint64_t>(v)) },
+    { "--log-mtu", nullptr, Scope::Any, nullptr, "print libutp's MTU search lines to stderr, prefixed snd/rcv",
+      FLAG(o.log_mtu = true) },
     { "--hold-time", nullptr, Scope::Any, nullptr,
       "one clock reading per drain, through utp_context_hold_time() (a libutp that has it)",
       FLAG(o.hold_time = true) },
@@ -423,12 +443,14 @@ constexpr int StableBuffer = 4; // UTP_UDP_STABLE_BUFFER, where libutp has it (d
 
 struct Peer
 {
-    explicit Peer(int side_)
+    Peer(int side_, char const* tag_)
         : side(side_)
+        , tag(tag_)
     {
     }
 
     int const side; // 0: sender, 1: receiver (an index into the per-side options)
+    char const* const tag; // for --log-mtu
     utp_context* ctx = nullptr;
     sockaddr_in addr = {};
     Peer* other = nullptr;
@@ -444,6 +466,13 @@ struct Peer
     {
         before_free();
         utp_process_udp(ctx, buf, len, from(), sizeof(sockaddr_in));
+        after_call();
+    }
+
+    void process_icmp(unsigned char const* buf, size_t len, uint16 next_hop_mtu)
+    {
+        before_free();
+        utp_process_icmp_fragmentation(ctx, buf, len, from(), sizeof(sockaddr_in), next_hop_mtu);
         after_call();
     }
 
@@ -519,8 +548,8 @@ private:
     }
 };
 
-Peer sender{ 0 };
-Peer receiver{ 1 };
+Peer sender{ 0, "snd" };
+Peer receiver{ 1, "rcv" };
 utp_socket* send_sock = nullptr;
 
 // A callback's peer
@@ -583,6 +612,17 @@ uint64 on_error(utp_callback_arguments* a)
     std::exit(1);
 }
 
+uint64 on_log(utp_callback_arguments* a)
+{
+    std::fprintf(stderr, "%s %s\n", peer_of(a->context).tag, reinterpret_cast<char const*>(a->buf));
+    return 0;
+}
+
+uint64 on_get_udp_mtu(utp_callback_arguments* /*a*/)
+{
+    return opt.udp_mtu;
+}
+
 uint64 read_buffer_size(utp_callback_arguments* /*a*/)
 {
     return 0; // on_read consumes everything at once
@@ -606,6 +646,15 @@ void open_peer(Peer& peer, Peer& other, uint16_t port)
     {
         utp_context_set_option(ctx, UTP_SNDBUF, opt.window);
         utp_context_set_option(ctx, UTP_RCVBUF, opt.window);
+    }
+    if (opt.udp_mtu > 0)
+    {
+        utp_set_callback(ctx, UTP_GET_UDP_MTU, &on_get_udp_mtu);
+    }
+    if (opt.log_mtu)
+    {
+        utp_set_callback(ctx, UTP_LOG, &on_log);
+        utp_context_set_option(ctx, UTP_LOG_MTU, 1);
     }
 }
 
@@ -749,6 +798,11 @@ struct Direction
     std::atomic<uint64_t> drops{ 0 }; // loss, bottleneck and a full ring; the sampler reads it
     std::deque<Held> held; // --reorder-percent: oldest first
     uint64_t reordered = 0;
+    // --path-mtu
+    uint64_t mtu_drops = 0;
+    size_t max_datagram = 0; // largest datagram the link carried
+    std::vector<Packet> icmp; // --icmp: dropped datagrams to report back to the sender
+    uint64_t icmp_count = 0;
 };
 
 class MemoryLink final : public Link
@@ -768,6 +822,18 @@ public:
         Peer& to = *from.other;
         Direction& d = dir_[to.side];
         size_t const len = a->len;
+        if (opt.path_mtu > 0 && len + IpUdpHeaders > opt.path_mtu)
+        {
+            ++d.mtu_drops;
+            if (opt.icmp)
+            {
+                Packet& q = d.icmp.emplace_back(); // the ICMP quotes the start of the datagram
+                q.len = std::min<size_t>(len, 64);
+                std::memcpy(q.buf.data(), a->buf, q.len);
+            }
+            return;
+        }
+        d.max_datagram = std::max(d.max_datagram, len);
         if (opt.loss > 0 && std::uniform_real_distribution<>(0, 100)(d.rng) < opt.loss)
         {
             count(d.drops);
@@ -816,6 +882,13 @@ public:
 
     void receive(Peer& peer) override
     {
+        Direction& back = dir_[peer.other->side]; // the ICMP for what this peer sent
+        for (Packet const& q : back.icmp)
+        {
+            peer.process_icmp(q.buf.data(), q.len, static_cast<uint16>(opt.path_mtu));
+            ++back.icmp_count;
+        }
+        back.icmp.clear();
         Ring& inbox = dir_[peer.side].inbox;
         auto const now = Clock::now();
         while (!inbox.empty() && inbox.front().deliver_at <= now)
@@ -922,6 +995,13 @@ public:
         if (opt.reorder > 0)
         {
             std::printf(" reordered %llu", static_cast<unsigned long long>(dir_[0].reordered + dir_[1].reordered));
+        }
+        if (opt.path_mtu > 0 || opt.udp_mtu > 0)
+        {
+            std::printf(" mtu_drops %llu icmp %llu max_datagram %zu",
+                        static_cast<unsigned long long>(dir_[0].mtu_drops + dir_[1].mtu_drops),
+                        static_cast<unsigned long long>(dir_[0].icmp_count + dir_[1].icmp_count),
+                        dir_[receiver.side].max_datagram);
         }
     }
 

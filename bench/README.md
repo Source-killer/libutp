@@ -29,8 +29,9 @@ Each variant is built in a temporary worktree. libutp is linked statically with 
 | `--reorder-percent P [--reorder-gap N]` | hold P% of packets back until the next N (default 3) packets in that direction have passed them |
 | `--rate-mbit R [--queue-ms Q \| --queue-packets N]` | a drop-tail bottleneck on the data direction |
 | `--rate-steps "T:R,..."` | change the bottleneck rate during the run |
+| `--path-mtu N [--icmp]` | drop datagrams bigger than an N-byte IP MTU, optionally reporting each as ICMP |
 
-Each packet meets them in that order: loss, bottleneck and delay, reordering. A choking
+Each packet meets them in that order: MTU, loss, bottleneck and delay, reordering. A choking
 bottleneck, e.g. 60, 15 and 4 Mbit/s for 30 s each: `--rate-steps 0:60,30:15,60:4,90:60,120:15`.
 
 **UDP sockets (`--udp`).** Two sockets on 127.0.0.1, on free ports unless `--port` says otherwise. `--mmsg`, `--gso` and `--gro` batch the sends and reads the way a client using `sendmmsg`, `UDP_SEGMENT` and `UDP_GRO` would. Delay, loss and reordering then come from netem:
@@ -64,6 +65,7 @@ utp-bench link memory mib 188 wall_s 5.001 MiB/s 37.7 cpu_s 0.31 cpu_s/GiB 1.672
 - `--verify` checks every received byte against a pattern derived from its stream offset.
 - `--threads [--cpus A,B]` runs each context on its own pinned thread.
 - `--zerocopy-batch` and `--hold-time` measure libutp send-path experiments. `--hold-time` needs a libutp with `utp_context_hold_time()`, found at run time.
+- `--udp-mtu N` sets what `UTP_GET_UDP_MTU` answers; `--log-mtu` prints libutp's MTU search.
 
 The comment at the top of `utp-bench.cc` describes the design: the two links, threads and the zerocopy rule.
 
