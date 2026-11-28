@@ -362,7 +362,7 @@ void setup(void)
 }
 
 #ifdef __linux__
-void handle_icmp()
+void handle_icmp(void)
 {
 	while (1) {
 		unsigned char vec_buf[4096], ancillary_buf[4096];
