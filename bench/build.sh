@@ -41,7 +41,7 @@ for spec in "$@"; do
     if $shared; then
         for f in $SRCS; do echo "$src/$f.cpp"; done |
             xargs nice -n 19 g++ $FLAGS -fPIC -shared -w -I"$src/include/libutp" -o "$out/libutp.so"
-        nice -n 19 g++ $FLAGS -std=c++17 -I"$src/include" "$B/utp-bench.cc" -L"$out" -lutp \
+        nice -n 19 g++ $FLAGS -std=c++17 -I"$src/include" "$B/utp-bench.cc" -L"$out" -lutp -ldl \
             -Wl,-rpath,"$out" -o "$out/utp-bench"
     else
         for f in $SRCS; do
@@ -49,7 +49,7 @@ for spec in "$@"; do
         done
         wait
         nice -n 19 g++ $FLAGS -flto=auto -std=c++17 -I"$src/include" "$B/utp-bench.cc" "$out"/*.o \
-            -o "$out/utp-bench"
+            -ldl -o "$out/utp-bench"
         rm -f "$out"/*.o
     fi
     echo "$rev ${spec#*=}" > "$out/libutp-rev.txt"

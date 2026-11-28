@@ -26,11 +26,17 @@
 // that both threads write: a race that can only move that clock forward, by at most the gap between two
 // reads.
 //
+// --sender-lib/--receiver-lib run a peer on a shared libutp build (bench/build.sh --shared), loaded with
+// RTLD_LOCAL | RTLD_DEEPBIND so it calls its own internals. Each peer calls libutp only through its own
+// function table. Callback and option numbers come from the utp.h utp-bench was built with, so pair builds
+// whose utp.h enums agree. ASan does not support RTLD_DEEPBIND.
+//
 // Output: one line, "utp-bench link ... " with name/value pairs; --sample-ms adds a CSV time series.
 
 #include <libutp/utp.h>
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <linux/futex.h>
 #include <netinet/in.h>
@@ -58,7 +64,7 @@
 #include <thread>
 #include <vector>
 
-// Present in a libutp that has them (perf/context-time-on-batch-clock); null otherwise.
+// Present in libutps that have them (perf/context-time-on-batch-clock); null otherwise.
 extern "C" int utp_context_hold_time(utp_context* ctx) __attribute__((weak));
 extern "C" void utp_context_clear_time(utp_context* ctx) __attribute__((weak));
 
@@ -122,6 +128,7 @@ struct Options
     uint64_t udp_mtu = 0; // 0: libutp's default
     bool log_mtu = false;
     bool hold_time = false;
+    char const* lib[2] = { nullptr, nullptr }; // shared libutp builds: sender, receiver
     // output
     int sample_ms = 0;
     char const* csv = nullptr;
@@ -274,6 +281,10 @@ OptionSpec const options[] = {
     { "--hold-time", nullptr, Scope::Any, nullptr,
       "one clock reading per drain, through utp_context_hold_time() (a libutp that has it)",
       FLAG(o.hold_time = true) },
+    { "--sender-lib", "SO", Scope::Any, nullptr, "run the sender on this shared libutp (adds sender_lib receiver_lib)",
+      [](Options& o, char const* a) { return (o.lib[0] = a), true; } },
+    { "--receiver-lib", "SO", Scope::Any, nullptr, "run the receiver on this shared libutp",
+      [](Options& o, char const* a) { return (o.lib[1] = a), true; } },
     { "--sample-ms", "MS", Scope::Any, nullptr,
       "a time series every MS ms: rate, CPU, LEDBAT's queueing delay, bottleneck queue, drops",
       NUM(o.sample_ms = static_cast<int>(v)) },
@@ -438,6 +449,49 @@ double ms(std::chrono::nanoseconds d)
 }
 
 // ---------------------------------------------------------------------------------------------------
+// The libutp a peer runs: the one linked in, or a shared build loaded with --sender-lib/--receiver-lib.
+
+#define UTP_BENCH_API(F) \
+    F(init) F(context_set_option) F(set_callback) F(process_udp) F(process_icmp_fragmentation) \
+    F(issue_deferred_acks) F(check_timeouts) F(read_drained) F(write) F(get_delays) F(create_socket) F(connect)
+
+struct UtpApi
+{
+#define UTP_BENCH_FIELD(n) decltype(&utp_##n) n = &utp_##n;
+    UTP_BENCH_API(UTP_BENCH_FIELD)
+#undef UTP_BENCH_FIELD
+    int (*hold_time)(utp_context*) = &utp_context_hold_time; // null where the libutp lacks it
+    void (*clear_time)(utp_context*) = &utp_context_clear_time;
+};
+
+UtpApi load_api(char const* path)
+{
+    void* const lib = dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
+    if (lib == nullptr)
+    {
+        std::fprintf(stderr, "%s\n", dlerror());
+        std::exit(2);
+    }
+    auto sym = [&](char const* name)
+    {
+        void* const f = dlsym(lib, name);
+        if (f == nullptr)
+        {
+            std::fprintf(stderr, "%s: no %s\n", path, name);
+            std::exit(2);
+        }
+        return f;
+    };
+    UtpApi api;
+#define UTP_BENCH_LOAD(n) api.n = reinterpret_cast<decltype(api.n)>(sym("utp_" #n));
+    UTP_BENCH_API(UTP_BENCH_LOAD)
+#undef UTP_BENCH_LOAD
+    api.hold_time = reinterpret_cast<decltype(api.hold_time)>(dlsym(lib, "utp_context_hold_time"));
+    api.clear_time = reinterpret_cast<decltype(api.clear_time)>(dlsym(lib, "utp_context_clear_time"));
+    return api;
+}
+
+// ---------------------------------------------------------------------------------------------------
 // Link: carries datagrams between the two peers. One of MemoryLink or UdpLink, chosen once.
 
 struct Peer;
@@ -478,6 +532,7 @@ struct Peer
     int const side; // 0: sender, 1: receiver (an index into the per-side options)
     char const* const tag; // for --log-mtu
     utp_context* ctx = nullptr;
+    UtpApi api;
     sockaddr_in addr = {};
     Peer* other = nullptr;
     bool flags_stable = false; // a UTP_SENDTO callback carried StableBuffer
@@ -491,52 +546,52 @@ struct Peer
     void process_udp(unsigned char const* buf, size_t len)
     {
         before_free();
-        utp_process_udp(ctx, buf, len, from(), sizeof(sockaddr_in));
+        api.process_udp(ctx, buf, len, from(), sizeof(sockaddr_in));
         after_call();
     }
 
     void process_icmp(unsigned char const* buf, size_t len, uint16 next_hop_mtu)
     {
         before_free();
-        utp_process_icmp_fragmentation(ctx, buf, len, from(), sizeof(sockaddr_in), next_hop_mtu);
+        api.process_icmp_fragmentation(ctx, buf, len, from(), sizeof(sockaddr_in), next_hop_mtu);
         after_call();
     }
 
     void check_timeouts()
     {
         before_free();
-        utp_check_timeouts(ctx);
+        api.check_timeouts(ctx);
         after_call();
     }
 
     void issue_deferred_acks()
     {
-        utp_issue_deferred_acks(ctx);
+        api.issue_deferred_acks(ctx);
         after_call();
     }
 
     ssize_t write(utp_socket* s, void* buf, size_t len)
     {
-        ssize_t const n = utp_write(s, buf, len);
+        ssize_t const n = api.write(s, buf, len);
         after_call();
         return n;
     }
 
     void connect(utp_socket* s, sockaddr_in const& to)
     {
-        utp_connect(s, reinterpret_cast<sockaddr const*>(&to), sizeof(to));
+        api.connect(s, reinterpret_cast<sockaddr const*>(&to), sizeof(to));
         after_call();
     }
 
     // --hold-time: one clock reading for a whole drain. True when this call holds it.
     bool hold_time()
     {
-        return opt.hold_time && utp_context_hold_time != nullptr && utp_context_hold_time(ctx) != 0;
+        return opt.hold_time && api.hold_time != nullptr && api.hold_time(ctx) != 0;
     }
 
     void clear_time()
     {
-        utp_context_clear_time(ctx);
+        api.clear_time(ctx);
     }
 
     // Whether libutp keeps the buffer of this UTP_SENDTO after the callback.
@@ -578,7 +633,7 @@ Peer sender{ 0, "snd" };
 Peer receiver{ 1, "rcv" };
 utp_socket* send_sock = nullptr;
 
-// A callback's peer
+// A callback's peer. Not utp_context_get_userdata(): the two contexts may come from different libutps.
 Peer& peer_of(utp_context* ctx)
 {
     return ctx == sender.ctx ? sender : receiver;
@@ -615,7 +670,7 @@ uint64 on_read(utp_callback_arguments* a)
         }
     }
     count(bytes_received, a->len);
-    utp_read_drained(a->socket);
+    peer_of(a->context).api.read_drained(a->socket);
     return 0;
 }
 
@@ -660,27 +715,31 @@ void open_peer(Peer& peer, Peer& other, uint16_t port)
     peer.addr.sin_family = AF_INET;
     peer.addr.sin_port = htons(port);
     peer.addr.sin_addr = opt.ips[peer.side];
+    if (opt.lib[peer.side] != nullptr)
+    {
+        peer.api = load_api(opt.lib[peer.side]);
+    }
     net->open(peer);
-    utp_context* const ctx = peer.ctx = utp_init(2);
-    utp_set_callback(ctx, UTP_SENDTO, &on_sendto);
-    utp_set_callback(ctx, UTP_ON_READ, &on_read);
-    utp_set_callback(ctx, UTP_ON_STATE_CHANGE, &on_state_change);
-    utp_set_callback(ctx, UTP_ON_ACCEPT, [](utp_callback_arguments*) -> uint64 { return 0; });
-    utp_set_callback(ctx, UTP_ON_ERROR, &on_error);
-    utp_set_callback(ctx, UTP_GET_READ_BUFFER_SIZE, &read_buffer_size);
+    utp_context* const ctx = peer.ctx = peer.api.init(2);
+    peer.api.set_callback(ctx, UTP_SENDTO, &on_sendto);
+    peer.api.set_callback(ctx, UTP_ON_READ, &on_read);
+    peer.api.set_callback(ctx, UTP_ON_STATE_CHANGE, &on_state_change);
+    peer.api.set_callback(ctx, UTP_ON_ACCEPT, [](utp_callback_arguments*) -> uint64 { return 0; });
+    peer.api.set_callback(ctx, UTP_ON_ERROR, &on_error);
+    peer.api.set_callback(ctx, UTP_GET_READ_BUFFER_SIZE, &read_buffer_size);
     if (opt.window > 0)
     {
-        utp_context_set_option(ctx, UTP_SNDBUF, opt.window);
-        utp_context_set_option(ctx, UTP_RCVBUF, opt.window);
+        peer.api.context_set_option(ctx, UTP_SNDBUF, opt.window);
+        peer.api.context_set_option(ctx, UTP_RCVBUF, opt.window);
     }
     if (opt.udp_mtu > 0)
     {
-        utp_set_callback(ctx, UTP_GET_UDP_MTU, &on_get_udp_mtu);
+        peer.api.set_callback(ctx, UTP_GET_UDP_MTU, &on_get_udp_mtu);
     }
     if (opt.log_mtu)
     {
-        utp_set_callback(ctx, UTP_LOG, &on_log);
-        utp_context_set_option(ctx, UTP_LOG_MTU, 1);
+        peer.api.set_callback(ctx, UTP_LOG, &on_log);
+        peer.api.context_set_option(ctx, UTP_LOG_MTU, 1);
     }
 }
 
@@ -1462,7 +1521,7 @@ struct Series
         double const interval = opt.sample_ms / 1000.0;
         double const cpu_now = cpu_seconds();
         uint32 delay_us = 0;
-        utp_get_delays(send_sock, &delay_us, nullptr, nullptr); // "ours": the delay LEDBAT steers by
+        sender.api.get_delays(send_sock, &delay_us, nullptr, nullptr); // "ours": the delay LEDBAT steers by
         auto const now = Clock::now();
         uint64_t const got = bytes_received.load(std::memory_order_relaxed);
         uint64_t const drops = net->drops();
@@ -1613,6 +1672,10 @@ void print_result(double cpu_start)
                     thread_cpu[receiver.side] / gib);
     }
     net->print_stats();
+    if (opt.lib[0] != nullptr || opt.lib[1] != nullptr)
+    {
+        std::printf(" sender_lib %s receiver_lib %s", opt.lib[0] ? opt.lib[0] : "linked", opt.lib[1] ? opt.lib[1] : "linked");
+    }
     if (opt.verify)
     {
         std::printf(" verify_errors %llu", static_cast<unsigned long long>(verify_errors));
@@ -1642,12 +1705,12 @@ int main(int argc, char** argv)
     uint16_t const port = opt.udp ? opt.port : 51413;
     open_peer(receiver, sender, port);
     open_peer(sender, receiver, port == 0 ? 0 : static_cast<uint16_t>(port + 1));
-    if (opt.hold_time && utp_context_hold_time == nullptr)
+    if (opt.hold_time && sender.api.hold_time == nullptr && receiver.api.hold_time == nullptr)
     {
         std::fprintf(stderr, "--hold-time needs a libutp with utp_context_hold_time()\n");
         return 2;
     }
-    send_sock = utp_create_socket(sender.ctx);
+    send_sock = sender.api.create_socket(sender.ctx);
     // libutp's first clock read (it sets the process-wide have_posix_clocks) happens here, before any thread
     sender.connect(send_sock, receiver.addr);
 
