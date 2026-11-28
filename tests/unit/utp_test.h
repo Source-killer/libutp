@@ -14,9 +14,12 @@
 extern uint64 test_udp_mtu;
 extern uint64 test_now_ms;
 
-// The last packet libutp sent.
-extern byte test_sent[64];
+// The last packet libutp sent, and the last one it sent with
+// UTP_UDP_DONTFRAG (an MTU probe).
+extern byte test_sent[2048];
 extern size_t test_sent_len;
+extern byte test_dontfrag[2048];
+extern size_t test_dontfrag_len;
 
 // A peer address, by family.
 struct test_peer {
@@ -38,6 +41,9 @@ utp_context *test_context(uint64 udp_mtu);
 
 // A socket connecting to `peer`; test_sent holds its SYN.
 utp_socket *test_connect(utp_context *ctx, const struct test_peer *peer);
+
+// Hand `len` bytes to libutp as a datagram from `peer`.
+void test_receive(utp_context *ctx, const struct test_peer *peer, const byte *buf, size_t len);
 
 // The last "MTU [<tag>]" line logged since test_context(), e.g. "RESET".
 struct test_mtu test_last_mtu(const char *tag);

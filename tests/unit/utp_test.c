@@ -10,8 +10,10 @@
 
 uint64 test_udp_mtu;
 uint64 test_now_ms;
-byte test_sent[64];
+byte test_sent[2048];
 size_t test_sent_len;
+byte test_dontfrag[2048];
+size_t test_dontfrag_len;
 struct test_peer test_ipv4, test_ipv6, test_v4_mapped;
 
 static char mtu_lines[32][128];
@@ -22,6 +24,10 @@ static uint64 on_sendto(utp_callback_arguments *a)
 {
 	test_sent_len = a->len < sizeof test_sent ? a->len : sizeof test_sent;
 	memcpy(test_sent, a->buf, test_sent_len);
+	if (a->flags & UTP_UDP_DONTFRAG) {
+		test_dontfrag_len = test_sent_len;
+		memcpy(test_dontfrag, a->buf, test_sent_len);
+	}
 	return 0;
 }
 
@@ -88,6 +94,7 @@ utp_context *test_context(uint64 udp_mtu)
 	test_udp_mtu = udp_mtu;
 	test_now_ms = 1000;
 	test_sent_len = 0;
+	test_dontfrag_len = 0;
 	mtu_line_count = 0;
 	return ctx;
 }
@@ -97,6 +104,11 @@ utp_socket *test_connect(utp_context *ctx, const struct test_peer *peer)
 	utp_socket *s = utp_create_socket(ctx);
 	utp_connect(s, (const struct sockaddr *)&peer->ss, peer->len);
 	return s;
+}
+
+void test_receive(utp_context *ctx, const struct test_peer *peer, const byte *buf, size_t len)
+{
+	(void)utp_process_udp(ctx, buf, len, (const struct sockaddr *)&peer->ss, peer->len);
 }
 
 static int field(const char *line, const char *name)
