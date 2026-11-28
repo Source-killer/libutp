@@ -10,6 +10,7 @@ option(LIBUTP_SHARED "${PROJECT_NAME}: Build shared library" ${BUILD_SHARED_LIBS
 option(LIBUTP_ENABLE_INSTALL "${PROJECT_NAME}: Enable install" ${LIBUTP_STANDALONE_BUILD})
 option(LIBUTP_ENABLE_WERROR "${PROJECT_NAME}: Treat warnings as errors" ${LIBUTP_STANDALONE_BUILD})
 option(LIBUTP_BUILD_PROGRAMS "${PROJECT_NAME}: Build programs" ${LIBUTP_STANDALONE_BUILD})
+option(LIBUTP_BUILD_TESTS "${PROJECT_NAME}: Build tests" ${LIBUTP_STANDALONE_BUILD})
 
 if(LIBUTP_ENABLE_INSTALL)
     include(GNUInstallDirs)
@@ -142,6 +143,14 @@ if(LIBUTP_BUILD_PROGRAMS AND NOT MSVC)
             EXPORT ${PROJECT_NAME}-targets
             DESTINATION ${CMAKE_INSTALL_BINDIR})
     endif()
+endif()
+
+# A Windows DLL of libutp exports nothing (utp.h has no dllexport), so the tests have nothing to link to.
+if(LIBUTP_BUILD_TESTS AND WIN32 AND LIBUTP_SHARED)
+    message(STATUS "${PROJECT_NAME}: no tests for a shared build on Windows")
+elseif(LIBUTP_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
 endif()
 
 if(LIBUTP_ENABLE_INSTALL)
