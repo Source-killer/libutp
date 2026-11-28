@@ -65,7 +65,7 @@ void PackedSockAddr::set(const SOCKADDR_STORAGE* sa, socklen_t len)
 	(void)len;
 
 	if (sa->ss_family == AF_INET) {
-		assert(len >= sizeof(sockaddr_in));
+		assert(len >= (socklen_t)sizeof(sockaddr_in));
 		const sockaddr_in *sin = (sockaddr_in*)sa;
 		_sin6w[0] = 0;
 		_sin6w[1] = 0;
@@ -76,7 +76,7 @@ void PackedSockAddr::set(const SOCKADDR_STORAGE* sa, socklen_t len)
 		_sin4 = sin->sin_addr.s_addr;
 		_port = ntohs(sin->sin_port);
 	} else {
-		assert(len >= sizeof(sockaddr_in6));
+		assert(len >= (socklen_t)sizeof(sockaddr_in6));
 		const sockaddr_in6 *sin6 = (sockaddr_in6*)sa;
 		_in._in6addr = sin6->sin6_addr;
 		_port = ntohs(sin6->sin6_port);
