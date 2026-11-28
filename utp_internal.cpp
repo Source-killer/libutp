@@ -1451,6 +1451,9 @@ void UTPSocket::mtu_reset()
 	// IPv6 guarantees a 1280-byte MTU (RFC 8200): 1232 bytes of UDP payload
 	bool const ipv6 = addr.get_family() == AF_INET6;
 	mtu_floor = std::min<uint32>(ipv6 ? IPV6_MIN_MTU - udp_ip_overhead(true) : 576, mtu_ceiling);
+	// a probe still in flight was sized for the old range: its ACK or loss
+	// must not move the new one
+	mtu_probe_seq = mtu_probe_size = 0;
 	// the route may have narrowed since the last search; packets larger
 	// than the ceiling are never probes, so the search would never shrink them
 	mtu_last = std::min(mtu_last, mtu_ceiling);
