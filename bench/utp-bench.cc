@@ -284,8 +284,8 @@ OptionSpec const options[] = {
     { "--netns", "S,R", Scope::Udp, nullptr,
       "open each socket in this network namespace (/run/netns/a, /proc/PID/ns/net); needs CAP_SYS_ADMIN",
       [](Options& o, char const* a) { return split_pair(a, o.netns); } },
-    { "--udp-mtu", "N", Scope::Any, nullptr, "what UTP_GET_UDP_MTU returns (libutp's default: 1402 for IPv4)",
-      INT(0, 2048, o.udp_mtu = static_cast<uint64_t>(v)) }, // 2048: the size of Packet::buf
+    { "--udp-mtu", "N", Scope::Any, nullptr, "what UTP_GET_UDP_MTU returns (default: libutp's own; see utp.h)",
+      INT(21, 2048, o.udp_mtu = static_cast<uint64_t>(v)) }, // over the 20-byte uTP header; 2048: the size of Packet::buf
     { "--log-mtu", nullptr, Scope::Any, nullptr, "print libutp's MTU search lines to stderr, prefixed snd/rcv",
       FLAG(o.log_mtu = true) },
     { "--hold-time", nullptr, Scope::Any, nullptr,
