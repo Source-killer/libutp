@@ -2568,7 +2568,7 @@ void utp_initialize_socket(	utp_socket *conn,
 	conn->conn_id_recv			= conn_id_recv;
 	conn->conn_id_send			= conn_id_send;
 	conn->addr					= psaddr;
-	utp_update_clock(conn->ctx, NULL);
+	utp_update_clock(conn->ctx, conn);
 	conn->last_got_packet		= conn->ctx->current_ms;
 	conn->last_sent_packet		= conn->ctx->current_ms;
 	conn->last_measured_delay	= conn->ctx->current_ms + 0x70000000;
