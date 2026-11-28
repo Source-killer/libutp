@@ -9,7 +9,8 @@
 //   that order: loss, bottleneck and delay, reordering.
 // - UDP (--udp): two sockets on 127.0.0.1. Like Retransmission's
 //   tr-udp.cc, --mmsg batches sends and reads with sendmmsg()/recvmmsg(), --gso sends runs of same-size
-//   datagrams as one UDP_SEGMENT message, and --gro lets the kernel coalesce reads.
+//   datagrams as one UDP_SEGMENT message, and --gro lets the kernel coalesce reads. Run it under
+//   bench/transport-link.py to add delay or loss with netem.
 //
 // --zerocopy-batch (UDP) queues a pointer to the packet libutp keeps for resending instead of copying
 // it. libutp frees or reuses a kept packet only in utp_process_udp() and utp_check_timeouts(), and
@@ -306,7 +307,7 @@ bool parse(int argc, char** argv)
             continue;
         if (s.scope == Scope::Memory && opt.udp)
         {
-            std::fprintf(stderr, "%s is for the in-memory link\n", s.name);
+            std::fprintf(stderr, "%s is for the in-memory link; over UDP use transport-link.py\n", s.name);
             return false;
         }
         if (s.scope == Scope::Udp && !opt.udp)

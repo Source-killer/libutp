@@ -6,6 +6,7 @@ Measures libutp alone: one sending and one receiving `utp_context` in one proces
 |---|---|
 | `utp-bench.cc` | the benchmark |
 | `build.sh` | builds `utp-bench` against one or more libutp refs, for A/B comparisons |
+| `transport-link.py` | runs `utp-bench --udp` in a Docker container behind netem: delay, rate, loss, reordering |
 | `series-summary.py` | one line per `--csv` time series: mean and steady rate, time to 90%, delay, drops |
 
 ## Build
@@ -32,7 +33,15 @@ Each variant is built in a temporary worktree. libutp is linked statically with 
 Each packet meets them in that order: loss, bottleneck and delay, reordering. A choking
 bottleneck, e.g. 60, 15 and 4 Mbit/s for 30 s each: `--rate-steps 0:60,30:15,60:4,90:60,120:15`.
 
-**UDP sockets (`--udp`).** Two sockets on 127.0.0.1, on free ports unless `--port` says otherwise. `--mmsg`, `--gso` and `--gro` batch the sends and reads the way a client using `sendmmsg`, `UDP_SEGMENT` and `UDP_GRO` would. The link options of the in-memory link are refused with `--udp`.
+**UDP sockets (`--udp`).** Two sockets on 127.0.0.1, on free ports unless `--port` says otherwise. `--mmsg`, `--gso` and `--gro` batch the sends and reads the way a client using `sendmmsg`, `UDP_SEGMENT` and `UDP_GRO` would. Delay, loss and reordering then come from netem:
+
+```sh
+bench/transport-link.py bench/out/mine/utp-bench --rtt-ms 25 --loss-percent 1 -- --udp --gso --gro --seconds 10
+bench/transport-link.py bench/out/mine/utp-bench --rtt-ms 25 --reorder-percent 5 -- --udp --seconds 10
+bench/transport-link.py bench/out/mine/utp-bench --rtt-ms 0 --perf -- --size-mib 2048    # CPU profile
+```
+
+The container mounts the host's root read-only and runs the benchmark as the calling user. Only the netem setup and `perf` run as root. `--reorder-percent` puts a tbf in front of netem, which splits GSO super-packets into datagrams before netem reorders them. The link options of the in-memory link are refused with `--udp`: over UDP they come from `transport-link.py`.
 
 ## Run
 
