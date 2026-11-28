@@ -479,7 +479,7 @@ struct UTPSocket {
 	utp_context *ctx;
 
 	int ida; //for ack socket list
-	socklen_t peer_sockaddr_len; // beside ida rather than peer_sockaddr: fills padding before the next field
+	socklen_t peer_sockaddr_len; // here rather than beside peer_sockaddr: fills the hole before cur_window
 
 	uint16 retransmit_count;
 
