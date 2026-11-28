@@ -68,9 +68,9 @@ static uint64 UTGetTickCount64()
 static void Time_Initialize()
 {
 	HMODULE kernel32 = GetModuleHandleA("kernel32.dll");
-	pt2GetTickCount64 = (GetTickCount64Proc*)GetProcAddress(kernel32, "GetTickCount64");
+	pt2GetTickCount64 = (GetTickCount64Proc*)(void (*)(void))GetProcAddress(kernel32, "GetTickCount64");
 	// not a typo. GetTickCount actually returns 64 bits
-	pt2RealGetTickCount = (GetTickCount64Proc*)GetProcAddress(kernel32, "GetTickCount");
+	pt2RealGetTickCount = (GetTickCount64Proc*)(void (*)(void))GetProcAddress(kernel32, "GetTickCount");
 
 	uint64 frequency;
 	QueryPerformanceCounter((LARGE_INTEGER*)&startPerformanceCounter);
