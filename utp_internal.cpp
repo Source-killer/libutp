@@ -1455,6 +1455,12 @@ void UTPSocket::mtu_reset()
 	// IPv6 guarantees a 1280-byte MTU (RFC 8200): 1232 bytes of UDP payload
 	bool const ipv6 = addr.get_family() == AF_INET6;
 	mtu_floor = std::min<uint32>(ipv6 ? IPV6_MIN_MTU - udp_ip_overhead(true) : 576, mtu_ceiling);
+	// the route may have narrowed since the last search; packets larger
+	// than the ceiling are never probes, so the search would never shrink them
+	mtu_last = std::min(mtu_last, mtu_ceiling);
+	// nor are packets no larger than the floor, so it would never grow them
+	// either: search from the midpoint. 0 is connect, which sets mtu_last next.
+	if (mtu_last != 0 && mtu_last <= mtu_floor) mtu_search_update();
 	log(UTP_LOG_MTU, "MTU [RESET] floor:%d ceiling:%d current:%d"
 		, mtu_floor, mtu_ceiling, mtu_last);
 	assert(mtu_floor <= mtu_ceiling);
