@@ -7,7 +7,7 @@
 //   context once the link's delay has passed. No syscalls, so a profile shows libutp's own cost. The link
 //   can add delay, loss, reordering, a bottleneck, rate steps and a path MTU; each packet goes through
 //   them in that order: MTU, loss, bottleneck and delay, reordering.
-// - UDP (--udp): two sockets on 127.0.0.1. Like Retransmission's
+// - UDP (--udp): two sockets, on 127.0.0.1 unless --ips/--netns say otherwise. Like Retransmission's
 //   tr-udp.cc, --mmsg batches sends and reads with sendmmsg()/recvmmsg(), --gso sends runs of same-size
 //   datagrams as one UDP_SEGMENT message, and --gro lets the kernel coalesce reads. Run it under
 //   bench/transport-link.py to add delay or loss with netem.
@@ -31,6 +31,7 @@
 #include <libutp/utp.h>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <linux/futex.h>
 #include <netinet/in.h>
 #include <netinet/udp.h> // UDP_GRO, UDP_SEGMENT
@@ -115,6 +116,8 @@ struct Options
     bool zerocopy = false;
     Span span = Span::Rule;
     uint16_t port = 0; // --udp: 0 binds free ports
+    in_addr ips[2] = { { htonl(INADDR_LOOPBACK) }, { htonl(INADDR_LOOPBACK) } }; // sender, receiver
+    std::string netns[2]; // empty: the process's own
     // libutp
     uint64_t udp_mtu = 0; // 0: libutp's default
     bool log_mtu = false;
@@ -131,6 +134,19 @@ bool number(char const* s, double& v)
     char* end = nullptr;
     v = std::strtod(s, &end);
     return end != s && *end == '\0' && v >= 0;
+}
+
+bool split_pair(char const* s, std::string out[2])
+{
+    std::string const v = s;
+    size_t const comma = v.find(',');
+    if (comma == std::string::npos || comma == 0 || comma + 1 == v.size())
+    {
+        return false;
+    }
+    out[0] = v.substr(0, comma);
+    out[1] = v.substr(comma + 1);
+    return true;
 }
 
 double mbit_to_bytes_per_ns(double mbit)
@@ -241,6 +257,16 @@ OptionSpec const options[] = {
       } },
     { "--port", "P", Scope::Udp, nullptr, "the receiver's UDP port; the sender's is P + 1 (default: free ports)",
       NUM(o.port = static_cast<uint16_t>(v)) },
+    { "--ips", "S,R", Scope::Udp, nullptr, "the sender's and the receiver's IPv4 address (default 127.0.0.1)",
+      [](Options& o, char const* a)
+      {
+          std::string both[2];
+          return split_pair(a, both) && inet_pton(AF_INET, both[0].c_str(), &o.ips[0]) == 1 &&
+              inet_pton(AF_INET, both[1].c_str(), &o.ips[1]) == 1;
+      } },
+    { "--netns", "S,R", Scope::Udp, nullptr,
+      "open each socket in this network namespace (/run/netns/a, /proc/PID/ns/net); needs CAP_SYS_ADMIN",
+      [](Options& o, char const* a) { return split_pair(a, o.netns); } },
     { "--udp-mtu", "N", Scope::Any, nullptr, "what UTP_GET_UDP_MTU returns (libutp's default: 1402 for IPv4)",
       NUM(o.udp_mtu = static_cast<uint64_t>(v)) },
     { "--log-mtu", nullptr, Scope::Any, nullptr, "print libutp's MTU search lines to stderr, prefixed snd/rcv",
@@ -633,7 +659,7 @@ void open_peer(Peer& peer, Peer& other, uint16_t port)
     peer.other = &other;
     peer.addr.sin_family = AF_INET;
     peer.addr.sin_port = htons(port);
-    peer.addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    peer.addr.sin_addr = opt.ips[peer.side];
     net->open(peer);
     utp_context* const ctx = peer.ctx = utp_init(2);
     utp_set_callback(ctx, UTP_SENDTO, &on_sendto);
@@ -1056,6 +1082,29 @@ unsigned char const* data_of(Ref const& r)
     return r.data;
 }
 
+// A socket stays in the namespace it was created in, so switch only around socket().
+int socket_in_netns(std::string const& path)
+{
+    if (path.empty())
+        return socket(AF_INET, SOCK_DGRAM, 0);
+    int const self = open("/proc/thread-self/ns/net", O_RDONLY | O_CLOEXEC);
+    int const ns = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (self < 0 || ns < 0 || setns(ns, CLONE_NEWNET) != 0)
+    {
+        std::perror(path.c_str());
+        std::exit(1);
+    }
+    int const fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (setns(self, CLONE_NEWNET) != 0)
+    {
+        std::perror("setns back");
+        std::exit(1);
+    }
+    close(ns);
+    close(self);
+    return fd;
+}
+
 class UdpLink final : public Link
 {
 public:
@@ -1067,7 +1116,7 @@ public:
     void open(Peer& peer) override
     {
         End& e = end_[peer.side];
-        e.fd = socket(AF_INET, SOCK_DGRAM, 0);
+        e.fd = socket_in_netns(opt.netns[peer.side]);
         int buf = 8 << 20;
         setsockopt(e.fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
         setsockopt(e.fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));

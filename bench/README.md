@@ -65,6 +65,7 @@ utp-bench link memory mib 188 wall_s 5.001 MiB/s 37.7 cpu_s 0.31 cpu_s/GiB 1.672
 - `--verify` checks every received byte against a pattern derived from its stream offset.
 - `--threads [--cpus A,B]` runs each context on its own pinned thread.
 - `--zerocopy-batch` and `--hold-time` measure libutp send-path experiments. `--hold-time` needs a libutp with `utp_context_hold_time()`, found at run time.
+- `--ips S,R` and `--netns S,R` (with `--udp`) put the two sockets on other addresses or in other network namespaces.
 - `--udp-mtu N` sets what `UTP_GET_UDP_MTU` answers; `--log-mtu` prints libutp's MTU search.
 
 The comment at the top of `utp-bench.cc` describes the design: the two links, threads and the zerocopy rule.
