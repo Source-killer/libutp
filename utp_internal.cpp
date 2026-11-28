@@ -2763,6 +2763,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->last_maxed_out_window	= 0;
 	conn->mtu_probe_seq			= 0;
 	conn->mtu_probe_size		= 0;
+	conn->mtu_last				= 0;
 	conn->current_delay_sum		= 0;
 	conn->average_delay_base	= 0;
 	conn->retransmit_count		= 0;
