@@ -88,6 +88,10 @@ set_target_properties(libutp
     PROPERTIES
         OUTPUT_NAME utp)
 
+target_link_libraries(libutp
+    PUBLIC
+        $<$<BOOL:${WIN32}>:ws2_32>)
+
 target_compile_definitions(libutp
     PRIVATE
         $<$<BOOL:${WIN32}>:_WINSOCK_DEPRECATED_NO_WARNINGS>
