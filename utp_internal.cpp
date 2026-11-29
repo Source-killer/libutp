@@ -2884,6 +2884,7 @@ int utp_getsockopt(UTPSocket* conn, int opt)
 		case UTP_SNDBUF:		return conn->opt_sndbuf;
 		case UTP_RCVBUF:		return conn->opt_rcvbuf;
 		case UTP_TARGET_DELAY:	return conn->target_delay;
+		case UTP_RTT:			return (int)conn->rtt;
 	}
 
 	return -1;
