@@ -220,7 +220,7 @@ inline size_t utp_call_get_read_buffer_size(utp_context *ctx, utp_socket *socket
 	return (size_t)ctx->callbacks[UTP_GET_READ_BUFFER_SIZE](&args);
 }
 
-inline void utp_call_sendto(utp_context *ctx, utp_socket *socket, const byte *buf, size_t len, const struct sockaddr *address, socklen_t address_len, uint32 flags)
+inline void utp_call_sendto_impl(utp_context *ctx, utp_socket *socket, const byte *buf, size_t len, uint64 ref_offset, size_t ref_len, const struct sockaddr *address, socklen_t address_len, uint32 flags)
 {
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_SENDTO]) return;
@@ -232,7 +232,20 @@ inline void utp_call_sendto(utp_context *ctx, utp_socket *socket, const byte *bu
 	args.address = address;
 	args.address_len = address_len;
 	args.flags = flags;
+	args.ref_offset = ref_offset;
+	args.ref_len = ref_len;
 	ctx->callbacks[UTP_SENDTO](&args);
+}
+
+inline void utp_call_sendto(utp_context *ctx, utp_socket *socket, const byte *buf, size_t len, const struct sockaddr *address, socklen_t address_len, uint32 flags)
+{
+	utp_call_sendto_impl(ctx, socket, buf, len, 0, 0, address, address_len, flags);
+}
+
+// UTP_SENDTO for a packet written with utp_write_ref(): buf is only the header
+inline void utp_call_sendto_ref(utp_context *ctx, utp_socket *socket, const byte *buf, size_t len, uint64 ref_offset, size_t ref_len, const struct sockaddr *address, socklen_t address_len, uint32 flags)
+{
+	utp_call_sendto_impl(ctx, socket, buf, len, ref_offset, ref_len, address, address_len, flags | UTP_UDP_BY_REFERENCE);
 }
 
 #endif //__UTP_INTERNAL_H__
