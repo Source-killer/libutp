@@ -2264,11 +2264,12 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			conn->log(UTP_LOG_DEBUG, "Fast timeout %u,%u,%u?", (uint)conn->cur_window, conn->seq_nr - conn->timeout_seq_nr, conn->timeout_seq_nr);
 			#endif
 
-			// if the fast_resend_seq_nr is not pointing to the oldest outstanding packet, it suggests that we've already
-			// resent the packet that timed out, and we should leave the fast-timeout mode.
-			if (((conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK) != conn->fast_resend_seq_nr) {
-				conn->fast_timeout = false;
-			} else {
+			const uint16 oldest = (conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK;
+			// Resend the oldest packet while it is the next one this mode resends and it
+			// was sent before the timeout. A connect callback can already have sent new
+			// data while this ACK is being processed.
+			if (oldest == conn->fast_resend_seq_nr &&
+				wrapping_compare_less(oldest, conn->timeout_seq_nr, ACK_NR_MASK)) {
 				// resend the oldest packet and increment fast_resend_seq_nr
 				// to not allow another fast resend on it again
 				OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
@@ -2285,6 +2286,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 					conn->fast_resend_seq_nr++;
 					conn->send_packet(pkt);
 				}
+			} else {
+				conn->fast_timeout = false;
 			}
 		}
 	}
