@@ -2,9 +2,53 @@
 
 #include <string.h>
 
+enum { HEADER = 20, UDP_MTU = 1452, DATA_SIZE = UDP_MTU - HEADER };
+
+static uint64 initial_sequence(utp_callback_arguments *a)
+{
+	(void)a;
+	return 1;
+}
+
+static void check_timeout_flush(int sack_tail)
+{
+	enum { FLIGHT = 6 };
+	utp_context *ctx = test_context(UDP_MTU);
+	utp_set_callback(ctx, UTP_GET_RANDOM, initial_sequence);
+	utp_socket *s = test_connect(ctx, &test_ipv4);
+	byte syn[HEADER];
+	memcpy(syn, test_sent, sizeof syn);
+	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
+
+	for (size_t flight = 1; flight <= 4; flight *= 2) {
+		test_expect(utp_write(s, test_data, flight * DATA_SIZE) == (ssize_t)(flight * DATA_SIZE),
+			"grow the send window to fit the timeout test");
+		test_now_ms += 20;
+		test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
+	}
+	uint16 const prior_ack = test_seq_of(test_sent);
+	uint16 const oldest = (uint16)(prior_ack + 1);
+	size_t const before = test_sent_count;
+	test_expect(utp_write(s, test_data, FLIGHT * DATA_SIZE) == FLIGHT * DATA_SIZE &&
+		test_sent_count == before + FLIGHT, "send a six-packet flight");
+	if (sack_tail)
+		test_receive_sack(ctx, &test_ipv4, syn, prior_ack, test_sack_bit(prior_ack, test_seq_of(test_sent)));
+
+	// The minimum data RTO is one second.
+	test_now_ms += 1100;
+	utp_check_timeouts(ctx);
+	test_expect(test_sent_count == before + FLIGHT + 1 && test_seq_of(test_sent) == oldest,
+		"timeout retransmits the oldest packet");
+	test_now_ms += 20;
+	test_receive_ack(ctx, &test_ipv4, syn, oldest);
+	test_expect(test_sent_count == before + FLIGHT + 3 && test_seq_of(test_sent) == (uint16)(oldest + 2),
+		"ACK flushes two retransmissions with %s tail", sack_tail ? "a selectively acknowledged" : "an outstanding");
+
+	utp_destroy(ctx);
+}
+
 int main(void)
 {
-	enum { HEADER = 20, UDP_MTU = 1452, DATA_SIZE = UDP_MTU - HEADER };
 	utp_context *ctx = test_context(UDP_MTU);
 	utp_socket *s = test_connect(ctx, &test_ipv4);
 	byte syn[HEADER];
@@ -37,5 +81,7 @@ int main(void)
 		"reopening the receive window flushes queued work without a new ACK");
 
 	utp_destroy(ctx);
+	check_timeout_flush(0);
+	check_timeout_flush(1);
 	return test_result();
 }

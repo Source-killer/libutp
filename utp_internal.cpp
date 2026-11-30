@@ -2938,13 +2938,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		acks, (uint)acked_bytes, conn->seq_nr, (uint)conn->cur_window, conn->cur_window_packets);
 	#endif
 
-	// First transmissions go out in order. If the queue has an unsent
-	// packet, its tail is unsent too. Skip the scan on a fully sent window.
-	if (conn->state != CS_DESTROY && conn->cur_window_packets != 0) {
-		const OutgoingPacket *tail = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - 1);
-		if (tail != NULL && tail->transmissions == 0)
-			conn->flush_packets();
-	}
+	// An ACK or a window update can make room for queued packets or
+	// retransmissions. flush_packets() skips packets already in flight.
+	if (conn->state != CS_DESTROY) conn->flush_packets();
 
 	// In case the ack dropped the current window below
 	// the max_window size, Mark the socket as writable
