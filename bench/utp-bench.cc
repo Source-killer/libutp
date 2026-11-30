@@ -1200,7 +1200,7 @@ public:
         if (opt.zerocopy)
         {
             e.refs.reserve(MaxQueued);
-            e.copies = std::make_unique<std::array<unsigned char, 2048>[]>(MaxQueued);
+            e.copies.reset(new std::array<unsigned char, 2048>[MaxQueued]); // not zeroed: each slot is written before it is sent
         }
     }
 
