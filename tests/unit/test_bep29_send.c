@@ -1,7 +1,7 @@
 /*
  * libutp as the sender of BEP 29 DATA: an ack_nr acks every packet up to it;
  * a selective ACK acks packets past it, and three of them past an unacked
- * packet resend it at once; an unacked packet is resent after the timeout,
+ * packet resend it at once, as do three duplicate ACKs; an unacked packet is resent after the timeout,
  * rtt + 4 * rtt_var (at least 1 s; BEP 29 says 500 ms), which doubles on each
  * resend until the fourth fails the connection.
  *
@@ -75,6 +75,38 @@ static void check_sack(const struct test_peer *peer, uint32 sacked, int resend, 
 	test_expect(at != 0 && test_seq_of(test_sent) == oldest,
 		"sack %s: 0x%x: timeout resends %u, past the selectively acked (resent %u, %zu in flight)", peer->name,
 		(unsigned)sacked, oldest, test_seq_of(test_sent), n);
+	utp_destroy(c.ctx);
+}
+
+// The peer acks up to `first - 1` three more times: the third duplicate ACK
+// resends `first` once and shrinks the window. With `sack_third`, the third
+// also selectively acks the three packets after `first`.
+static void check_dup_ack(const struct test_peer *peer, int sack_third)
+{
+	const char *const what = sack_third ? "dup ack, sack on the third" : "dup ack";
+	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
+	test_conn_grow(&c, 3);
+	long const grown = test_max_window;
+	uint16 first;
+	size_t const n = test_conn_fill(&c, &first);
+	size_t const before = test_sent_count;
+	uint16 const ack = (uint16)(first - 1);
+	test_conn_ack(&c, ack);
+	test_conn_ack(&c, ack);
+	test_expect(test_sent_count == before, "%s %s: two duplicate ACKs resend nothing (%zu sent)", what,
+		peer->name, test_sent_count - before);
+	test_conn_sack(&c, ack, sack_third ? 0x7 : 0);
+	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == first,
+		"%s %s: the third resends %u (%zu sent, last %u)", what, peer->name, first,
+		test_sent_count - before, test_seq_of(test_sent));
+	test_conn_ack(&c, ack);
+	test_expect(test_sent_count == before + 1, "%s %s: the fourth resends nothing more (%zu sent)", what,
+		peer->name, test_sent_count - before);
+	// halved, then grown by congestion control, which logs it on this ACK
+	test_now_ms += 10;
+	test_conn_ack(&c, (uint16)(first + n - 1));
+	test_expect(test_max_window > 0 && test_max_window < grown,
+		"%s %s: max_window %ld after the loss, %ld before", what, peer->name, test_max_window, grown);
 	utp_destroy(c.ctx);
 }
 
@@ -180,6 +212,8 @@ static void check_all(const struct test_peer *peer)
 	check_sack(peer, 0x3, 0, 0);
 	check_sack(peer, 0x15, 1, 2); // three, not in a row
 	check_sack_64(peer);
+	check_dup_ack(peer, 0);
+	check_dup_ack(peer, 1);
 	check_timeout_backoff(peer);
 	check_timeout_from_rtt(peer);
 	check_timeout_window(peer);
