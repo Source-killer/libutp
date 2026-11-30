@@ -92,6 +92,9 @@ void test_set_random(utp_context *ctx, uint32 first);
 // updated; test_context() clears it.
 extern void (*test_sendto_hook)(utp_callback_arguments *a);
 
+// Called at the end of every UTP_LOG; test_context() clears it.
+extern void (*test_log_hook)(utp_callback_arguments *a);
+
 // A peer address, by family.
 struct test_peer {
 	const char *name;
