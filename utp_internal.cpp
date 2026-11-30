@@ -1448,11 +1448,14 @@ void UTPSocket::check_timeouts()
 		if (cur_window_packets > 0 && !probe_sent && got_rtt && state != CS_FIN_SENT
 			&& (int)(ctx->current_ms - rto_timeout) < 0
 			&& ctx->current_ms - last_acked >= probe_timeout) {
-			OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
-			if (pkt != NULL && pkt->transmissions > 0 && !pkt->need_resend
+			const uint16 oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
+			OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(oldest);
+			// Leave a DF probe to the MTU timeout. A fragmented retry cannot validate its size.
+			if ((mtu_probe_seq == 0 || oldest != mtu_probe_seq)
+				&& pkt != NULL && pkt->transmissions > 0 && !pkt->need_resend
 				&& utp_call_get_microseconds(ctx, this) - pkt->time_sent >= uint64(probe_timeout) * 1000U) {
 				probe_sent = true;
-				log(UTP_LOG_NORMAL, "Tail loss probe. Resend seq_nr:%u", (seq_nr - cur_window_packets) & ACK_NR_MASK);
+				log(UTP_LOG_NORMAL, "Tail loss probe. Resend seq_nr:%u", oldest);
 				#ifdef _DEBUG
 				++_stats.rexmit;
 				#endif
