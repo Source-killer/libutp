@@ -54,6 +54,8 @@ enum { TEST_HISTORY = 256 };
 struct test_sent_packet {
 	byte head[32];
 	size_t len;
+	uint32 flags; // UTP_SENDTO's flags
+	const byte *buf; // UTP_SENDTO's buf; valid later only with UTP_UDP_STABLE_BUFFER
 };
 // Packet `n` (0: the first) of the test_sent_count sent.
 const struct test_sent_packet *test_sent_nth(size_t n);

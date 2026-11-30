@@ -43,6 +43,8 @@ uint64 test_on_sendto(utp_callback_arguments *a)
 	test_sent_bytes += a->len;
 	struct test_sent_packet *h = &history[(test_sent_count - 1) % TEST_HISTORY];
 	h->len = a->len;
+	h->flags = a->flags;
+	h->buf = a->buf;
 	memcpy(h->head, a->buf, a->len < sizeof h->head ? a->len : sizeof h->head);
 	if (a->flags & UTP_UDP_DONTFRAG) {
 		test_dontfrag_len = test_sent_len;
