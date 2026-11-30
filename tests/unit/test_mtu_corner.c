@@ -21,7 +21,16 @@ static void check_dupack_blames_probe(const struct test_peer *peer, int floor)
 		}
 		test_expect((uint16)(test_seq_of(test_sent) - c.probe) >= 3 && (int)test_dontfrag_len == size,
 			"dupack %s: 3 packets after the probe of %d bytes (got %zu)", peer->name, size, test_dontfrag_len);
-		for (int j = 0; j < 4; j++) test_conn_ack(&c, (uint16)(c.probe - 1)); // an ACK, then 3 duplicates
+		// an ACK, then 3 duplicates, 10 ms after the packets they answer; each
+		// selectively acks one more packet after the probe, as a peer that has
+		// sent selective ACKs does as they arrive
+		test_now_ms += 10;
+		uint16 const ack = (uint16)(c.probe - 1);
+		uint32 sack = 0;
+		for (int j = 0; j < 4; j++) {
+			if (j > 0) sack |= test_sack_bit(ack, (uint16)(c.probe + j));
+			test_conn_sack(&c, ack, sack);
+		}
 	}
 	test_expect_mtu("dupack before the probe", peer, "DUPACK", floor, size - 1, -1);
 	utp_destroy(c.ctx);
@@ -105,7 +114,14 @@ static void check_dupack_before_probe(const struct test_peer *peer)
 	test_expect(test_dontfrag_count == probes + 1, "dupack of an older packet %s: the next probe goes out", peer->name);
 	uint16 const probe = test_seq_of(test_dontfrag);
 	int const size = (int)test_dontfrag_len;
-	for (int i = 0; i < 4; i++) test_conn_ack(&c, first); // the packet after `first` is lost
+	test_expect((uint16)(probe - first) > 4, "dupack of an older packet %s: 3 packets between the lost one and the probe",
+		peer->name);
+	test_now_ms += 10;
+	uint32 sack = 0;
+	for (int i = 1; i <= 3; i++) {
+		sack |= test_sack_bit(first, (uint16)(first + 1 + i));
+		test_conn_sack(&c, first, sack); // the packet after `first` is lost
+	}
 	test_expect(!test_last_mtu("DUPACK").seen, "dupack of an older packet %s: no blame on the probe", peer->name);
 	test_expect(test_dontfrag_count == probes + 1, "dupack of an older packet %s: no new probe", peer->name);
 	test_conn_ack(&c, probe);

@@ -177,6 +177,26 @@ static void check_probe_resent(const struct test_peer *peer, int floor)
 	utp_destroy(c.ctx);
 }
 
+// Three duplicate ACKs without a selective ACK, from a peer that has sent
+// none, lose the probe: it is resent, and the window is not cut for it
+// (RFC 8899, section 3).
+static void check_probe_dup_acked(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	uint16 const probe = test_write_until_probe(&c, sizeof test_data, 1);
+	uint32 const cuts = utp_get_stats(c.s)->loss_cuts;
+	size_t const before = test_sent_count;
+	test_now_ms += 10;
+	for (int i = 0; i < 3; i++)
+		test_conn_ack(&c, (uint16)(probe - 1));
+	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == probe,
+		"probe dup acked %s: the third duplicate ACK resends it (%zu sent, last %u)", peer->name,
+		test_sent_count - before, test_seq_of(test_sent));
+	test_expect(utp_get_stats(c.s)->loss_cuts == cuts, "probe dup acked %s: no window cut (%u)", peer->name,
+		(unsigned)(utp_get_stats(c.s)->loss_cuts - cuts));
+	utp_destroy(c.ctx);
+}
+
 // The first probe is acked, and the ACK lets flush_packets() send an older
 // queued packet, which becomes the next probe. A selective ACK of it raises
 // the floor, as a cumulative one does.
@@ -351,12 +371,17 @@ static void check_icmp_then_dupack(const struct test_peer *peer, int floor, uint
 	utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
 		(const struct sockaddr *)&peer->ss, peer->len, (uint16)(reported + overhead));
 	test_expect_mtu("icmp then dupack", peer, "ICMP", floor, reported, reported);
-	// The peer acks the two packets after P, one STATE each, the way it
-	// does as they arrive: each STATE is a duplicate ACK of P - 1, and the
-	// selective ACK sets the count to the packets it acks (selective_ack()).
-	// The window has room for Q after the first.
+	// The peer acks up to P - 1, then the three packets after P, one STATE
+	// each, 10 ms after the packets they answer, the way a peer that has sent
+	// selective ACKs does as they arrive: each STATE is a duplicate ACK of
+	// P - 1 that selectively acks one more packet. The window has room for Q
+	// before the third.
+	test_now_ms += 10;
 	uint16 const before = (uint16)(lost - 1);
-	uint32 const sack = test_sack_bit(before, (uint16)(lost + 1)) | test_sack_bit(before, (uint16)(lost + 2));
+	test_conn_ack(&c, before);
+	uint32 sack = test_sack_bit(before, (uint16)(lost + 1));
+	test_conn_sack(&c, before, sack);
+	sack |= test_sack_bit(before, (uint16)(lost + 2));
 	test_conn_sack(&c, before, sack);
 	size_t const probes = test_dontfrag_count;
 	(void)utp_write(c.s, test_data, sizeof test_data);
@@ -364,7 +389,7 @@ static void check_icmp_then_dupack(const struct test_peer *peer, int floor, uint
 		"icmp then dupack %s seq %u: the next probe is %d bytes (%zu)", peer->name, syn_seq, reported, test_dontfrag_len);
 	uint16 const probe = test_seq_of(test_dontfrag);
 	// the third duplicate ACK
-	test_conn_sack(&c, before, sack);
+	test_conn_sack(&c, before, sack | test_sack_bit(before, (uint16)(lost + 3)));
 	test_expect(test_dontfrag_count == probes + 1, "icmp then dupack %s seq %u: one probe in flight", peer->name, syn_seq);
 	test_conn_ack(&c, probe);
 	test_expect_mtu("icmp then dupack, probe acked", peer, "ACK", reported, -1, -1);
@@ -755,6 +780,7 @@ int main(void)
 		check_all_timed_out(peer);
 		check_burst_with_probe(peer);
 		check_probe_resent(peer, floor);
+		check_probe_dup_acked(peer);
 		check_probe_sacked(peer, floor);
 		check_icmp_below_floor(peer, floor);
 		check_icmp_too_wide(peer, floor);
