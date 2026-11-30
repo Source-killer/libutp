@@ -1,0 +1,81 @@
+/*
+ * MTU search basics that hold for every family: connect starts the search
+ * at the host's UDP MTU, and ICMP reports are matched to their connection.
+ */
+#include "utp_test.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static void check_connect(const struct test_peer *peer)
+{
+	utp_context *ctx = test_context(1452);
+	test_connect(ctx, peer);
+	test_expect_mtu("connect", peer, "RESET", -1, 1452, -1);
+	utp_destroy(ctx);
+}
+
+static void check_icmp_lookup(const struct test_peer *peer)
+{
+	utp_context *ctx = test_context(1452);
+	test_connect(ctx, peer);
+	byte quoted[64];
+	size_t const len = test_sent_len;
+	memcpy(quoted, test_sent, len);
+	const struct sockaddr *to = (const struct sockaddr *)&peer->ss;
+
+	test_expect(utp_process_icmp_fragmentation(ctx, quoted, len, to, peer->len, 1420) == 1,
+		"icmp %s: own packet is recognised", peer->name);
+	test_expect(utp_process_icmp_fragmentation(ctx, quoted, 20, to, peer->len, 1420) == 1,
+		"icmp %s: a 20-byte header is enough", peer->name);
+	test_expect(utp_process_icmp_fragmentation(ctx, quoted, 19, to, peer->len, 1420) == 0,
+		"icmp %s: too short to hold a header is ignored", peer->name);
+
+	// the wrong peer: another port
+	struct sockaddr_storage other = peer->ss;
+	((struct sockaddr_in *)&other)->sin_port ^= 0x0101; // sin_port and sin6_port share their offset
+	test_expect(utp_process_icmp_fragmentation(ctx, quoted, len, (const struct sockaddr *)&other, peer->len, 1420) == 0,
+		"icmp %s: another peer's address is ignored", peer->name);
+
+	// a data packet carries the send id, the SYN's id + 1 on the connecting side
+	uint16 const id = (uint16)(quoted[2] << 8 | quoted[3]);
+	quoted[2] = (byte)((id + 1) >> 8);
+	quoted[3] = (byte)(id + 1);
+	test_expect(utp_process_icmp_fragmentation(ctx, quoted, len, to, peer->len, 1420) == 1,
+		"icmp %s: a data packet's connection id is recognised", peer->name);
+	quoted[2] ^= 0x55;
+	test_expect(utp_process_icmp_fragmentation(ctx, quoted, len, to, peer->len, 1420) == 0,
+		"icmp %s: unknown connection id is ignored", peer->name);
+	utp_destroy(ctx);
+}
+
+// A next-hop MTU outside 576..0x1fff halves the search range instead.
+static void check_icmp_bogus_mtu(const struct test_peer *peer, int floor)
+{
+	static const uint16 bogus[] = { 0, 575, 0x2000 };
+	for (size_t i = 0; i < sizeof bogus / sizeof bogus[0]; i++) {
+		utp_context *ctx = test_context(1452);
+		test_connect(ctx, peer);
+		utp_process_icmp_fragmentation(ctx, test_sent, test_sent_len,
+			(const struct sockaddr *)&peer->ss, peer->len, bogus[i]);
+		int const ceiling = (floor + 1452) / 2;
+		char what[32];
+		(void)snprintf(what, sizeof what, "icmp next-hop %u", (unsigned)bogus[i]);
+		test_expect_mtu(what, peer, "ICMP", floor, ceiling, (floor + ceiling) / 2);
+		utp_destroy(ctx);
+	}
+}
+
+int main(void)
+{
+	check_connect(&test_ipv4);
+	check_connect(&test_ipv6);
+	check_connect(&test_v4_mapped);
+	check_icmp_lookup(&test_ipv4);
+	check_icmp_lookup(&test_ipv6);
+	check_icmp_lookup(&test_v4_mapped);
+	check_icmp_bogus_mtu(&test_ipv4, 576);
+	check_icmp_bogus_mtu(&test_v4_mapped, 576);
+	check_icmp_bogus_mtu(&test_ipv6, 576);
+	return test_result();
+}
