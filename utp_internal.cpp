@@ -82,24 +82,27 @@
 
 #define DIV_ROUND_UP(num, denom) ((num + denom - 1) / denom)
 
-// Read the clock on entry to an API call. Packets sent, timestamped or acked in the call use
-// ctx->current_ms and ctx->current_us. An API call made from a callback reads it again, so the
-// values only move forward within a call. Clock callbacks get a NULL socket when no single
-// socket is being handled (deferred ACKs, timeout checks, unknown senders).
+// Cache the default clock for the whole API call. Custom microsecond
+// clocks can be socket-specific, so read them at the original socket call sites.
 static void utp_update_clock(utp_context *ctx, utp_socket *socket)
 {
-#ifndef WIN32
-	// The default millisecond clock is the default microsecond clock / 1000 (on Windows it is
-	// GetTickCount()), so one read gives both.
-	if (ctx->callbacks[UTP_GET_MILLISECONDS] == &utp_default_get_milliseconds
-		&& ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds) {
+	if (ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds) {
 		ctx->current_us = utp_call_get_microseconds(ctx, socket);
-		ctx->current_ms = ctx->current_us / 1000;
-		return;
-	}
+#ifndef WIN32
+		// The POSIX defaults use one clock. Windows has a separate millisecond clock.
+		if (ctx->callbacks[UTP_GET_MILLISECONDS] == &utp_default_get_milliseconds) {
+			ctx->current_ms = ctx->current_us / 1000;
+			return;
+		}
 #endif
+	}
 	ctx->current_ms = utp_call_get_milliseconds(ctx, socket);
-	ctx->current_us = utp_call_get_microseconds(ctx, socket);
+}
+
+static uint64 utp_socket_microseconds(utp_context *ctx, utp_socket *socket)
+{
+	return ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds
+		? ctx->current_us : utp_call_get_microseconds(ctx, socket);
 }
 
 // The totals are derived from the following data:
@@ -750,7 +753,7 @@ void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 
 	// time stamp this packet with local time, the stamp goes into
 	// the header of every packet at the 8th byte for 8 bytes :
 	// two integers, check packet.h for more
-	uint64 time = ctx->current_us;
+	uint64 time = utp_socket_microseconds(ctx, this);
 
 	PacketFormatV1* b1 = (PacketFormatV1*)b;
 	b1->tv_usec = (uint32)time;
@@ -901,7 +904,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 
 	PacketFormatV1* p1 = (PacketFormatV1*)pkt->data;
 	p1->ack_nr = ack_nr;
-	pkt->time_sent = ctx->current_us;
+	pkt->time_sent = utp_socket_microseconds(ctx, this);
 
 	//socklen_t salen;
 	//SOCKADDR_STORAGE sa = addr.get_sockaddr_storage(&salen);
@@ -1389,7 +1392,7 @@ int UTPSocket::ack_packet(uint16 seq)
 	// if we never re-sent the packet, update the RTT estimate
 	if (pkt->transmissions == 1) {
 		// Estimate the round trip time.
-		const uint32 ertt = (uint32)((ctx->current_us - pkt->time_sent) / 1000);
+		const uint32 ertt = (uint32)((utp_socket_microseconds(ctx, this) - pkt->time_sent) / 1000);
 		if (rtt == 0) {
 			// First round trip time sample
 			rtt = ertt;
@@ -1434,7 +1437,7 @@ size_t UTPSocket::selective_ack_bytes(uint base, const byte* mask, byte len, int
 
 	size_t acked_bytes = 0;
 	int bits = len * 8;
-	uint64 now = ctx->current_us;
+	uint64 now = utp_socket_microseconds(ctx, this);
 
 	do {
 		uint v = base + bits;
@@ -1751,7 +1754,7 @@ void UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 mi
 			(uint)(cur_window - bytes_acked), (float)(scaled_gain), rtt,
 			(uint)(max_window * 1000 / (rtt_hist.delay_base?rtt_hist.delay_base:50)),
 			(uint)max_window_user, rto, (int)(rto_timeout - ctx->current_ms),
-			ctx->current_us, cur_window_packets, (uint)get_packet_size(),
+			utp_socket_microseconds(ctx, this), cur_window_packets, (uint)get_packet_size(),
 			their_hist.delay_base, their_hist.delay_base + their_hist.get_value(),
 			average_delay, clock_drift, clock_drift_raw, penalty / 1000,
 			current_delay_sum, current_delay_samples, average_delay_base,
@@ -1814,7 +1817,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	#endif
 
 	// mark receipt time
-	uint64 time = conn->ctx->current_us;
+	uint64 time = utp_socket_microseconds(conn->ctx, conn);
 
 	// window packets size is used to calculate a minimum
 	// permissible range for received acks. connections with acks falling
@@ -1986,7 +1989,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// this is done in apply_ledbat_ccontrol()
 	int64 min_rtt = std::numeric_limits<int64_t>::max();
 
-	uint64 now = conn->ctx->current_us;
+	uint64 now = utp_socket_microseconds(conn->ctx, conn);
 
 	for (int i = 0; i < acks; ++i) {
 		uint32 seq = (conn->seq_nr - conn->cur_window_packets + i) & ACK_NR_MASK;
