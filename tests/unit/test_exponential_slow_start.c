@@ -10,15 +10,21 @@ static uint64 initial_sequence(utp_callback_arguments *a)
 	return 1;
 }
 
+static utp_socket *open_connection(utp_context *ctx, byte *syn)
+{
+	utp_set_callback(ctx, UTP_GET_RANDOM, initial_sequence);
+	utp_socket *s = test_connect(ctx, &test_ipv4);
+	memcpy(syn, test_sent, HEADER);
+	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
+	return s;
+}
+
 static void check_timeout_flush(int sack_tail)
 {
 	enum { FLIGHT = 6 };
 	utp_context *ctx = test_context(UDP_MTU);
-	utp_set_callback(ctx, UTP_GET_RANDOM, initial_sequence);
-	utp_socket *s = test_connect(ctx, &test_ipv4);
 	byte syn[HEADER];
-	memcpy(syn, test_sent, sizeof syn);
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
+	utp_socket *s = open_connection(ctx, syn);
 
 	for (size_t flight = 1; flight <= 4; flight *= 2) {
 		test_expect(utp_write(s, test_data, flight * DATA_SIZE) == (ssize_t)(flight * DATA_SIZE),
@@ -50,10 +56,8 @@ static void check_timeout_flush(int sack_tail)
 int main(void)
 {
 	utp_context *ctx = test_context(UDP_MTU);
-	utp_socket *s = test_connect(ctx, &test_ipv4);
 	byte syn[HEADER];
-	memcpy(syn, test_sent, sizeof syn);
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
+	utp_socket *s = open_connection(ctx, syn);
 
 	for (size_t flight = 1; flight <= 16; flight *= 2) {
 		size_t const before = test_sent_count;
