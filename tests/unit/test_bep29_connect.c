@@ -134,7 +134,7 @@ static void check_syn_timeout(const struct test_peer *peer)
 	utp_destroy(ctx);
 }
 
-// A RESET in answer to the SYN fails the connection.
+// A RESET in answer to the SYN refuses the connection.
 static void check_syn_reset(const struct test_peer *peer)
 {
 	utp_context *ctx = test_context(1452);
@@ -142,7 +142,8 @@ static void check_syn_reset(const struct test_peer *peer)
 	test_connect(ctx, peer);
 	struct test_pkt const rst = test_pkt(TEST_ST_RESET, test_conn_id_of(test_sent), 300, test_seq_of(test_sent));
 	test_receive_pkt(ctx, peer, &rst);
-	test_expect(test_error >= 0 && test_on_connect == 0, "syn reset %s: reported as error %d", peer->name, test_error);
+	test_expect(test_error == UTP_ECONNREFUSED && test_on_connect == 0, "syn reset %s: UTP_ECONNREFUSED, got %d",
+		peer->name, test_error);
 	utp_destroy(ctx);
 }
 
