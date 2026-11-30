@@ -62,9 +62,6 @@ static void check_acceptor(const struct test_peer *peer)
 		"acceptor %s: SYN-ACK: id 0x%04x ack_nr %u seq_nr 0x%04x", peer->name, test_conn_id_of(test_sent),
 		test_ack_of(test_sent), test_seq_of(test_sent));
 
-	test_receive_pkt(ctx, peer, &syn);
-	test_expect(test_accept_count == 1, "acceptor %s: the same SYN again opens no second connection", peer->name);
-
 	// BEP 29's acceptor counts the SYN-ACK as a packet; libutp's does not, so
 	// its first DATA reuses the SYN-ACK's seq_nr and the peer acks 0x6fff
 	struct test_pkt data = test_pkt(TEST_ST_DATA, 0x2000, 301, 0x6fff);
@@ -85,6 +82,40 @@ static void check_acceptor(const struct test_peer *peer)
 	test_expect(test_type_of(test_sent) == TEST_ST_DATA && test_seq_of(test_sent) == 0x7000,
 		"acceptor %s: first DATA has the SYN-ACK's seq_nr", peer->name);
 	utp_destroy(ctx);
+}
+
+// A resent SYN means the SYN-ACK was lost: until the peer's DATA connects,
+// the SYN libutp accepted is answered with the same SYN-ACK again. Any other
+// SYN on the connection's id is ignored, and none opens a second connection.
+static void check_repeated_syn(const struct test_peer *peer)
+{
+	struct test_conn c = test_accept(peer, 0x2000, 300);
+	struct test_pkt const syn = test_pkt(TEST_ST_SYN, 0x2000, 300, 0);
+
+	test_receive_pkt(c.ctx, peer, &syn);
+	test_expect(test_sent_count == 2 && test_type_of(test_sent) == TEST_ST_STATE
+		&& test_conn_id_of(test_sent) == test_conn_id_of(c.syn) && test_seq_of(test_sent) == test_seq_of(c.syn)
+		&& test_ack_of(test_sent) == test_ack_of(c.syn),
+		"repeated syn %s: answered with the same SYN-ACK (%zu sent, id 0x%04x seq_nr 0x%04x ack_nr %u)",
+		peer->name, test_sent_count, test_conn_id_of(test_sent), test_seq_of(test_sent), test_ack_of(test_sent));
+
+	size_t sent = test_sent_count;
+	struct test_pkt other = syn;
+	other.seq_nr = 301;
+	test_receive_pkt(c.ctx, peer, &other);
+	test_expect(test_sent_count == sent, "repeated syn %s: a SYN with another seq_nr is not answered", peer->name);
+
+	struct test_pkt data = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
+	data.data = (const byte *)"hello";
+	data.len = 5;
+	test_receive_pkt(c.ctx, peer, &data);
+	utp_issue_deferred_acks(c.ctx);
+	test_expect(test_read_len == 5, "repeated syn %s: DATA connects", peer->name);
+	sent = test_sent_count;
+	test_receive_pkt(c.ctx, peer, &syn);
+	test_expect(test_sent_count == sent, "repeated syn %s: the SYN after DATA is not answered", peer->name);
+	test_expect(test_accept_count == 1, "repeated syn %s: one connection", peer->name);
+	utp_destroy(c.ctx);
 }
 
 // Without UTP_ON_ACCEPT, or when UTP_ON_FIREWALL says no, a SYN opens nothing.
@@ -150,6 +181,7 @@ static void check_all(const struct test_peer *peer)
 {
 	check_initiator(peer);
 	check_acceptor(peer);
+	check_repeated_syn(peer);
 	check_refused(peer);
 	check_syn_timeout(peer);
 	check_syn_reset(peer);
