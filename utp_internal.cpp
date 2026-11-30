@@ -1846,7 +1846,8 @@ size_t UTPSocket::selective_ack_bytes(uint base, const byte* mask, byte len, int
 	if (cur_window_packets == 0) return 0;
 
 	size_t acked_bytes = 0;
-	int bits = len * 8;
+	// the range is inclusive [0, len * 8 - 1] bits, as in selective_ack()
+	int bits = len * 8 - 1;
 	uint64 now = utp_call_get_microseconds(this->ctx, this);
 
 	do {
