@@ -24,11 +24,12 @@ static uint64 on_send(utp_callback_arguments *a)
 	stable = (flags & UTP_UDP_STABLE_BUFFER) ? a->buf : NULL;
 	if (length <= sizeof packet)
 		memcpy(packet, a->buf, length);
-	if (capture_batch && kind == ST_DATA && stable != NULL && length == UDP_MTU &&
-		batch_count < sizeof batch / sizeof batch[0]) {
-		batch[batch_count] = stable;
-		memcpy(batch_bytes[batch_count], stable, length);
-		++batch_count;
+	if (capture_batch && kind == ST_DATA) {
+		size_t const index = batch_count++;
+		if (index < sizeof batch / sizeof batch[0] && stable != NULL && length == UDP_MTU) {
+			batch[index] = stable;
+			memcpy(batch_bytes[index], stable, length);
+		}
 	}
 	return 0;
 }
@@ -62,7 +63,7 @@ int main(void)
 	test_expect(utp_write(s, test_data, 2 * DATA_SIZE) == 2 * DATA_SIZE && batch_count == 2,
 		"one write queues two stable datagrams");
 	capture_batch = 0;
-	test_expect(batch_count == 2 && batch[0] != batch[1] &&
+	test_expect(batch_count == 2 && batch[0] != NULL && batch[1] != NULL && batch[0] != batch[1] &&
 		memcmp(batch[0], batch_bytes[0], UDP_MTU) == 0 &&
 		memcmp(batch[1], batch_bytes[1], UDP_MTU) == 0,
 		"later sends do not overwrite a datagram still in the batch");
