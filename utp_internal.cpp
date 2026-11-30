@@ -2708,6 +2708,11 @@ void utp_initialize_socket(	utp_socket *conn,
 		conn_id_send += conn_seed;
 	}
 
+	// if you need compatibiltiy with 1.8.1, use seq_nr = 1. it increases attackability though.
+	conn->seq_nr				= utp_call_get_random(conn->ctx, conn);
+	conn->fast_resend_seq_nr	= conn->seq_nr;
+	conn->flush_from			= conn->seq_nr;
+
 	conn->state					= CS_IDLE;
 	conn->conn_seed				= conn_seed;
 	conn->conn_id_recv			= conn_id_recv;
@@ -2929,11 +2934,6 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
 	conn->last_rcv_win = conn->get_rcv_window();
 
-	// if you need compatibiltiy with 1.8.1, use this. it increases attackability though.
-	//conn->seq_nr = 1;
-	conn->seq_nr = utp_call_get_random(conn->ctx, conn);
-	conn->flush_from = conn->seq_nr;
-
 	// Create the connect packet.
 	const size_t header_size = sizeof(PacketFormatV1);
 
@@ -3150,9 +3150,6 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 		UTPSocket *conn = utp_create_socket(ctx);
 		utp_initialize_socket(conn, to, tolen, false, id, id+1, id);
 		conn->ack_nr = seq_nr;
-		conn->seq_nr = utp_call_get_random(ctx, NULL);
-		conn->flush_from = conn->seq_nr;
-		conn->fast_resend_seq_nr = conn->seq_nr;
 		conn->window_seq_nr = seq_nr;
 		conn->window_ack_nr = (conn->seq_nr - 1) & ACK_NR_MASK;
 		conn->window_usec = pf1->tv_usec;
