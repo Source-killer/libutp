@@ -173,8 +173,8 @@ void			utp_issue_deferred_acks			(utp_context *ctx);
 // libutp's default clocks outside Windows, and one read of UTP_GET_MILLISECONDS otherwise, since
 // the two clocks may count from different points.
 void			utp_context_set_time			(utp_context *ctx, uint64 now_us);
-// Reads the clock and holds that time like utp_context_set_time(); works with any clocks. Returns 1,
-// or 0 and does nothing if a time is already set, so that only the caller that set it clears it.
+// Reads and holds the context's clocks like utp_context_set_time(). A custom clock must accept a
+// NULL socket here. Returns 1, or 0 if a time is already set, so only the caller that set it clears it.
 int				utp_context_hold_time			(utp_context *ctx);
 void			utp_context_clear_time			(utp_context *ctx);
 utp_context_stats* utp_get_context_stats		(utp_context *ctx);
