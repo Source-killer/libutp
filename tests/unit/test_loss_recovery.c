@@ -80,26 +80,45 @@ static void check_selective_ack(void)
 	utp_destroy(ctx);
 }
 
-static void check_spurious_timeout(void)
+static void check_spurious_timeout(int repeat_sack)
 {
 	utp_context *ctx = test_context(UDP_MTU);
 	byte syn[HEADER];
 	utp_socket *s = connect_with_rtt(ctx, syn);
+	if (repeat_sack) {
+		// Grow past three packets before leaving a gap and SACKing the tail.
+		for (unsigned i = 0; i < 18; ++i) {
+			test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "grow the send window");
+			test_now_ms += RTT_MS;
+			test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
+		}
+	}
 	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send first packet");
 	uint16 const first = test_seq_of(test_sent);
 	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send second packet");
+
+	uint16 const prior_ack = (uint16)(first - 1);
+	uint32 const sack = test_sack_bit(prior_ack, (uint16)(first + 2));
+	if (repeat_sack) {
+		test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send third packet");
+		test_now_ms += RTT_MS;
+		test_receive_sack(ctx, &test_ipv4, syn, prior_ack, sack);
+	}
 
 	size_t const before = test_sent_count;
 	test_now_ms += 300;
 	utp_check_timeouts(ctx);
 	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == first,
 		"timeout retransmits the first packet");
+	if (repeat_sack)
+		test_receive_sack(ctx, &test_ipv4, syn, prior_ack, sack);
+
 	test_now_ms += 1; // Too soon to be a response to the retransmission.
 	test_receive_ack(ctx, &test_ipv4, syn, first);
 	test_expect(test_sent_count == before + 1,
 		"ACK of the original packet leaves the second one in flight");
 	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE &&
-		test_sent_count == before + 2 && test_seq_of(test_sent) == (uint16)(first + 2),
+		test_sent_count == before + 2 && test_seq_of(test_sent) == (uint16)(first + 2 + repeat_sack),
 		"restored window sends new DATA without resending the second packet");
 	utp_destroy(ctx);
 }
@@ -110,6 +129,7 @@ int main(void)
 	check_tail_loss(300); // RTO without an earlier timeout check to send a probe.
 	check_mtu_probe_timeout();
 	check_selective_ack();
-	check_spurious_timeout();
+	check_spurious_timeout(0);
+	check_spurious_timeout(1);
 	return test_result();
 }
