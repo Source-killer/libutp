@@ -337,6 +337,34 @@ static void check_repeat_timeout_not_undone(void)
 	utp_destroy(ctx);
 }
 
+// On a two-way connection, the peer's DATA can ACK ours and open the window. The resends that
+// go out then carry an ack_nr that already counts that DATA: a peer whose RACK reads a DATA
+// packet's ack_nr would take a stale one as a loss.
+static void check_flush_acks_incoming_data(void)
+{
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+	test_conn_grow(&c, 2);
+	uint16 first;
+	size_t const flight = test_conn_fill(&c, &first);
+	probe_then_timeout(c.ctx);
+
+	// The peer's DATA acks the oldest packet: the window doubles, and the next ones go out again.
+	size_t const before = test_sent_count;
+	test_now_ms += 20;
+	c.peer_ack = first;
+	struct test_pkt data = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
+	data.data = test_data;
+	data.len = 10;
+	test_receive_pkt(c.ctx, c.peer, &data);
+	// The fast timeout-retry resends the next packet while the ACK is handled, before the DATA.
+	// flush_packets() resends the rest, the last one here.
+	test_expect(flight > 3 && test_sent_count > before + 1 && test_type_of(test_sent) == TEST_ST_DATA &&
+		test_seq_of(test_sent) == (uint16)(first + test_sent_count - before) && test_ack_of(test_sent) == c.peer_seq,
+		"two-way: a flushed resend acks the peer's DATA (ack_nr %u, the DATA is %u)",
+		test_ack_of(test_sent), c.peer_seq);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	utp_context *ctx = test_context(UDP_MTU);
@@ -379,5 +407,6 @@ int main(void)
 	check_delay_exit();
 	check_app_limited();
 	check_one_ack_doubles_at_most();
+	check_flush_acks_incoming_data();
 	return test_result();
 }
