@@ -226,7 +226,8 @@ static void check_lost_burst(void)
 }
 
 // A grown window, all of it lost: the tail loss probe resends the oldest packet. Returns its
-// seq_nr, at the probe.
+// seq_nr, at the probe. lost_window_size holds how many packets the window held.
+static size_t lost_window_size;
 static uint16 lose_window(struct test_conn *c)
 {
 	*c = test_connected(&test_ipv4, UDP_MTU, RTT_MS, 0x9000);
@@ -234,6 +235,7 @@ static uint16 lose_window(struct test_conn *c)
 	uint16 first;
 	size_t const n = test_conn_fill(c, &first);
 	test_expect(n > 40, "fill a window of more than 40 packets (%zu)", n);
+	lost_window_size = n;
 	size_t const before = test_sent_count;
 	test_now_ms += 100;
 	utp_check_timeouts(c->ctx);
@@ -262,7 +264,8 @@ static size_t resends_after(struct test_conn *c, struct test_pkt *p, uint16 firs
 }
 
 // Which packets an ACK reports on, after a lost window. RACK resends a packet sent before the
-// probe only if the ACK says it did not arrive, and at most 16 per ACK.
+// probe only if the ACK says it did not arrive: the first at once, the rest, oldest first, as
+// the halved window holds them.
 static void check_reported(void)
 {
 	struct test_conn c;
@@ -273,7 +276,8 @@ static void check_reported(void)
 	test_now_ms += RTT_MS;
 	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	size_t n = resends_after(&c, &p, first, &last);
-	test_expect(n == 16 && last == 16, "plain STATE: resend the next 16 (%zu, up to +%u)", n, last);
+	test_expect(n > 16 && n == last && n < lost_window_size, "plain STATE: resend the next packets "
+		"within the halved window (%zu of %zu, up to +%u)", n, lost_window_size, last);
 	utp_destroy(c.ctx);
 
 	// DATA reports only on the packet after its ack_nr.
@@ -321,7 +325,8 @@ static void check_soon_ack(void)
 	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	p.reply_micro = (uint32)((test_now_ms - probe_ms) * 1000);
 	size_t n = resends_after(&c, &p, first, &last);
-	test_expect(n == 16, "ACK 1 ms after the probe, echoing it: resend the next 16 (%zu)", n);
+	test_expect(n > 16 && n == last && n < lost_window_size, "ACK 1 ms after the probe, echoing it: "
+		"resend the lost packets the halved window holds (%zu of %zu)", n, lost_window_size);
 	utp_destroy(c.ctx);
 
 	// It echoes the original, sent 100 ms before the probe: nothing is known lost.
