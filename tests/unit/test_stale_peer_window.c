@@ -109,10 +109,55 @@ static void resend_advertises_current_window(void)
 	utp_destroy(ctx);
 }
 
+// Two SACKs with the same ack_nr, swapped by the network: the older one
+// carries the window from before the peer buffered more out-of-order data.
+static void reordered_sack(void)
+{
+	utp_context *ctx = test_context(UDP_MTU);
+	byte syn[HEADER];
+	utp_socket *s = connected(ctx, syn);
+	uint16 acked = test_seq_of(syn);
+	// grow the congestion window past three packets
+	for (int round = 0; round < 10; round++) {
+		(void)utp_write(s, test_data, DATA_SIZE);
+		test_now_ms += 10;
+		acked = test_seq_of(test_sent);
+		test_receive_ack(ctx, &test_ipv4, syn, acked);
+	}
+
+	test_expect(utp_write(s, test_data, 3 * DATA_SIZE) == 3 * DATA_SIZE,
+		"three packets go out");
+	// The first packet is lost. The peer SACKs the second, then the third,
+	// with less room each time.
+	uint32 const bit2 = test_sack_bit(acked, (uint16)(acked + 2));
+	uint32 const bit3 = test_sack_bit(acked, (uint16)(acked + 3));
+	uint64 const sent = test_now_ms;
+	test_now_ms = sent + 2;
+	test_receive_state(ctx, &test_ipv4, syn, acked, DATA_SIZE, bit2 | bit3);
+	size_t const before = test_sent_count;
+	test_expect(utp_write(s, test_data, DATA_SIZE) == 0 && test_sent_count == before,
+		"a window of one packet, with one in flight, holds back the next");
+	test_now_ms = sent + 1;
+	test_receive_state(ctx, &test_ipv4, syn, acked, 1 << 20, bit2);
+	test_now_ms = sent + 3;
+	test_expect(utp_write(s, test_data, DATA_SIZE) == 0 && test_sent_count == before,
+		"an older SACK with the same ack_nr cannot reopen the window");
+
+	// A timestamp far behind is a newer ACK whose 32-bit clock wrapped.
+	test_now_ms = sent - 2000;
+	test_receive_state(ctx, &test_ipv4, syn, acked, 1 << 20, bit2 | bit3);
+	size_t const wrapped = test_sent_count;
+	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE && test_sent_count == wrapped + 1,
+		"an ACK whose timestamp wrapped still reopens the window");
+
+	utp_destroy(ctx);
+}
+
 int main(void)
 {
 	stale_data_packet();
 	keepalive_reopens_window();
 	resend_advertises_current_window();
+	reordered_sack();
 	return test_result();
 }
