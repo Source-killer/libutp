@@ -2275,8 +2275,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 				OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
 				if (pkt && pkt->transmissions > 0) {
 					conn->fast_resend_seq_nr++;
-					// flush_packets() also resends the timed-out flight as the window
-					// opens: skip a packet it has already resent
+					// Resend only a packet the timeout marked and nothing has resent since:
+					// the timeout itself resent the oldest, and flush_packets() resends the
+					// rest of the flight as the window opens. A resend clears need_resend.
 					if (pkt->need_resend) {
 
 						#if UTP_DEBUG_LOGGING
