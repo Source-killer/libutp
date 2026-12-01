@@ -1507,8 +1507,8 @@ int UTPSocket::ack_packet(uint16 seq)
 			rtt = rtt - rtt/8 + ertt/8;
 			// sanity check. rtt should never be more than 6 seconds
 //			assert(rtt < 6000);
-			rtt_hist.add_sample(ertt, ctx->current_ms);
 		}
+		rtt_hist.add_sample(ertt, ctx->current_ms);
 		rto = std::max<uint>(rtt + rtt_var * 4U, 1000U);
 
 		#if UTP_DEBUG_LOGGING
