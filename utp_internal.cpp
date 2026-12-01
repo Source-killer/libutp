@@ -241,11 +241,12 @@ struct OutgoingPacket {
 	size_t payload;
 	size_t padding; // an MTU probe's, while cur_window counts it
 	uint64 time_sent; // microseconds
-	uint transmissions:30;
+	uint transmissions:29;
 	bool need_resend:1;
 	// sent as an MTU probe and counted lost for its size: resending it is
 	// not a response to congestion
 	bool lost_for_size:1;
+	bool timed_out:1; // in flight at an RTO; that RTO already set ssthresh
 	// Bytes that data can hold.
 	size_t capacity;
 	byte data[1];
@@ -1324,6 +1325,7 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 			pkt->transmissions = 0;
 			pkt->need_resend = false;
 			pkt->lost_for_size = false;
+			pkt->timed_out = false;
 		}
 
 		if (added) {
@@ -1562,8 +1564,11 @@ void UTPSocket::check_timeouts()
 					// stays, as on TCP's restart after idle (RFC 5681 4.1). A repeated
 					// timeout of the same packets keeps the ssthresh of the first: the
 					// window is already one packet, and halving that would end the next
-					// slow start after two.
-					if (cur_window > 0 && retransmit_count == 0) {
+					// slow start after two. retransmit_count can't tell a repeat: any
+					// ACK clears it, and an MTU probe's timeout counts in it.
+					// cur_window > 0, so the oldest packet is in outbuf.
+					const OutgoingPacket *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
+					if (cur_window > 0 && !oldest->timed_out) {
 						ssthresh = std::max<size_t>(cur_window / 2, 2 * size_t(packet_size));
 					}
 					max_window = packet_size;
@@ -1575,7 +1580,10 @@ void UTPSocket::check_timeouts()
 			flush_from = seq_nr - cur_window_packets;
 			for (int i = 0; i < cur_window_packets; ++i) {
 				OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
-				if (pkt == 0 || pkt->transmissions == 0 || pkt->need_resend) continue;
+				if (pkt == 0 || pkt->transmissions == 0) continue;
+				// also a packet a selective ACK marked: its resend is due to this RTO
+				if (!ignore_loss) pkt->timed_out = true;
+				if (pkt->need_resend) continue;
 				pkt->need_resend = true;
 				assert(cur_window >= pkt->payload + pkt->padding);
 				cur_window -= pkt->payload + pkt->padding;
@@ -3434,6 +3442,7 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	p1->seq_nr = conn->seq_nr;
 	pkt->transmissions = 0;
 	pkt->lost_for_size = false;
+	pkt->timed_out = false;
 	pkt->length = header_size;
 	pkt->payload = 0;
 	pkt->padding = 0;
