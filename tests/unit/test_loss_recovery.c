@@ -124,6 +124,56 @@ static void check_spurious_timeout(int repeat_sack)
 	utp_destroy(ctx);
 }
 
+// A tail loss probe, then the timeout, resend the first packet. An ACK just after the timeout's
+// resend comes a round trip after the probe's: it answers the probe, the original was lost.
+static void check_probe_then_timeout(void)
+{
+	utp_context *ctx = test_context(UDP_MTU);
+	byte syn[HEADER];
+	utp_socket *s = connect_with_rtt(ctx, syn);
+	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send first packet");
+	uint16 const first = test_seq_of(test_sent);
+	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send second packet");
+
+	size_t const before = test_sent_count;
+	test_now_ms += 100;
+	utp_check_timeouts(ctx);
+	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == first,
+		"tail loss probe resends the first packet");
+	test_now_ms += 200;
+	utp_check_timeouts(ctx);
+	test_expect(test_sent_count == before + 2 && test_seq_of(test_sent) == first,
+		"timeout resends the first packet");
+
+	test_now_ms += 1; // Soon after the timeout's resend, but a round trip after the probe.
+	test_receive_ack(ctx, &test_ipv4, syn, first);
+	test_expect(test_sent_count == before + 3 && test_seq_of(test_sent) == (uint16)(first + 1),
+		"the ACK of the probe keeps the timeout: the second packet is resent");
+	utp_destroy(ctx);
+}
+
+// How many packets fill the window after `idle_ms` without an ACK, nothing in flight.
+static size_t fill_after_idle(uint64 idle_ms)
+{
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, RTT_MS, 1000);
+	test_conn_grow(&c, 6);
+	test_now_ms += idle_ms;
+	utp_check_timeouts(c.ctx);
+	uint16 first;
+	size_t const n = test_conn_fill(&c, &first);
+	utp_destroy(c.ctx);
+	return n;
+}
+
+static void check_idle_decay(void)
+{
+	size_t const busy = fill_after_idle(0);
+	size_t const pause = fill_after_idle(300);
+	size_t const idle = fill_after_idle(1100);
+	test_expect(pause == busy, "a 300 ms pause keeps the window: %zu packets, %zu before", pause, busy);
+	test_expect(idle < busy, "1.1 s idle shrinks the window: %zu packets, %zu before", idle, busy);
+}
+
 int main(void)
 {
 	check_tail_loss(100); // Tail-loss probe after two 20 ms RTTs.
@@ -132,5 +182,7 @@ int main(void)
 	check_selective_ack();
 	check_spurious_timeout(0);
 	check_spurious_timeout(1);
+	check_probe_then_timeout();
+	check_idle_decay();
 	return test_result();
 }
