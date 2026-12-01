@@ -209,6 +209,93 @@ static void check_spurious_timeout_keeps_ssthresh(void)
 	utp_destroy(ctx);
 }
 
+// Write up to `packets`, and `rtt_ms` later ACK all that went out, the peer measuring a delay of
+// `delay_us`. Returns max_window after the ACK.
+static long ack_round(struct test_conn *c, size_t packets, uint64 rtt_ms, uint32 delay_us)
+{
+	(void)utp_write(c->s, test_data, packets * DATA_SIZE);
+	test_now_ms += rtt_ms;
+	c->peer_ack = test_seq_of(test_sent);
+	struct test_pkt ack = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
+	ack.reply_micro = delay_us;
+	test_receive_pkt(c->ctx, c->peer, &ack);
+	return test_max_window;
+}
+
+enum { FILL = sizeof test_data / DATA_SIZE }; // packets in one test_data write
+
+// Slow start ends once the delay passes a quarter of the target (100 ms by default). libutp's
+// delay is the lowest of its last three samples, and at most the round trip, so the rounds with
+// delay take 60 ms. 40 ms ends slow start, though under the 90% of the target that used to.
+static void check_delay_exit(void)
+{
+	for (int queued = 0; queued < 2; ++queued) {
+		uint32 const delay_us = queued ? 41000 : 21000;
+		struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+		for (int round = 0; round < 2; ++round)
+			(void)ack_round(&c, FILL, 20, 1000);
+		long before = 0, after = 0;
+		for (int round = 0; round < 3; ++round) {
+			before = after;
+			after = ack_round(&c, FILL, 60, delay_us);
+		}
+		if (queued)
+			test_expect(after - before <= 3000, "delay: 40 ms ends slow start, window %ld to %ld",
+				before, after);
+		else
+			test_expect(after > before + before / 2, "delay: 20 ms keeps slow start, window %ld to %ld",
+				before, after);
+		utp_destroy(c.ctx);
+	}
+}
+
+// Slow start grows the window only while at least half of it is in flight: a sender that keeps
+// fewer packets out (the application, or the peer's window, holds it back) does not open a window
+// the path was never tested at. LEDBAT still adds its share of 3000 bytes a round trip.
+static void check_app_limited(void)
+{
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+	long window = 0;
+	for (int round = 0; round < 4; ++round)
+		window = ack_round(&c, FILL, 20, 1000);
+	for (int round = 0; round < 3; ++round) {
+		long const before = window;
+		window = ack_round(&c, 3, 20, 1000);
+		test_expect(window - before < DATA_SIZE,
+			"app-limited: 3 packets in flight grow the window %ld to %ld, by less than a packet",
+			before, window);
+	}
+	utp_destroy(c.ctx);
+}
+
+// One ACK at most doubles the window. After a timeout the window is one packet, and an ACK of the
+// whole flight sent under the old window must not reopen all of it at once.
+static void check_one_ack_doubles_at_most(void)
+{
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+	for (int round = 0; round < 4; ++round)
+		(void)ack_round(&c, FILL, 20, 1000);
+	size_t const before = test_sent_count;
+	(void)utp_write(c.s, test_data, FILL * DATA_SIZE);
+	size_t const flight = test_sent_count - before;
+	uint16 const last = test_seq_of(test_sent);
+	test_now_ms += 1100;
+	utp_check_timeouts(c.ctx);
+	// A round trip after the resend, so no undo: the timeout stands. Slow start at most doubles
+	// the one packet; LEDBAT's MAX_CWND_INCREASE_BYTES_PER_RTT (3000 bytes) can add more, and
+	// the larger counts. Without the limit, the ACK would add the whole flight.
+	test_now_ms += 20;
+	c.peer_ack = last;
+	struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	ack.reply_micro = 1000;
+	test_receive_pkt(c.ctx, c.peer, &ack);
+	long const window = test_max_window;
+	test_expect(flight > 4 && window > 0 && window <= DATA_SIZE + 3000,
+		"one ACK of a %zu-packet flight after a timeout: window %ld, at most one packet + 3000 bytes",
+		flight, window);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	utp_context *ctx = test_context(UDP_MTU);
@@ -247,5 +334,8 @@ int main(void)
 	check_repeat_timeout_keeps_ssthresh();
 	check_timeout_after_probe_timeout();
 	check_spurious_timeout_keeps_ssthresh();
+	check_delay_exit();
+	check_app_limited();
+	check_one_ack_doubles_at_most();
 	return test_result();
 }
