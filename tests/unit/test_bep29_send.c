@@ -2,8 +2,8 @@
  * libutp as the sender of BEP 29 DATA: an ack_nr acks every packet up to it;
  * a selective ACK acks packets past it, and three of them past an unacked
  * packet resend it at once; an unacked packet is resent after the timeout,
- * rtt + 4 * rtt_var (at least 1 s; BEP 29 says 500 ms), which doubles on each
- * resend until the fourth fails the connection.
+ * rtt + 4 * rtt_var (at least 250 ms; BEP 29 says 500 ms), which doubles on
+ * each resend until a timeout after it reached 16 s fails the connection.
  *
  * A UDP MTU of 576 is also the MTU search's floor: every packet carries 556
  * bytes, and none is an MTU probe.
