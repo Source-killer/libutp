@@ -1,0 +1,129 @@
+/*
+ * libutp as the receiver of MTU probes: a data packet padded with header
+ * extensions (extension bits, then type 255) must be delivered as its data
+ * alone, and a broken extension chain must be dropped without harm to the
+ * connection. Here the test is the remote sender: it opens the connection
+ * with a SYN and sends DATA packets to the context.
+ */
+#include "utp_test.h"
+
+#include <string.h>
+
+enum { ST_DATA = 0, ST_SYN = 4, HEADER = 20, CONN_ID = 0x1234, SYN_SEQ = 500 };
+
+static byte got[4096];
+static size_t got_len;
+
+static uint64 on_accept(utp_callback_arguments *a) { (void)a; return 0; }
+
+static uint64 on_read(utp_callback_arguments *a)
+{
+	if (got_len + a->len <= sizeof got) memcpy(got + got_len, a->buf, a->len);
+	got_len += a->len;
+	utp_read_drained(a->socket);
+	return 0;
+}
+
+static void header(byte *pkt, int type, uint16 conn_id, uint16 seq, uint16 ack, byte ext)
+{
+	memset(pkt, 0, HEADER);
+	pkt[0] = (byte)(type << 4 | 1);
+	pkt[1] = ext;
+	pkt[2] = (byte)(conn_id >> 8); pkt[3] = (byte)conn_id;
+	pkt[12] = 0x00; pkt[13] = 0x10; // 1 MiB receive window
+	pkt[16] = (byte)(seq >> 8); pkt[17] = (byte)seq;
+	pkt[18] = (byte)(ack >> 8); pkt[19] = (byte)ack;
+}
+
+// A context that accepted our SYN; returns the ack_nr our packets carry: the
+// SYN-ACK's seq_nr less 1, the last packet it sent (a STATE packet carries
+// the next seq_nr).
+static uint16 accept_syn(utp_context **ctx, const struct test_peer *peer)
+{
+	*ctx = test_context(1452);
+	utp_set_callback(*ctx, UTP_ON_ACCEPT, on_accept);
+	utp_set_callback(*ctx, UTP_ON_READ, on_read);
+	got_len = 0;
+	byte syn[HEADER];
+	header(syn, ST_SYN, CONN_ID, SYN_SEQ, 0, 0);
+	test_receive(*ctx, peer, syn, sizeof syn);
+	return (uint16)(test_seq_of(test_sent) - 1);
+}
+
+// A DATA packet: header, `ext_len` bytes of extensions starting with type
+// `ext`, then `payload` bytes of 'a' + seq_nr.
+static void send_data(utp_context *ctx, const struct test_peer *peer, uint16 seq, uint16 ack,
+	byte ext, const byte *exts, size_t ext_len, size_t payload)
+{
+	static byte pkt[2048];
+	header(pkt, ST_DATA, CONN_ID + 1, seq, ack, ext);
+	if (ext_len) memcpy(pkt + HEADER, exts, ext_len); // exts is NULL when there are none
+	memset(pkt + HEADER + ext_len, 'a' + seq % 26, payload);
+	test_receive(ctx, peer, pkt, HEADER + ext_len + payload);
+}
+
+static int got_all(size_t len, uint16 seq)
+{
+	if (got_len != len) return 0;
+	for (size_t i = 0; i < len; i++)
+		if (got[i] != 'a' + seq % 26) return 0;
+	return 1;
+}
+
+// As libutp pads a probe: extension bits (8 zeros), then type-255 padding.
+static size_t padding(byte *p, size_t pad_len)
+{
+	p[0] = 255; p[1] = 8; memset(p + 2, 0, 8);
+	p[10] = 0; p[11] = (byte)pad_len; memset(p + 12, 0, pad_len);
+	return 12 + pad_len;
+}
+
+static void check_padded(const struct test_peer *peer)
+{
+	utp_context *ctx;
+	uint16 const their = accept_syn(&ctx, peer);
+	byte exts[300];
+	size_t const n = padding(exts, 250);
+	send_data(ctx, peer, SYN_SEQ + 1, their, 2, exts, n, 100);
+	test_expect(got_all(100, SYN_SEQ + 1), "padded probe %s: its 100 bytes of data delivered (got %zu)",
+		peer->name, got_len);
+	utp_destroy(ctx);
+}
+
+// A broken chain, followed by `payload` bytes, is dropped; the same seq_nr
+// sent intact afterwards arrives.
+static void check_broken(const struct test_peer *peer, const char *what, byte ext, const byte *exts, size_t n,
+	size_t payload)
+{
+	utp_context *ctx;
+	uint16 const their = accept_syn(&ctx, peer);
+	send_data(ctx, peer, SYN_SEQ + 1, their, ext, exts, n, payload);
+	test_expect(got_len == 0, "%s %s: dropped (got %zu bytes)", what, peer->name, got_len);
+	send_data(ctx, peer, SYN_SEQ + 1, their, 0, NULL, 0, 100);
+	test_expect(got_all(100, SYN_SEQ + 1), "%s %s: the connection still delivers (got %zu)", what, peer->name, got_len);
+	utp_destroy(ctx);
+}
+
+int main(void)
+{
+	// extension bits, then a padding extension whose length runs past the end
+	static const byte past_end[] = { 255, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 200 };
+	// extension bits of the wrong length
+	static const byte short_bits[] = { 0, 4, 0, 0, 0, 0 };
+	// the chain says another extension follows, but the packet ends
+	static const byte no_next[] = { 255, 8, 0, 0, 0, 0, 0, 0, 0, 0 };
+	// a padding extension of the packet's whole remaining length, then data
+	// that is not there
+	static const byte exact[] = { 255, 8, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0 };
+	for (int i = 0; i < TEST_FAMILIES; i++) {
+		const struct test_peer *peer = test_families[i].peer;
+		check_padded(peer);
+		check_broken(peer, "padding past the end", 2, past_end, sizeof past_end, 10);
+		check_broken(peer, "short extension bits", 2, short_bits, sizeof short_bits, 10);
+		check_broken(peer, "chain without its next extension", 2, no_next, sizeof no_next, 0);
+		check_broken(peer, "chain that does not end", 2, exact, sizeof exact, 0);
+		// a first extension of type 3 or more is an unknown packet version
+		check_broken(peer, "padding first", 255, past_end + 10, 2, 10);
+	}
+	return test_result();
+}
