@@ -2418,8 +2418,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			}
 		}
 
-		// Fast timeout-retry
-		if (conn->fast_timeout) {
+		// Fast timeout-retry. Only an ACK of a packet of the timed-out flight moves it on: a
+		// duplicate ACK would resend the packet the timeout has just resent.
+		if (conn->fast_timeout && acks > 0) {
 
 			#if UTP_DEBUG_LOGGING
 			conn->log(UTP_LOG_DEBUG, "Fast timeout %u,%u,%u?", (uint)conn->cur_window, conn->seq_nr - conn->timeout_seq_nr, conn->timeout_seq_nr);

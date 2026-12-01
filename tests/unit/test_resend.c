@@ -72,6 +72,13 @@ static void check_timeout_resend(uint16 seq)
 		(unsigned)seq, (unsigned)f.first, test_sent_count - before,
 		(unsigned)test_seq_of(test_sent));
 
+	// A duplicate ACK of the packet before the flight acknowledges nothing:
+	// the timeout already resent the oldest packet, so nothing goes out.
+	before = test_sent_count;
+	test_now_ms += 10;
+	test_receive_ack(f.ctx, &test_ipv4, f.syn, (uint16)(f.first - 1));
+	test_expect(test_sent_count == before, "SYN %u: duplicate ACK resends nothing, got %zu sends",
+		(unsigned)seq, test_sent_count - before);
 	before = test_sent_count;
 	test_now_ms += 10;
 	test_receive_ack(f.ctx, &test_ipv4, f.syn, f.first);
