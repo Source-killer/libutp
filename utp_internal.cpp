@@ -1554,14 +1554,15 @@ void UTPSocket::check_timeouts()
 							: utp_call_get_microseconds(ctx, this);
 					}
 
-					// Packets in flight timed out, or delay shrank the window below one
-					// packet. Restart from one packet. Slow start doubles the window, so
-					// stop it at half of what was in flight when data was lost, as TCP
-					// does (RFC 5681 3.1). With nothing in flight nothing was lost, so
-					// ssthresh stays, as on TCP's restart after idle (RFC 5681 4.1). A
-					// repeated timeout of the same packets keeps the ssthresh of the first:
-					// the window is already one packet, and halving that would end the
-					// next slow start after two.
+					// Packets in flight timed out, or the window is one packet or less:
+					// delay shrank it, or timeouts on an idle connection decayed it.
+					// Restart from one packet. Slow start doubles the window, so when data
+					// was lost, stop it at half of what was in flight, as TCP does (RFC
+					// 5681 3.1). With nothing in flight nothing was lost, so ssthresh
+					// stays, as on TCP's restart after idle (RFC 5681 4.1). A repeated
+					// timeout of the same packets keeps the ssthresh of the first: the
+					// window is already one packet, and halving that would end the next
+					// slow start after two.
 					if (cur_window > 0 && retransmit_count == 0) {
 						ssthresh = std::max<size_t>(cur_window / 2, 2 * size_t(packet_size));
 					}
