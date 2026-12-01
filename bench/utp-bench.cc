@@ -126,6 +126,7 @@ struct Options
     bool zerocopy = false;
     Span span = Span::Rule;
     uint16_t port = 0; // --udp: 0 binds free ports
+    int rcvbuf = -1; // the receiver's SO_RCVBUF in bytes; 0: the kernel's default; -1: 8 MiB, as the sender
     in_addr ips[2] = { { htonl(INADDR_LOOPBACK) }, { htonl(INADDR_LOOPBACK) } }; // sender, receiver
     std::string netns[2]; // empty: the process's own
     // libutp
@@ -274,6 +275,10 @@ OptionSpec const options[] = {
       } },
     { "--port", "P", Scope::Udp, nullptr, "the receiver's UDP port; the sender's is P + 1 (default: free ports)",
       INT(0, 65534, o.port = static_cast<uint16_t>(v)) }, // the sender takes P + 1
+    { "--rcvbuf-kib", "K", Scope::Udp, nullptr,
+      "the receiver's SO_RCVBUF, as setsockopt() asks for it; 0 keeps the kernel's default, as a peer that never "
+      "sets it (default 8192)",
+      NUM(o.rcvbuf = static_cast<int>(v) * 1024) },
     { "--ips", "S,R", Scope::Udp, nullptr, "the sender's and the receiver's IPv4 address (default 127.0.0.1)",
       [](Options& o, char const* a)
       {
@@ -1202,10 +1207,12 @@ unsigned char const* data_of(Ref const& r)
 }
 
 // A socket stays in the namespace it was created in, so switch only around socket().
-int socket_in_netns(std::string const& path)
+// fn() run in the network namespace at `path` (empty: this thread's own), on this thread.
+template <class F>
+auto in_netns(std::string const& path, F fn)
 {
     if (path.empty())
-        return socket(AF_INET, SOCK_DGRAM, 0);
+        return fn();
     int const self = open("/proc/thread-self/ns/net", O_RDONLY | O_CLOEXEC);
     int const ns = open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (self < 0 || ns < 0 || setns(ns, CLONE_NEWNET) != 0)
@@ -1213,7 +1220,7 @@ int socket_in_netns(std::string const& path)
         std::perror(path.c_str());
         std::exit(1);
     }
-    int const fd = socket(AF_INET, SOCK_DGRAM, 0);
+    auto const result = fn();
     if (setns(self, CLONE_NEWNET) != 0)
     {
         std::perror("setns back");
@@ -1221,7 +1228,55 @@ int socket_in_netns(std::string const& path)
     }
     close(ns);
     close(self);
-    return fd;
+    return result;
+}
+
+int socket_in_netns(std::string const& path)
+{
+    return in_netns(path, [] { return socket(AF_INET, SOCK_DGRAM, 0); });
+}
+
+// The receiver's network namespace's /proc/net/snmp, opened once: it stays in that namespace.
+std::FILE* open_snmp()
+{
+    // thread-self: /proc/net follows the main thread's namespace, not this thread's
+    return in_netns(opt.netns[1], [] { return std::fopen("/proc/thread-self/net/snmp", "r"); });
+}
+
+// The UDP datagrams that namespace dropped for a full socket receive buffer so far (RcvbufErrors in
+// `f`, from open_snmp()), or 0 if it cannot be read.
+uint64_t udp_rcvbuf_errors(std::FILE* f)
+{
+    if (f == nullptr)
+    {
+        return 0;
+    }
+    std::rewind(f);
+    char names[1024];
+    char values[1024];
+    uint64_t errors = 0;
+    while (std::fgets(names, sizeof(names), f) != nullptr && std::fgets(values, sizeof(values), f) != nullptr)
+    {
+        if (std::strncmp(names, "Udp:", 4) != 0)
+        {
+            continue;
+        }
+        // the header line names the columns of the value line below it
+        char* name_save = nullptr;
+        char* value_save = nullptr;
+        char* name = strtok_r(names, " \n", &name_save);
+        char* value = strtok_r(values, " \n", &value_save);
+        for (; name != nullptr && value != nullptr;
+             name = strtok_r(nullptr, " \n", &name_save), value = strtok_r(nullptr, " \n", &value_save))
+        {
+            if (std::strcmp(name, "RcvbufErrors") == 0)
+            {
+                errors = std::strtoull(value, nullptr, 10);
+            }
+        }
+        break;
+    }
+    return errors;
 }
 
 class UdpLink final : public Link
@@ -1232,12 +1287,35 @@ public:
         return opt.gso && opt.gro ? "udp+gso+gro" : opt.gso ? "udp+gso" : opt.gro ? "udp+gro" : opt.mmsg ? "udp+mmsg" : "udp";
     }
 
+    // Datagrams the kernel dropped for a full receive buffer since the link was made. The counter is the
+    // host's, so another program's drops count too: run on an otherwise quiet host.
+    [[nodiscard]] uint64_t drops() const override
+    {
+        return udp_rcvbuf_errors(snmp_) - rcvbuf_errors_at_start_;
+    }
+
     void open(Peer& peer) override
     {
         End& e = end_[peer.side];
         e.fd = socket_in_netns(opt.netns[peer.side]);
         int buf = 8 << 20;
-        setsockopt(e.fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
+        int const rcvbuf = peer.side == 1 && opt.rcvbuf >= 0 ? opt.rcvbuf : buf;
+        if (rcvbuf > 0)
+        {
+            setsockopt(e.fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+            // Linux caps the request at net.core.rmem_max without an error, and books twice what it grants
+            int got = 0;
+            socklen_t got_len = sizeof(got);
+            if (peer.side == 1 && getsockopt(e.fd, SOL_SOCKET, SO_RCVBUF, &got, &got_len) == 0)
+            {
+                rcvbuf_kib_ = got >> 11;
+                if (got / 2 < rcvbuf)
+                {
+                    std::fprintf(stderr, "SO_RCVBUF: net.core.rmem_max caps the %d KiB asked for at %d KiB\n",
+                                 rcvbuf >> 10, got >> 11);
+                }
+            }
+        }
         setsockopt(e.fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
         socklen_t len = sizeof(peer.addr);
         if (bind(e.fd, reinterpret_cast<sockaddr*>(&peer.addr), sizeof(peer.addr)) != 0 ||
@@ -1415,6 +1493,7 @@ public:
 
     void print_stats() const override
     {
+        std::printf(" rcvbuf_kib %d", rcvbuf_kib_);
         if (opt.zerocopy)
         {
             std::printf(" zc_queued %llu zc_copied %llu",
@@ -1424,6 +1503,9 @@ public:
     }
 
 private:
+    std::FILE* const snmp_ = open_snmp();
+    int rcvbuf_kib_ = 0; // what the kernel granted the receiver's socket
+    uint64_t const rcvbuf_errors_at_start_ = udp_rcvbuf_errors(snmp_);
     static constexpr size_t MaxQueued = Batch * 4; // datagrams batched before a flush
 
     // one peer's socket and send batch; that peer's thread uses it
