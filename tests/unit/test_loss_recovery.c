@@ -8,6 +8,7 @@ static utp_socket *connect_with_rtt(utp_context *ctx, byte *syn)
 {
 	utp_socket *s = test_connect(ctx, &test_ipv4);
 	memcpy(syn, test_sent, HEADER);
+	test_now_ms += RTT_MS;
 	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
 	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send RTT sample");
 	test_now_ms += RTT_MS;
