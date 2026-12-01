@@ -122,6 +122,7 @@ struct Options
     bool zerocopy = false;
     Span span = Span::Rule;
     uint16_t port = 0; // --udp: 0 binds free ports
+    int rcvbuf = -1; // the receiver's SO_RCVBUF in bytes; 0: the kernel's default; -1: 8 MiB, as the sender
     in_addr ips[2] = { { htonl(INADDR_LOOPBACK) }, { htonl(INADDR_LOOPBACK) } }; // sender, receiver
     std::string netns[2]; // empty: the process's own
     // libutp
@@ -264,6 +265,10 @@ OptionSpec const options[] = {
       } },
     { "--port", "P", Scope::Udp, nullptr, "the receiver's UDP port; the sender's is P + 1 (default: free ports)",
       NUM(o.port = static_cast<uint16_t>(v)) },
+    { "--rcvbuf-kib", "K", Scope::Udp, nullptr,
+      "the receiver's SO_RCVBUF, as setsockopt() asks for it; 0 keeps the kernel's default, as a peer that never "
+      "sets it (default 8192)",
+      NUM(o.rcvbuf = static_cast<int>(v) * 1024) },
     { "--ips", "S,R", Scope::Udp, nullptr, "the sender's and the receiver's IPv4 address (default 127.0.0.1)",
       [](Options& o, char const* a)
       {
@@ -1164,6 +1169,43 @@ int socket_in_netns(std::string const& path)
     return fd;
 }
 
+// The host's UDP datagrams dropped for a full socket receive buffer so far (RcvbufErrors in /proc/net/snmp),
+// or 0 if it cannot be read.
+uint64_t udp_rcvbuf_errors()
+{
+    std::FILE* const f = std::fopen("/proc/net/snmp", "r");
+    if (f == nullptr)
+    {
+        return 0;
+    }
+    char names[1024];
+    char values[1024];
+    uint64_t errors = 0;
+    while (std::fgets(names, sizeof(names), f) != nullptr && std::fgets(values, sizeof(values), f) != nullptr)
+    {
+        if (std::strncmp(names, "Udp:", 4) != 0)
+        {
+            continue;
+        }
+        // the header line names the columns of the value line below it
+        char* name_save = nullptr;
+        char* value_save = nullptr;
+        char* name = strtok_r(names, " \n", &name_save);
+        char* value = strtok_r(values, " \n", &value_save);
+        for (; name != nullptr && value != nullptr;
+             name = strtok_r(nullptr, " \n", &name_save), value = strtok_r(nullptr, " \n", &value_save))
+        {
+            if (std::strcmp(name, "RcvbufErrors") == 0)
+            {
+                errors = std::strtoull(value, nullptr, 10);
+            }
+        }
+        break;
+    }
+    std::fclose(f);
+    return errors;
+}
+
 class UdpLink final : public Link
 {
 public:
@@ -1172,12 +1214,23 @@ public:
         return opt.gso && opt.gro ? "udp+gso+gro" : opt.gso ? "udp+gso" : opt.gro ? "udp+gro" : opt.mmsg ? "udp+mmsg" : "udp";
     }
 
+    // Datagrams the kernel dropped for a full receive buffer since the link was made. The counter is the
+    // host's, so another program's drops count too: run on an otherwise quiet host.
+    [[nodiscard]] uint64_t drops() const override
+    {
+        return udp_rcvbuf_errors() - rcvbuf_errors_at_start_;
+    }
+
     void open(Peer& peer) override
     {
         End& e = end_[peer.side];
         e.fd = socket_in_netns(opt.netns[peer.side]);
         int buf = 8 << 20;
-        setsockopt(e.fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
+        int const rcvbuf = peer.side == 1 && opt.rcvbuf >= 0 ? opt.rcvbuf : buf;
+        if (rcvbuf > 0)
+        {
+            setsockopt(e.fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+        }
         setsockopt(e.fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
         socklen_t len = sizeof(peer.addr);
         if (bind(e.fd, reinterpret_cast<sockaddr*>(&peer.addr), sizeof(peer.addr)) != 0 ||
@@ -1346,6 +1399,7 @@ public:
     }
 
 private:
+    uint64_t const rcvbuf_errors_at_start_ = udp_rcvbuf_errors();
     static constexpr size_t MaxQueued = Batch * 4; // datagrams batched before a flush
 
     // one peer's socket and send batch; that peer's thread uses it
