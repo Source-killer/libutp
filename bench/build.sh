@@ -11,11 +11,13 @@
 # subproject): small helpers get inlined and nothing goes through the PLT. --shared builds libutp as a
 # -fPIC shared library instead, so a perf profile shows libutp's share as its own binary; it overstates
 # per-call costs (~8% of CPU in helpers an LTO build inlines), so use it for profiles, not for A/B numbers.
+# EXTRA_FLAGS go to every compile, e.g. EXTRA_FLAGS="-fsanitize=address,undefined -UNDEBUG -D_DEBUG" for a
+# sanitizer build with libutp's asserts and invariant checks.
 set -eu
 B=$(cd "$(dirname "$0")" && pwd)
 L=$(git -C "$B" rev-parse --show-toplevel)
 OUT=${OUT:-$B/out}
-FLAGS="-O2 -g -fno-omit-frame-pointer -DNDEBUG -DPOSIX"
+FLAGS="-O2 -g -fno-omit-frame-pointer -DNDEBUG -DPOSIX ${EXTRA_FLAGS:-}"
 shared=false
 if [ "${1:-}" = --shared ]; then
     shared=true
