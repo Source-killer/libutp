@@ -99,6 +99,10 @@
 #define RST_INFO_LIMIT 1000
 // 29 seconds determined from measuring many home NAT devices
 #define KEEPALIVE_INTERVAL 29000
+// How much older (µs) a peer's ACK with the same ack_nr may be and still count as one the
+// network reordered. Far longer than two ACKs sent close together get swapped by; far shorter
+// than the 71.6 minutes after which the 32-bit timestamp wraps and a newer one looks older.
+#define WINDOW_REORDER_USEC 1000000
 
 
 #define SEQ_NR_MASK 0xFFFF
@@ -509,6 +513,8 @@ struct UTPSocket {
 	// seq_nr and ack_nr of the packet max_window_user came from
 	uint16 window_seq_nr;
 	uint16 window_ack_nr;
+	// the peer's timestamp of the last ST_STATE max_window_user came from
+	uint32 window_usec;
 	CONN_STATE state;
 	// TickCount when we last decayed window (wraps)
 	int64 last_rwin_decay;
@@ -2000,6 +2006,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		conn->ack_nr = (pk_seq_nr - 1) & SEQ_NR_MASK;
 		conn->window_seq_nr = conn->ack_nr;
 		conn->window_ack_nr = pk_ack_nr;
+		conn->window_usec = pf1->tv_usec;
 	}
 
 	conn->last_got_packet = conn->ctx->current_ms;
@@ -2287,8 +2294,15 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		const bool keepalive = pk_flags == ST_STATE && !newer_ack
 			&& conn->cur_window_packets == 0
 			&& pk_ack_nr == ((conn->seq_nr - 2) & ACK_NR_MASK);
+		// ACKs with the same ack_nr are not ordered by it: while the peer waits for a hole to
+		// fill, its SACKs share one ack_nr and its window shrinks, and the network can swap two
+		// of them. An ACK-only packet's timestamp is when it was sent, so skip one a little
+		// older than the ACK the window came from (WINDOW_REORDER_USEC).
+		const uint32 pk_usec = pf1->tv_usec;
+		const bool reordered = pk_ack_nr == conn->window_ack_nr && pk_usec != conn->window_usec
+			&& (uint32)(conn->window_usec - pk_usec) <= WINDOW_REORDER_USEC;
 		const bool current = pk_flags == ST_STATE
-			? newer_ack || keepalive
+			? (newer_ack && !reordered) || keepalive
 			: !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
 				&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
 		if (current) {
@@ -2296,6 +2310,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			conn->window_seq_nr = pk_seq_nr;
 			if (!keepalive)
 				conn->window_ack_nr = pk_ack_nr;
+			if (pk_flags == ST_STATE)
+				conn->window_usec = pk_usec;
 
 			// A zero window starts a timer that reopens it to one packet (PACKET_SIZE)
 			// after 15 seconds, so the sender probes whether it has opened.
@@ -2755,6 +2771,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->max_window_user		= 255 * PACKET_SIZE;
 	conn->window_seq_nr			= 0;
 	conn->window_ack_nr			= 0;
+	conn->window_usec			= 0;
 	conn->cur_window_packets	= 0;
 	conn->flush_from			= conn->seq_nr;
 	conn->fast_resend_seq_nr	= conn->seq_nr;
