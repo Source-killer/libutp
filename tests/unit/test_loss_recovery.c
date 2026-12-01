@@ -96,6 +96,7 @@ static void check_spurious_timeout(int repeat_sack)
 	}
 	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send first packet");
 	uint16 const first = test_seq_of(test_sent);
+	uint64 const first_sent_ms = test_now_ms;
 	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send second packet");
 
 	uint16 const prior_ack = (uint16)(first - 1);
@@ -115,7 +116,10 @@ static void check_spurious_timeout(int repeat_sack)
 		test_receive_sack(ctx, &test_ipv4, syn, prior_ack, sack);
 
 	test_now_ms += 1; // Too soon to be a response to the retransmission.
-	test_receive_ack(ctx, &test_ipv4, syn, first);
+	// The original arrived just now: the peer's reply_micro is its delay since we sent it.
+	struct test_pkt ack = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), 100, first);
+	ack.reply_micro = (uint32)((test_now_ms - first_sent_ms) * 1000);
+	test_receive_pkt(ctx, &test_ipv4, &ack);
 	test_expect(test_sent_count == before + 1,
 		"ACK of the original packet leaves the second one in flight");
 	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE &&
@@ -138,6 +142,7 @@ static void check_probe_then_timeout(void)
 	size_t const before = test_sent_count;
 	test_now_ms += 100;
 	utp_check_timeouts(ctx);
+	uint64 const probe_sent_ms = test_now_ms;
 	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == first,
 		"tail loss probe resends the first packet");
 	test_now_ms += 200;
@@ -146,7 +151,10 @@ static void check_probe_then_timeout(void)
 		"timeout resends the first packet");
 
 	test_now_ms += 1; // Soon after the timeout's resend, but a round trip after the probe.
-	test_receive_ack(ctx, &test_ipv4, syn, first);
+	// The probe arrived just now: the peer's reply_micro is its delay since we sent it.
+	struct test_pkt ack = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), 100, first);
+	ack.reply_micro = (uint32)((test_now_ms - probe_sent_ms) * 1000);
+	test_receive_pkt(ctx, &test_ipv4, &ack);
 	test_expect(test_sent_count == before + 3 && test_seq_of(test_sent) == (uint16)(first + 1),
 		"the ACK of the probe keeps the timeout: the second packet is resent");
 	utp_destroy(ctx);
@@ -174,6 +182,41 @@ static void check_idle_decay(void)
 	test_expect(idle < busy, "1.1 s idle shrinks the window: %zu packets, %zu before", idle, busy);
 }
 
+// GSO sends a burst as one datagram, so the link loses it whole. Of the packets in flight, the
+// receiver gets only a tail past its 32-bit selective ACK. The ACK for the timeout's resend comes
+// back sooner than the round trips measured while the window was full, as on a host's loopback,
+// but its timestamps show it answers the resend: the loss is real, so each ACK resends the next
+// lost packet.
+static void check_lost_burst(void)
+{
+	enum { LOST = 64 }; // a GSO batch
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, RTT_MS, 1000);
+	test_conn_grow(&c, 40);
+	size_t const before_fill = test_sent_count;
+	while (utp_write(c.s, test_data, sizeof test_data) == (ssize_t)sizeof test_data) {}
+	test_expect(test_sent_count - before_fill > LOST, "fill the window past the lost burst");
+
+	size_t const before_timeout = test_sent_count;
+	test_now_ms += 500;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_sent_count == before_timeout + 1, "timeout resends the oldest packet");
+	uint16 const first = test_seq_of(test_sent);
+
+	for (uint16 i = 0; i < 4; ++i) {
+		size_t const before = test_sent_count;
+		test_now_ms += 1;
+		// the receiver holds packets past the selective ACK, so it sends one, all zeros
+		struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+		p.ack_nr = (uint16)(first + i);
+		p.sack_len = 4;
+		test_receive_pkt(c.ctx, c.peer, &p);
+		uint16 const next = (uint16)(first + i + 1);
+		test_expect(test_sent_count > before && test_seq_of(test_sent_nth(before)->head) == next,
+			"ACK %u of the burst resends the next packet", (unsigned)i);
+	}
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	check_tail_loss(100); // Tail-loss probe after two 20 ms RTTs.
@@ -184,5 +227,6 @@ int main(void)
 	check_spurious_timeout(1);
 	check_probe_then_timeout();
 	check_idle_decay();
+	check_lost_burst();
 	return test_result();
 }
