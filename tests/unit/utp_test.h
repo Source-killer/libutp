@@ -30,6 +30,9 @@ uint16 test_ack_of(const byte *pkt);
 // Inputs the fake callbacks return.
 extern uint64 test_udp_mtu;
 extern uint64 test_now_ms;
+// What UTP_GET_RANDOM returns, and so the seq_nr of the SYN that
+// utp_connect() sends. 0, as test_context() sets it, gives libutp's default.
+extern uint16 test_random;
 
 // The last packet libutp sent, and the last one it sent with
 // UTP_UDP_DONTFRAG (an MTU probe).
