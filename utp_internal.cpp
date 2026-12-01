@@ -2963,7 +2963,10 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	// An ACK or a window update can make room for queued packets or
 	// retransmissions. flush_packets() skips packets already in flight.
-	if (conn->state != CS_DESTROY) conn->flush_packets();
+	// The packets carry ack_nr: an in-order DATA or FIN packet moves it
+	// below, so for one, flush once it has.
+	bool const moves_ack_nr = pk_flags != ST_STATE && seqnr == 0;
+	if (!moves_ack_nr && conn->state != CS_DESTROY) conn->flush_packets();
 
 	// In case the ack dropped the current window below
 	// the max_window size, Mark the socket as writable
@@ -3073,6 +3076,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			conn->reorder_count--;
 		}
 
+		// on_read and on_state_change above may have closed the socket
+		if (conn->state != CS_DESTROY) conn->flush_packets();
 		conn->schedule_ack();
 	} else {
 		// Getting an out of order packet.
