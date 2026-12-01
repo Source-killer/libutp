@@ -2275,14 +2275,22 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		// its ack_nr tells it from an older one the network reordered. Taking it also moves
 		// window_seq_nr back if a bogus data packet far ahead of the stream had pushed it there.
 		const bool newer_ack = !wrapping_compare_less(pk_ack_nr, conn->window_ack_nr, ACK_NR_MASK);
+		// A keepalive acks one packet less than the peer has (send_keep_alive()). Once the peer
+		// has acked all we sent, it may be the only packet that tells us a window too small for
+		// one packet has opened, and an older ACK one behind it can be larger only by the last
+		// packet we sent. Take its window, but keep window_ack_nr.
+		const bool keepalive = pk_flags == ST_STATE && !newer_ack
+			&& conn->cur_window_packets == 0
+			&& pk_ack_nr == ((conn->seq_nr - 2) & ACK_NR_MASK);
 		const bool current = pk_flags == ST_STATE
-			? newer_ack
+			? newer_ack || keepalive
 			: !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
 				&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
 		if (current) {
 			conn->max_window_user = pf1->windowsize;
 			conn->window_seq_nr = pk_seq_nr;
-			conn->window_ack_nr = pk_ack_nr;
+			if (!keepalive)
+				conn->window_ack_nr = pk_ack_nr;
 
 			// A zero window starts a timer that reopens it to one packet (PACKET_SIZE)
 			// after 15 seconds, so the sender probes whether it has opened.
