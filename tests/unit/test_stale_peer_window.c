@@ -13,6 +13,41 @@ static utp_socket *connected(utp_context *ctx, byte *syn)
 	return s;
 }
 
+// A packet from the peer on the connection whose SYN is `syn`, with the
+// peer's timestamp `usec`; a DATA packet carries one byte. The harness's
+// STATE packets take the timestamp from test_now_ms, which also drives our
+// own clock.
+enum { ST_DATA = 0, ST_STATE = 2 };
+struct peer_pkt { int type; uint16 seq, ack; uint32 window, usec, sack; };
+static void put_be(byte *p, uint32 v, int n)
+{
+	for (int i = 0; i < n; i++) p[i] = (byte)(v >> 8 * (n - 1 - i));
+}
+static void receive(utp_context *ctx, const byte *syn, struct peer_pkt p)
+{
+	// BEP 29 header fields, by byte offset
+	enum { TYPE_VER = 0, EXT = 1, CONN_ID = 2, TV_USEC = 4, REPLY_MICRO = 8,
+		WINDOW = 12, SEQ_NR = 16, ACK_NR = 18 };
+	byte b[HEADER + 6 + 1] = { [TYPE_VER] = (byte)(p.type << 4 | 1) };
+	memcpy(b + CONN_ID, syn + CONN_ID, 2);
+	put_be(b + TV_USEC, p.usec, 4);
+	put_be(b + REPLY_MICRO, 1000, 4);
+	put_be(b + WINDOW, p.window, 4);
+	put_be(b + SEQ_NR, p.seq, 2);
+	put_be(b + ACK_NR, p.ack, 2);
+	size_t len = HEADER;
+	if (p.sack) {
+		b[EXT] = 1; // selective ACK: no next extension, 4 bytes of bits
+		b[len++] = 0;
+		b[len++] = 4;
+		// the bitmask goes out least significant byte first
+		for (int i = 0; i < 4; i++) b[len + i] = (byte)(p.sack >> 8 * i);
+		len += 4;
+	}
+	if (p.type == ST_DATA) b[len++] = 'x';
+	test_receive(ctx, &test_ipv4, b, len);
+}
+
 static void stale_data_packet(void)
 {
 	utp_context *ctx = test_context(UDP_MTU);
@@ -20,17 +55,14 @@ static void stale_data_packet(void)
 	utp_socket *s = connected(ctx, syn);
 	uint16 const ack = test_seq_of(syn);
 
-	// Leave a gap at sequence 100, so both later packets stay in the
-	// reorder buffer. The replay of 101 carries the earlier open window.
-	byte old[] = { 1, 0, syn[2], syn[3], [13] = 1,
-		[17] = 101, (byte)(ack >> 8), (byte)ack, 'x' };
-	byte current[sizeof old];
-	memcpy(current, old, sizeof current);
-	current[13] = 0;
-	current[17] = 102;
-	test_receive(ctx, &test_ipv4, old, sizeof old);
-	test_receive(ctx, &test_ipv4, current, sizeof current);
-	test_receive(ctx, &test_ipv4, old, sizeof old);
+	// The harness's STATE packets carry seq_nr 100, so the peer's next DATA
+	// is 100. Leave a gap there, so both later packets stay in the reorder
+	// buffer. The replay of 101 carries the earlier open window.
+	struct peer_pkt const old = { ST_DATA, 101, ack, 64 * 1024, 0, 0 };
+	struct peer_pkt const current = { ST_DATA, 102, ack, 0, 0, 0 };
+	receive(ctx, syn, old);
+	receive(ctx, syn, current);
+	receive(ctx, syn, old);
 	size_t const before = test_sent_count;
 	test_expect(utp_write(s, test_data, DATA_SIZE) == 0 && test_sent_count == before,
 		"an older DATA packet cannot reopen a zero receive window");
