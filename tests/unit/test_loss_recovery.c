@@ -227,8 +227,10 @@ static uint16 lose_window(struct test_conn *c)
 {
 	*c = test_connected(&test_ipv4, UDP_MTU, RTT_MS, 0x9000);
 	test_conn_grow(c, 40);
-	uint16 first;
-	size_t const n = test_conn_fill(c, &first);
+	// Slow start has grown the window past one test_data write (45 packets): two fill it, so the
+	// window limits the flight, and the halved window after the loss holds only part of it.
+	uint16 first, second;
+	size_t const n = test_conn_fill(c, &first) + test_conn_fill(c, &second);
 	test_expect(n > 40, "fill a window of more than 40 packets (%zu)", n);
 	lost_window_size = n;
 	size_t const before = test_sent_count;
@@ -380,14 +382,17 @@ static void check_long_path_probe(void)
 		test_conn_ack(&c, test_seq_of(test_sent));
 	}
 	long const grown = test_max_window;
-	uint16 tail;
-	(void)test_conn_fill(&c, &tail);
+	// The last ACK opened the window past the rest of the last write, which went out then: the
+	// oldest packet in flight is the one after that ACK.
+	uint16 const oldest = (uint16)(c.peer_ack + 1);
+	uint16 first;
+	(void)test_conn_fill(&c, &first);
 	size_t const before = test_sent_count;
 	while (test_sent_count == before && test_now_ms < 5000) {
 		test_now_ms += 100;
 		utp_check_timeouts(c.ctx);
 	}
-	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == tail,
+	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == oldest,
 		"long path: the probe resends the oldest packet");
 	test_expect(test_max_window == grown, "long path: the probe leaves the window (%ld, %ld before)",
 		test_max_window, grown);
