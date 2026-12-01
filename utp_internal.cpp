@@ -953,6 +953,11 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 
 	PacketFormatV1* p1 = (PacketFormatV1*)pkt->data;
 	p1->ack_nr = ack_nr;
+	// A resend, or a packet that waited in outbuf, would otherwise advertise the window from
+	// when it was built; a peer that takes the window from every packet (libtorrent) can then
+	// send more than our buffer has room for.
+	last_rcv_win = get_rcv_window();
+	p1->windowsize = (uint32)last_rcv_win;
 	pkt->time_sent = utp_call_get_microseconds(this->ctx, this);
 
 	//socklen_t salen;
