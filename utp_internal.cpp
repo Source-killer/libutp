@@ -1731,10 +1731,6 @@ void UTPSocket::mtu_reset()
 	mtu_discover_time = utp_call_get_milliseconds(this->ctx, this) + 30 * 60 * 1000;
 }
 
-// returns:
-// 0: the packet was acked.
-// 1: it means that the packet had already been acked
-// 2: the packet has not been sent yet
 // Judges the last timeout by the first ACK after it that acknowledges anything. The timeout was
 // spurious, a delay spike and not a loss, if that ACK covers the oldest packet and answers the
 // original, a copy sent before the first resend (by a tail loss probe or the timeout). Two tests must
@@ -1774,6 +1770,10 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 	}
 }
 
+// returns:
+// 0: the packet was acked.
+// 1: it means that the packet had already been acked
+// 2: the packet has not been sent yet
 int UTPSocket::ack_packet(uint16 seq)
 {
 	OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq);
