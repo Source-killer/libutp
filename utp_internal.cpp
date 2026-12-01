@@ -804,9 +804,9 @@ struct UTPSocket {
 	#endif
 
 	void check_timeouts();
-	int ack_packet(uint16 seq);
+	int ack_packet(uint16 seq, uint32 peer_time, uint32 peer_reply_micro);
 	size_t selective_ack_bytes(uint base, const byte* mask, byte len, int64& min_rtt, bool& newly_acked);
-	void selective_ack(uint base, const byte *mask, byte len);
+	void selective_ack(uint base, const byte *mask, byte len, uint32 peer_time, uint32 peer_reply_micro);
 	void apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt);
 	size_t get_packet_size() const;
 };
@@ -1734,6 +1734,15 @@ void UTPSocket::mtu_reset()
 	mtu_discover_time = utp_call_get_milliseconds(this->ctx, this) + 30 * 60 * 1000;
 }
 
+// The peer's time minus its reply_micro is our timestamp on the packet it last received, plus how
+// long it held the ACK: at or after `send_time` means the ACK answers a copy sent then or later.
+// A reply_micro of 0 (nothing received yet) or INT_MAX carries no timestamp: false.
+static bool echoes_send_since(uint64 send_time, uint32 peer_time, uint32 peer_reply_micro)
+{
+	return peer_reply_micro != 0 && peer_reply_micro != INT_MAX
+		&& int32(peer_time - peer_reply_micro - uint32(send_time)) >= 0;
+}
+
 // Judges the last timeout by the first ACK after it that acknowledges anything. The timeout was
 // spurious, a delay spike and not a loss, if that ACK covers the oldest packet and answers the
 // original, a copy sent before the first resend (by a tail loss probe or the timeout). Two tests must
@@ -1754,11 +1763,9 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 		return;
 
 	// The round trip alone misjudges a short path: the round trips measured with a full window
-	// include queueing, and the resend's own ACK comes back faster. The peer's time minus its
-	// reply_micro is our timestamp on the packet it last received, plus how long it held the ACK.
-	// A reply_micro of 0 (nothing received yet) or INT_MAX carries no timestamp.
+	// include queueing, and the resend's own ACK comes back faster. Without a timestamp, no undo.
 	if (peer_reply_micro == 0 || peer_reply_micro == INT_MAX
-		|| int32(peer_time - peer_reply_micro - uint32(undo_first_resend)) >= 0)
+		|| echoes_send_since(undo_first_resend, peer_time, peer_reply_micro))
 		return;
 
 	log(UTP_LOG_NORMAL, "Spurious timeout. max_window:%u timeout_window:%u", (uint)undo_max_window, (uint)max_window);
@@ -1777,7 +1784,7 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 // 0: the packet was acked.
 // 1: it means that the packet had already been acked
 // 2: the packet has not been sent yet
-int UTPSocket::ack_packet(uint16 seq)
+int UTPSocket::ack_packet(uint16 seq, uint32 peer_time, uint32 peer_reply_micro)
 {
 	OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq);
 
@@ -1808,9 +1815,12 @@ int UTPSocket::ack_packet(uint16 seq)
 	#endif
 
 	// An ACK that comes less than a round trip after a resend answers an earlier copy, so the
-	// resend's send time says nothing about what the peer has received (RFC 8985, step 2).
+	// resend's send time says nothing about what the peer has received (RFC 8985, step 2). The
+	// round trip alone misjudges a short path (see undo_spurious_timeout()): an ACK whose
+	// timestamps echo the resend's answers it however soon it comes.
 	const bool answers_last_send = pkt->transmissions == 1
-		|| utp_call_get_microseconds(this->ctx, this) - pkt->time_sent >= uint64(shortest_rtt()) * 1000U;
+		|| utp_call_get_microseconds(this->ctx, this) - pkt->time_sent >= uint64(shortest_rtt()) * 1000U
+		|| echoes_send_since(pkt->time_sent, peer_time, peer_reply_micro);
 	if (answers_last_send)
 		latest_acked_send_time = std::max(latest_acked_send_time, pkt->time_sent);
 	// A tail loss probe went out and no ACK or timeout since: a resent packet whose resend this
@@ -1977,7 +1987,7 @@ void UTPSocket::resend_lost_packets(uint16 reported_end)
 
 enum { MAX_EACK = 128 };
 
-void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
+void UTPSocket::selective_ack(uint base, const byte *mask, byte len, uint32 peer_time, uint32 peer_reply_micro)
 {
 	if (cur_window_packets == 0) return;
 
@@ -2065,7 +2075,7 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
 		if (bit_set) {
 			// the selective ack should never ACK the packet we're waiting for to decrement cur_window_packets
 			assert((v & outbuf.mask) != ((seq_nr - cur_window_packets) & outbuf.mask));
-			ack_packet(v);
+			ack_packet(v, peer_time, peer_reply_micro);
 			continue;
 		}
 
@@ -2773,7 +2783,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		#endif
 
 		for (int i = 0; i < acks; ++i) {
-			int ack_status = conn->ack_packet(conn->seq_nr - conn->cur_window_packets);
+			int ack_status = conn->ack_packet(conn->seq_nr - conn->cur_window_packets, pf1->tv_usec, pf1->reply_micro);
 			// if ack_status is 0, the packet was acked.
 			// if acl_stauts is 1, it means that the packet had already been acked
 			// if it's 2, the packet has not been sent yet
@@ -2867,7 +2877,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	// Process selective acknowledgent
 	if (selack_ptr != NULL) {
-		conn->selective_ack(pk_ack_nr + 2, selack_ptr, selack_ptr[-1]);
+		conn->selective_ack(pk_ack_nr + 2, selack_ptr, selack_ptr[-1], pf1->tv_usec, pf1->reply_micro);
 	}
 	// The ACK reports on the packet after pk_ack_nr, and a selective ACK on up to 30 more:
 	// send_ack() fills only 30 of its 32 bits. The peer adds a selective ACK to an ST_STATE
