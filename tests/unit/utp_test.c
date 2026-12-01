@@ -55,7 +55,7 @@ static uint64 on_get_udp_mtu(utp_callback_arguments *a) { (void)a; return test_u
 static uint64 on_get_milliseconds(utp_callback_arguments *a) { (void)a; return test_now_ms; }
 static uint64 on_get_microseconds(utp_callback_arguments *a) { (void)a; return test_now_ms * 1000; }
 // rand(), as libutp's default does.
-static uint64 on_get_random(utp_callback_arguments *a) { (void)a; return test_random != 0 ? test_random : (uint64)rand(); }
+static uint64 on_get_test_random(utp_callback_arguments *a) { (void)a; return test_random != 0 ? test_random : (uint64)rand(); }
 
 // Documentation addresses (RFC 5737, RFC 3849); filled in by bytes, so no
 // winsock call is needed before WSAStartup().
@@ -103,7 +103,7 @@ utp_context *test_context(uint64 udp_mtu)
 	if (udp_mtu != 0) utp_set_callback(ctx, UTP_GET_UDP_MTU, on_get_udp_mtu);
 	utp_set_callback(ctx, UTP_GET_MILLISECONDS, on_get_milliseconds);
 	utp_set_callback(ctx, UTP_GET_MICROSECONDS, on_get_microseconds);
-	utp_set_callback(ctx, UTP_GET_RANDOM, on_get_random);
+	utp_set_callback(ctx, UTP_GET_RANDOM, on_get_test_random);
 	utp_context_set_option(ctx, UTP_LOG_MTU, 1);
 	test_udp_mtu = udp_mtu;
 	test_now_ms = 1000;
