@@ -150,7 +150,10 @@ static void check_probe_then_timeout(void)
 	ack.ack_nr = first;
 	ack.reply_micro = (uint32)((test_now_ms - probe_sent_ms) * 1000);
 	test_receive_pkt(c.ctx, c.peer, &ack);
-	test_expect(test_max_window > 0 && test_max_window < grown / 2,
+	// The timeout left one packet, and slow start doubles that on this ACK. grow_window() sends
+	// one packet per round trip, so slow start, which grows only while half the window is in
+	// flight, left it at a few packets. An undo would restore exactly that.
+	test_expect(test_max_window > 0 && test_max_window < grown,
 		"the ACK of the probe keeps the timeout: window %ld, %ld before", test_max_window, grown);
 	utp_destroy(c.ctx);
 }
@@ -159,7 +162,9 @@ static void check_probe_then_timeout(void)
 static size_t fill_after_idle(uint64 idle_ms)
 {
 	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, RTT_MS, 1000);
-	test_conn_grow(&c, 6);
+	// Slow start doubles the window each round. After four it still fits in one test_conn_fill()
+	// write (64 KiB, 45 packets), so all of it is ACKed and a decay shows in the fill.
+	test_conn_grow(&c, 4);
 	test_now_ms += idle_ms;
 	utp_check_timeouts(c.ctx);
 	uint16 first;
