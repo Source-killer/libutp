@@ -132,6 +132,7 @@ static void resend_advertises_current_window(void)
 	// The application stops reading; the packet is lost and times out.
 	read_buffered = (size_t)rcvbuf - 1000;
 	size_t const before = test_sent_count;
+	// well past the RTO, which is 3 s at most here
 	test_now_ms += 10000;
 	utp_check_timeouts(ctx);
 	test_expect(test_sent_count > before && test_seq_of(test_sent) == seq &&
