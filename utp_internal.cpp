@@ -950,7 +950,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// at slow rates (max window < packet size)
 
 	//size_t max_send = std::min(max_window, opt_sndbuf, max_window_user);
-	time_t cur_time = utp_call_get_milliseconds(this->ctx, this);
+	uint64 const cur_time = utp_call_get_milliseconds(this->ctx, this);
 
 	if (pkt->transmissions == 0 || pkt->need_resend) {
 		cur_window += pkt->payload;
@@ -971,8 +971,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	//SOCKADDR_STORAGE sa = addr.get_sockaddr_storage(&salen);
 	bool use_as_mtu_probe = false;
 
-	// TODO: this is subject to nasty wrapping issues! Below as well
- 	if (mtu_discover_time < (uint64)cur_time) {
+	if (mtu_discover_time < cur_time) {
 		// it's time to reset our MTU assupmtions
 		// and trigger a new search
 		mtu_reset();
