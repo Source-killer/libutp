@@ -675,6 +675,9 @@ struct UTPSocket {
 	// The congestion state before the last timeout, restored if it proves spurious
 	size_t undo_max_window;
 	bool undo_slow_start;
+	// When the oldest packet was first resent before the timeout judged: by a tail loss probe or
+	// by the timeout itself, in microseconds. Later resends move its time_sent.
+	uint64 undo_first_resend;
 
 	void undo_spurious_timeout(bool oldest_acked);
 
@@ -1531,6 +1534,14 @@ void UTPSocket::check_timeouts()
 						undo_max_window = max_window;
 						undo_slow_start = slow_start;
 					}
+					if (timeout_undo_pending) {
+						// cur_window_packets > 0, so the oldest packet is in outbuf (the resend
+						// below asserts it). If it was resent already, by a tail loss probe or
+						// RACK, an ACK of that resend shows a real loss: measure from that resend.
+						const OutgoingPacket *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
+						undo_first_resend = oldest->transmissions > 1 ? oldest->time_sent
+							: utp_call_get_microseconds(ctx, this);
+					}
 
 					// our delay was so high that our congestion window
 					// was shrunk below one packet, preventing us from
@@ -1726,8 +1737,8 @@ void UTPSocket::mtu_reset()
 // 2: the packet has not been sent yet
 // Judges the last timeout by the first ACK after it that acknowledges anything. The timeout was
 // spurious, a delay spike and not a loss, if that ACK covers the oldest packet less than a round trip
-// after the timeout resent it: it answers a copy sent before the timeout, the original or a tail loss
-// probe (the test ack_packet() makes, RFC 8985 step 2). Then the window from before the timeout comes
+// after its first resend, by a tail loss probe or the timeout: it answers the original (the test
+// ack_packet() makes, RFC 8985 step 2). Then the window from before the timeout comes
 // back, and the packets the timeout marked lost count as in flight again, so they are not resent
 // (the Eifel response, RFC 4015).
 void UTPSocket::undo_spurious_timeout(bool oldest_acked)
@@ -1739,7 +1750,7 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked)
 
 	const OutgoingPacket *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
 	if (oldest == NULL || oldest->transmissions < 2
-		|| utp_call_get_microseconds(this->ctx, this) - oldest->time_sent >= uint64(shortest_rtt()) * 1000U)
+		|| utp_call_get_microseconds(this->ctx, this) - undo_first_resend >= uint64(shortest_rtt()) * 1000U)
 		return;
 
 	log(UTP_LOG_NORMAL, "Spurious timeout. max_window:%u -> %u", (uint)max_window, (uint)undo_max_window);
