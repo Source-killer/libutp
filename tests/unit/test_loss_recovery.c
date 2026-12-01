@@ -109,19 +109,24 @@ static void check_spurious_timeout(int repeat_sack)
 	test_now_ms += 300;
 	utp_check_timeouts(ctx);
 	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == first,
+		"tail loss probe resends the first packet");
+	test_now_ms += 300;
+	utp_check_timeouts(ctx);
+	test_expect(test_sent_count == before + 2 && test_seq_of(test_sent) == first,
 		"timeout retransmits the first packet");
 	if (repeat_sack)
 		test_receive_sack(ctx, &test_ipv4, syn, prior_ack, sack);
 
-	test_now_ms += 1; // Too soon to be a response to the retransmission.
-	// The original arrived just now: the peer's reply_micro is its delay since we sent it.
+	test_now_ms += 1;
+	// A delay spike: the original arrived just now. The peer's reply_micro is its delay since we
+	// sent it, so the ACK echoes a copy sent before the probe.
 	struct test_pkt ack = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), 100, first);
 	ack.reply_micro = (uint32)((test_now_ms - first_sent_ms) * 1000);
 	test_receive_pkt(ctx, &test_ipv4, &ack);
-	test_expect(test_sent_count == before + 1,
+	test_expect(test_sent_count == before + 2,
 		"ACK of the original packet leaves the second one in flight");
 	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE &&
-		test_sent_count == before + 2 && test_seq_of(test_sent) == (uint16)(first + 2 + repeat_sack),
+		test_sent_count == before + 3 && test_seq_of(test_sent) == (uint16)(first + 2 + repeat_sack),
 		"restored window sends new DATA without resending the second packet");
 	utp_destroy(ctx);
 }
@@ -145,7 +150,7 @@ static void check_probe_then_timeout(void)
 	uint64 const probe_sent_ms = test_now_ms;
 	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == first,
 		"tail loss probe resends the first packet");
-	test_now_ms += 200;
+	test_now_ms += 300; // The probe restarted the 250 ms timeout.
 	utp_check_timeouts(ctx);
 	test_expect(test_sent_count == before + 2 && test_seq_of(test_sent) == first,
 		"timeout resends the first packet");
@@ -199,7 +204,10 @@ static void check_lost_burst(void)
 	size_t const before_timeout = test_sent_count;
 	test_now_ms += 500;
 	utp_check_timeouts(c.ctx);
-	test_expect(test_sent_count == before_timeout + 1, "timeout resends the oldest packet");
+	test_expect(test_sent_count == before_timeout + 1, "tail loss probe resends the oldest packet");
+	test_now_ms += 300;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_sent_count == before_timeout + 2, "timeout resends the oldest packet");
 	uint16 const first = test_seq_of(test_sent);
 
 	for (uint16 i = 0; i < 4; ++i) {
@@ -358,10 +366,37 @@ static void check_probe_repair(int lost)
 	utp_destroy(ctx);
 }
 
+// A 150 ms path: once the RTT settles, the timeout is its 250 ms floor, sooner than two round
+// trips. The tail loss probe goes when the timeout would, in its place, and leaves the window.
+static void check_long_path_probe(void)
+{
+	enum { LONG_RTT = 150 };
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, LONG_RTT, 0x9000);
+	for (int i = 0; i < 8; ++i) {
+		uint16 first;
+		(void)test_conn_fill(&c, &first);
+		test_now_ms += LONG_RTT;
+		test_conn_ack(&c, test_seq_of(test_sent));
+	}
+	long const grown = test_max_window;
+	uint16 tail;
+	(void)test_conn_fill(&c, &tail);
+	size_t const before = test_sent_count;
+	while (test_sent_count == before && test_now_ms < 5000) {
+		test_now_ms += 100;
+		utp_check_timeouts(c.ctx);
+	}
+	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == tail,
+		"long path: the probe resends the oldest packet");
+	test_expect(test_max_window == grown, "long path: the probe leaves the window (%ld, %ld before)",
+		test_max_window, grown);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	check_tail_loss(100); // Tail-loss probe after two 20 ms RTTs.
-	check_tail_loss(300); // RTO without an earlier timeout check to send a probe.
+	check_tail_loss(300); // No check before the timeout: the probe goes in its place.
 	check_selective_ack();
 	check_spurious_timeout(0);
 	check_spurious_timeout(1);
@@ -372,5 +407,6 @@ int main(void)
 	check_soon_ack();
 	check_probe_repair(1);
 	check_probe_repair(0);
+	check_long_path_probe();
 	return test_result();
 }
