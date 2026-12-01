@@ -1809,9 +1809,17 @@ int UTPSocket::ack_packet(uint16 seq)
 
 	// An ACK that comes less than a round trip after a resend answers an earlier copy, so the
 	// resend's send time says nothing about what the peer has received (RFC 8985, step 2).
-	if (pkt->transmissions == 1
-		|| utp_call_get_microseconds(this->ctx, this) - pkt->time_sent >= uint64(shortest_rtt()) * 1000U)
+	const bool answers_last_send = pkt->transmissions == 1
+		|| utp_call_get_microseconds(this->ctx, this) - pkt->time_sent >= uint64(shortest_rtt()) * 1000U;
+	if (answers_last_send)
 		latest_acked_send_time = std::max(latest_acked_send_time, pkt->time_sent);
+	// A tail loss probe went out and no ACK or timeout since: a resent packet whose resend this
+	// ACK answers, normally the one the probe resent, was lost. The probe left the window alone:
+	// respond as to any other loss (RFC 8985, 7.4.2).
+	if (probe_sent && retransmit_count == 0 && pkt->transmissions > 1 && answers_last_send) {
+		log(UTP_LOG_NORMAL, "Tail loss probe repaired seq_nr:%u", seq);
+		maybe_decay_win(ctx->current_ms);
+	}
 	outbuf.put(seq, NULL);
 
 	// The probe arrived at its padded size: a cumulative or a selective ACK.
