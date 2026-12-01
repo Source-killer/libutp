@@ -204,6 +204,7 @@ static void check_lost_burst(void)
 	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == before_timeout + 2, "timeout resends the oldest packet");
 	uint16 const first = test_seq_of(test_sent);
+	size_t const after_timeout = test_sent_count;
 
 	for (uint16 i = 0; i < 4; ++i) {
 		size_t const before = test_sent_count;
@@ -213,9 +214,14 @@ static void check_lost_burst(void)
 		p.ack_nr = (uint16)(first + i);
 		p.sack_len = 4;
 		test_receive_pkt(c.ctx, c.peer, &p);
+		// The next packet goes out again by this ACK at the latest. Slow start can open the window
+		// for flush_packets() to resend it on an earlier ACK, and then the fast timeout-retry
+		// skips it (#19).
 		uint16 const next = (uint16)(first + i + 1);
-		test_expect(test_sent_count > before && test_seq_of(test_sent_nth(before)->head) == next,
-			"ACK %u of the burst resends the next packet", (unsigned)i);
+		int resent = 0;
+		for (size_t n = after_timeout; n < test_sent_count; ++n)
+			if (test_seq_of(test_sent_nth(n)->head) == next) resent = 1;
+		test_expect(test_sent_count > before && resent, "ACK %u of the burst resends the next packet", (unsigned)i);
 	}
 	utp_destroy(c.ctx);
 }
