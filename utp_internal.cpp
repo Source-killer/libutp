@@ -1443,9 +1443,10 @@ void UTPSocket::check_timeouts()
 		// makes the peer ACK either way: it fills the gap, or the peer already has it and ACKs
 		// again. (A newer packet the peer holds out of order is dropped without an ACK.) That
 		// ACK lets resend_lost_packets() resend the rest, instead of a timeout resending the
-		// whole window from a one-packet window.
+		// whole window from a one-packet window. Once a timeout has resent, the timeouts' backoff
+		// alone paces further resends (retransmit_count is 0 again after the next ACK).
 		const uint probe_timeout = 2U * rtt + 10U;
-		if (cur_window_packets > 0 && !probe_sent && got_rtt && state != CS_FIN_SENT
+		if (cur_window_packets > 0 && !probe_sent && retransmit_count == 0 && got_rtt && state != CS_FIN_SENT
 			&& (int)(ctx->current_ms - rto_timeout) < 0
 			&& ctx->current_ms - last_acked >= probe_timeout) {
 			const uint16 oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
