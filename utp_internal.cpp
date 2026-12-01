@@ -1758,7 +1758,7 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 		|| int32(peer_time - peer_reply_micro - uint32(undo_first_resend)) >= 0)
 		return;
 
-	log(UTP_LOG_NORMAL, "Spurious timeout. max_window:%u -> %u", (uint)max_window, (uint)undo_max_window);
+	log(UTP_LOG_NORMAL, "Spurious timeout. max_window:%u timeout_window:%u", (uint)undo_max_window, (uint)max_window);
 	max_window = undo_max_window;
 	slow_start = undo_slow_start;
 	fast_timeout = false;
