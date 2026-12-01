@@ -677,6 +677,7 @@ struct UTPSocket {
 
 	// The congestion state before the last timeout, restored if it proves spurious
 	size_t undo_max_window;
+	size_t undo_ssthresh;
 	bool undo_slow_start;
 	// When the oldest packet was first resent before the timeout judged: by a tail loss probe or
 	// by the timeout itself, in microseconds. Later resends move its time_sent.
@@ -1545,6 +1546,7 @@ void UTPSocket::check_timeouts()
 					timeout_undo_pending = retransmit_count == 0 && cur_window_packets > 0;
 					if (retransmit_count == 0) {
 						undo_max_window = max_window;
+						undo_ssthresh = ssthresh;
 						undo_slow_start = slow_start;
 					}
 					if (timeout_undo_pending) {
@@ -1792,6 +1794,7 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 
 	log(UTP_LOG_NORMAL, "Spurious timeout. max_window:%u timeout_window:%u", (uint)undo_max_window, (uint)max_window);
 	max_window = undo_max_window;
+	ssthresh = undo_ssthresh;
 	slow_start = undo_slow_start;
 	fast_timeout = false;
 	for (int i = 0; i < cur_window_packets; ++i) {
