@@ -1541,19 +1541,23 @@ void UTPSocket::check_timeouts()
 					if (ctx->current_ms - last_acked >= MIN_IDLE_DECAY)
 						max_window = std::max<size_t>(max_window * 2 / 3, size_t(packet_size));
 				} else {
+					// With packets in flight, the oldest is in outbuf (the resend below asserts
+					// it). Its timed_out bit tells a repeated timeout of these packets from the
+					// first. retransmit_count can't: any ACK, a selective one too, clears it, and
+					// an MTU probe's timeout counts in it.
+					const OutgoingPacket *oldest = cur_window_packets > 0
+						? (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets) : NULL;
+					const bool first_timeout = oldest != NULL && !oldest->timed_out;
+
 					// The first timeout of these packets may be spurious: a delay spike, not a
 					// loss. Keep the state it replaces, for the first ACK to judge.
-					timeout_undo_pending = retransmit_count == 0 && cur_window_packets > 0;
-					if (retransmit_count == 0) {
+					timeout_undo_pending = first_timeout;
+					if (first_timeout) {
 						undo_max_window = max_window;
 						undo_ssthresh = ssthresh;
 						undo_slow_start = slow_start;
-					}
-					if (timeout_undo_pending) {
-						// cur_window_packets > 0, so the oldest packet is in outbuf (the resend
-						// below asserts it). If it was resent already, by a tail loss probe or
-						// RACK, an ACK of that resend shows a real loss: measure from that resend.
-						const OutgoingPacket *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
+						// If the oldest was resent already, by a tail loss probe or RACK, an ACK
+						// of that resend shows a real loss: measure from that resend.
 						undo_first_resend = oldest->transmissions > 1 ? oldest->time_sent
 							: utp_call_get_microseconds(ctx, this);
 					}
@@ -1566,11 +1570,8 @@ void UTPSocket::check_timeouts()
 					// stays, as on TCP's restart after idle (RFC 5681 4.1). A repeated
 					// timeout of the same packets keeps the ssthresh of the first: the
 					// window is already one packet, and halving that would end the next
-					// slow start after two. retransmit_count can't tell a repeat: any
-					// ACK clears it, and an MTU probe's timeout counts in it.
-					// cur_window > 0, so the oldest packet is in outbuf.
-					const OutgoingPacket *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
-					if (cur_window > 0 && !oldest->timed_out) {
+					// slow start after two. cur_window > 0, so there is an oldest packet.
+					if (cur_window > 0 && first_timeout) {
 						ssthresh = std::max<size_t>(cur_window / 2, 2 * size_t(packet_size));
 					}
 					max_window = packet_size;
