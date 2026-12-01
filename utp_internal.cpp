@@ -1453,6 +1453,7 @@ void UTPSocket::check_timeouts()
 		// ACK lets resend_lost_packets() resend the rest, instead of a timeout resending the
 		// whole window from a one-packet window. Once a timeout has resent, the timeouts' backoff
 		// alone paces further resends (retransmit_count is 0 again after the next ACK).
+		// The 10 ms cover an ACK the peer holds briefly, and a path under 1 ms, where rtt is 0.
 		const uint probe_timeout = 2U * rtt + 10U;
 		if (cur_window_packets > 0 && !probe_sent && retransmit_count == 0 && got_rtt && state != CS_FIN_SENT
 			&& (int)(ctx->current_ms - rto_timeout) < 0
