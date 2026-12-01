@@ -2274,17 +2274,21 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 				// to not allow another fast resend on it again
 				OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
 				if (pkt && pkt->transmissions > 0) {
-
-					#if UTP_DEBUG_LOGGING
-					conn->log(UTP_LOG_DEBUG, "Packet %u fast timeout-retry.", conn->seq_nr - conn->cur_window_packets);
-					#endif
-
-					#ifdef _DEBUG
-					++conn->_stats.fastrexmit;
-					#endif
-
 					conn->fast_resend_seq_nr++;
-					conn->send_packet(pkt);
+					// flush_packets() also resends the timed-out flight as the window
+					// opens: skip a packet it has already resent
+					if (pkt->need_resend) {
+
+						#if UTP_DEBUG_LOGGING
+						conn->log(UTP_LOG_DEBUG, "Packet %u fast timeout-retry.", conn->seq_nr - conn->cur_window_packets);
+						#endif
+
+						#ifdef _DEBUG
+						++conn->_stats.fastrexmit;
+						#endif
+
+						conn->send_packet(pkt);
+					}
 				}
 			} else {
 				conn->fast_timeout = false;
