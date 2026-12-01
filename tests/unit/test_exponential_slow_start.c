@@ -86,6 +86,19 @@ static void check_idle_keeps_ssthresh(void)
 	utp_destroy(ctx);
 }
 
+// A connection whose flight doubled each round trip up to `largest` packets, each flight ACKed.
+static utp_socket *open_grown(utp_context *ctx, byte *syn, size_t largest)
+{
+	utp_socket *s = open_connection(ctx, syn);
+	for (size_t flight = 1; flight <= largest; flight *= 2) {
+		test_expect(utp_write(s, test_data, flight * DATA_SIZE) == (ssize_t)(flight * DATA_SIZE),
+			"grow the send window to %zu packets", flight);
+		test_now_ms += 20;
+		test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
+	}
+	return s;
+}
+
 // A selective ACK between two timeouts of one flight clears retransmit_count.
 // The second timeout still keeps the ssthresh of the first: half the flight.
 static void check_repeat_timeout_keeps_ssthresh(void)
@@ -93,14 +106,7 @@ static void check_repeat_timeout_keeps_ssthresh(void)
 	enum { FLIGHT = 16 };
 	utp_context *ctx = test_context(UDP_MTU);
 	byte syn[HEADER];
-	utp_socket *s = open_connection(ctx, syn);
-
-	for (size_t flight = 1; flight <= FLIGHT; flight *= 2) {
-		test_expect(utp_write(s, test_data, flight * DATA_SIZE) == (ssize_t)(flight * DATA_SIZE),
-			"repeat: grow the send window");
-		test_now_ms += 20;
-		test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
-	}
+	utp_socket *s = open_grown(ctx, syn, FLIGHT);
 	uint16 const prior_ack = test_seq_of(test_sent);
 	uint16 const last = (uint16)(prior_ack + FLIGHT);
 	test_expect(utp_write(s, test_data, FLIGHT * DATA_SIZE) == FLIGHT * DATA_SIZE &&
@@ -162,6 +168,47 @@ static void check_timeout_after_probe_timeout(void)
 	utp_destroy(c.ctx);
 }
 
+// A timeout that the first ACK shows was spurious restores the state it replaced: ssthresh
+// too, or the next slow start ends at half of the flight that never was lost.
+static void check_spurious_timeout_keeps_ssthresh(void)
+{
+	enum { FLIGHT = 16 };
+	utp_context *ctx = test_context(UDP_MTU);
+	byte syn[HEADER];
+	utp_socket *s = open_grown(ctx, syn, FLIGHT);
+	uint16 const first = (uint16)(test_seq_of(test_sent) + 1);
+	uint64 const sent_ms = test_now_ms;
+	test_expect(utp_write(s, test_data, FLIGHT * DATA_SIZE) == FLIGHT * DATA_SIZE,
+		"spurious: send a 16-packet flight");
+	uint16 const last = test_seq_of(test_sent);
+
+	size_t const before = test_sent_count;
+	test_now_ms += 1100;
+	utp_check_timeouts(ctx);
+	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == first,
+		"spurious: the timeout resends the oldest packet");
+
+	// Too soon to answer the resend: the peer's reply_micro is its delay since the original.
+	test_now_ms += 1;
+	struct test_pkt ack = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), 100, last);
+	ack.reply_micro = (uint32)((test_now_ms - sent_ms) * 1000);
+	test_receive_pkt(ctx, &test_ipv4, &ack);
+
+	// The undo restores the 16-packet window, and this ACK doubles it. With ssthresh still cut
+	// to 8 packets, slow start would end here and the window would grow two packets a round.
+	enum { WRITE = sizeof test_data / DATA_SIZE }; // 45 packets
+	for (int round = 0; round < 2; ++round) {
+		size_t const before_round = test_sent_count;
+		(void)utp_write(s, test_data, sizeof test_data);
+		test_expect(test_sent_count - before_round == WRITE,
+			"spurious: slow start goes on, a %d-packet write each round (sent %zu)",
+			WRITE, test_sent_count - before_round);
+		test_now_ms += 20;
+		test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
+	}
+	utp_destroy(ctx);
+}
+
 int main(void)
 {
 	utp_context *ctx = test_context(UDP_MTU);
@@ -199,5 +246,6 @@ int main(void)
 	check_idle_keeps_ssthresh();
 	check_repeat_timeout_keeps_ssthresh();
 	check_timeout_after_probe_timeout();
+	check_spurious_timeout_keeps_ssthresh();
 	return test_result();
 }
