@@ -231,6 +231,86 @@ static void check_lost_burst(void)
 	utp_destroy(c.ctx);
 }
 
+// A grown window, all of it lost: the tail loss probe resends the oldest packet. Returns its
+// seq_nr, a round trip after the probe: an ACK now answers it.
+static uint16 lose_window(struct test_conn *c)
+{
+	*c = test_connected(&test_ipv4, UDP_MTU, RTT_MS, 0x9000);
+	test_conn_grow(c, 40);
+	uint16 first;
+	size_t const n = test_conn_fill(c, &first);
+	test_expect(n > 40, "fill a window of more than 40 packets (%zu)", n);
+	size_t const before = test_sent_count;
+	test_now_ms += 100;
+	utp_check_timeouts(c->ctx);
+	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_DATA,
+		"tail loss probe resends the oldest packet");
+	test_now_ms += RTT_MS;
+	return test_seq_of(test_sent);
+}
+
+// The peer's packet `p` acks the probe of `first`. Returns how many DATA packets went out, and in
+// `last` the offset from `first` of the latest one.
+static size_t resends_after(struct test_conn *c, struct test_pkt *p, uint16 first, unsigned *last)
+{
+	size_t const before = test_sent_count;
+	p->ack_nr = first;
+	test_receive_pkt(c->ctx, c->peer, p);
+	size_t n = 0;
+	*last = 0;
+	for (size_t i = before; i < test_sent_count; ++i) {
+		const byte *h = test_sent_nth(i)->head;
+		if (test_type_of(h) != TEST_ST_DATA) continue;
+		++n;
+		unsigned const off = (uint16)(test_seq_of(h) - first);
+		if (off > *last) *last = off;
+	}
+	return n;
+}
+
+// Which packets an ACK reports on, after a lost window. RACK resends a packet sent before the
+// probe only if the ACK says it did not arrive, and at most 16 per ACK.
+static void check_reported(void)
+{
+	struct test_conn c;
+	unsigned last;
+
+	// An ST_STATE without a selective ACK: nothing past the probe arrived.
+	uint16 first = lose_window(&c);
+	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	size_t n = resends_after(&c, &p, first, &last);
+	test_expect(n == 16 && last == 16, "plain STATE: resend the next 16 (%zu, up to +%u)", n, last);
+	utp_destroy(c.ctx);
+
+	// DATA reports only on the packet after its ack_nr.
+	first = lose_window(&c);
+	p = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
+	p.data = test_data;
+	p.len = 10;
+	n = resends_after(&c, &p, first, &last);
+	test_expect(n == 1 && last == 1, "DATA: resend only the next packet (%zu, up to +%u)", n, last);
+	utp_destroy(c.ctx);
+
+	// Once the peer has sent its FIN, its ST_STATE leaves out the selective ACK.
+	first = lose_window(&c);
+	p = test_conn_pkt(&c, TEST_ST_FIN, c.peer_seq);
+	test_receive_pkt(c.ctx, c.peer, &p);
+	p = test_conn_pkt(&c, TEST_ST_STATE, (uint16)(c.peer_seq + 1));
+	n = resends_after(&c, &p, first, &last);
+	test_expect(n == 1 && last == 1, "STATE after the peer's FIN: resend only the next packet "
+		"(%zu, up to +%u)", n, last);
+	utp_destroy(c.ctx);
+
+	// A selective ACK reports on 30 packets: +2 to +29 arrived, +1, +30 and +31 did not.
+	first = lose_window(&c);
+	p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	p.sack = (1u << 28) - 1;
+	p.sack_len = 4;
+	n = resends_after(&c, &p, first, &last);
+	test_expect(n == 3 && last == 31, "SACK: resend +1, +30, +31, none past (%zu, up to +%u)", n, last);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	check_tail_loss(100); // Tail-loss probe after two 20 ms RTTs.
@@ -242,5 +322,6 @@ int main(void)
 	check_probe_then_timeout();
 	check_idle_decay();
 	check_lost_burst();
+	check_reported();
 	return test_result();
 }
