@@ -1930,10 +1930,6 @@ size_t UTPSocket::selective_ack_bytes(uint base, const byte* mask, byte len, int
 	return acked_bytes;
 }
 
-// At most this many lost packets are resent per incoming ACK. This bounds the burst one ACK
-// sends; a longer gap goes out over the next ACKs.
-#define MAX_LOST_RESENDS 16
-
 // A packet the peer has not acknowledged, sent well before one it has, is lost (RACK, RFC
 // 8985). This resends a packet whose later resend is lost, and the rest of a gap after the
 // few packets selective_ack() resends, which would otherwise wait for a timeout. A quarter of
@@ -1957,8 +1953,9 @@ void UTPSocket::resend_lost_packets(uint16 reported_end)
 	if (latest_acked_send_time < reorder_window_us)
 		return;
 	const uint64 lost_before = latest_acked_send_time - reorder_window_us;
-	int resent = 0;
-	for (int i = 0; i < n && resent < MAX_LOST_RESENDS; ++i) {
+	int lost = 0;
+	uint16 first_lost = 0;
+	for (int i = 0; i < n; ++i) {
 		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(oldest + i);
 		if (pkt == NULL || pkt->need_resend)
 			continue; // acked, or already queued for resending
@@ -1976,15 +1973,29 @@ void UTPSocket::resend_lost_packets(uint16 reported_end)
 		#ifdef _DEBUG
 		++_stats.rexmit;
 		#endif
-		send_packet(pkt);
-		++resent;
+		// A lost packet no longer takes room in the window, as after a timeout; flush_packets()
+		// resends it once the window has room.
+		pkt->need_resend = true;
+		assert(cur_window >= pkt->payload);
+		cur_window -= pkt->payload;
+		if (lost++ == 0)
+			first_lost = v;
 		// selective_ack() resends from fast_resend_seq_nr on: not this packet again
 		if (((v - fast_resend_seq_nr) & ACK_NR_MASK) <= OUTGOING_BUFFER_MAX_SIZE)
 			fast_resend_seq_nr = (v + 1) & ACK_NR_MASK;
 	}
+	if (lost == 0)
+		return;
 
-	if (resent > 0)
-		maybe_decay_win(ctx->current_ms);
+	maybe_decay_win(ctx->current_ms);
+	// The first lost packet goes at once, whatever the window, as TCP's fast retransmit does
+	// (RFC 5681, 3.2): lost packets the ACK does not report on may still fill the window.
+	send_packet((OutgoingPacket*)outbuf.get(first_lost));
+	// flush_packets() resends the rest once the window has room. The packets before
+	// flush_from were sent and need nothing: start it at the first lost one.
+	if (((first_lost - oldest) & ACK_NR_MASK) < ((flush_from - oldest) & ACK_NR_MASK))
+		flush_from = first_lost;
+	flush_packets();
 }
 
 enum { MAX_EACK = 128 };
