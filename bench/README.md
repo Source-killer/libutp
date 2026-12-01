@@ -67,6 +67,7 @@ utp-bench link memory mib 188 wall_s 5.001 MiB/s 37.7 cpu_s 0.31 cpu_s/GiB 1.672
 - `--zerocopy-batch` and `--hold-time` measure libutp send-path experiments. `--hold-time` needs a libutp with `utp_context_hold_time()`, found at run time.
 - `--sender-lib SO` and `--receiver-lib SO` run that end on a shared libutp build (`bench/build.sh --shared`) instead of the one linked in, so one run can pair two libutp versions, e.g. a changed sender and a released receiver. Each copy is loaded with `RTLD_DEEPBIND`, which ASan does not support. Both ends use the callback and option numbers of the `utp.h` utp-bench was built with, so pair builds whose `utp.h` enums agree.
 - `--ips S,R` and `--netns S,R` (with `--udp`) put the two sockets on other addresses or in other network namespaces.
+- `--source-mib N` writes the stream from an N MiB buffer, walked in order, instead of one hot 64 KiB buffer, so libutp's copy reads memory as cold as a client's output buffer. `--write-kib K` sets the bytes per write call (default 64).
 - `--udp-mtu N` sets what `UTP_GET_UDP_MTU` answers; `--log-mtu` prints libutp's MTU search.
 
 The comment at the top of `utp-bench.cc` describes the design: the two links, threads and the zerocopy rule.

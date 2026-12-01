@@ -103,6 +103,8 @@ struct Options
     double seconds = 0;
     int window = 0;
     bool verify = false;
+    size_t source_size = 0; // --source-mib; 0: write from one 64 KiB buffer
+    size_t write_chunk = 64 * 1024; // --write-kib
     // threads
     bool threaded = false;
     int cpus[2] = {}; // sender, receiver; parse() sets the default
@@ -195,6 +197,17 @@ OptionSpec const options[] = {
     { "--verify", nullptr, Scope::Any, nullptr,
       "send a byte pattern that depends on the stream offset, check every received byte (adds verify_errors)",
       FLAG(o.verify = true) },
+    { "--source-mib", "N", Scope::Any, nullptr,
+      "write the stream from an N MiB buffer, walked in order and faulted in before the run (adds source_mib)",
+      [](Options& o, char const* a)
+      {
+          double v = 0;
+          o.source_size = number(a, v) ? static_cast<size_t>(v) << 20 : 0;
+          return o.source_size > 0;
+      } },
+    { "--write-kib", "K", Scope::Any, nullptr,
+      "bytes per write call (default 64; more needs --source-mib)",
+      INT(1, 1 << 20, o.write_chunk = static_cast<size_t>(v) << 10) }, // up to 1 GiB
     { "--threads", nullptr, Scope::Any, nullptr, "each context on its own pinned thread (adds each thread's CPU)",
       FLAG(o.threaded = true) },
     { "--cpus", "A,B", Scope::Any, "--threads", "the sender's and the receiver's CPU (default: the first two this process may run on)",
@@ -403,6 +416,11 @@ bool parse(int argc, char** argv)
             std::fprintf(stderr, "%s needs %s\n", s.name, s.needs);
             return false;
         }
+    }
+    if (opt.write_chunk > (64 << 10) && opt.source_size == 0)
+    {
+        std::fprintf(stderr, "--write-kib: 1 to 64, more with --source-mib\n");
+        return false;
     }
     if (opt.seconds > 0)
     {
@@ -795,6 +813,12 @@ void open_peer(Peer& peer, Peer& other, uint16_t port)
         peer.api.context_set_option(ctx, UTP_LOG_MTU, 1);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------
+// Source: the buffer the sender writes the stream from
+
+// --source-mib: the byte at stream offset o is source[o % source_size]. Only the sender's thread uses it.
+std::unique_ptr<unsigned char[]> source;
 
 // ---------------------------------------------------------------------------------------------------
 // MemoryLink
@@ -1610,15 +1634,22 @@ void fill_send_window()
 {
     while (writable && bytes_sent < opt.bytes_to_send)
     {
-        size_t const want = std::min<uint64_t>(sizeof(payload), opt.bytes_to_send - bytes_sent);
+        unsigned char* from = payload;
+        size_t want = std::min<uint64_t>(opt.write_chunk, opt.bytes_to_send - bytes_sent);
+        if (source)
+        {
+            size_t const at = bytes_sent % opt.source_size;
+            from = &source[at];
+            want = std::min(want, opt.source_size - at);
+        }
         if (opt.verify)
         {
             for (size_t i = 0; i < want; ++i)
             {
-                payload[i] = pattern(bytes_sent + i);
+                from[i] = pattern(bytes_sent + i);
             }
         }
-        ssize_t const n = sender.write(send_sock, payload, want);
+        ssize_t const n = sender.write(send_sock, from, want);
         bytes_sent += n > 0 ? n : 0;
         if (n < static_cast<ssize_t>(want))
         {
@@ -1840,6 +1871,10 @@ void print_result(double cpu_start)
                     thread_cpu[receiver.side] / gib);
     }
     net->print_stats();
+    if (source)
+    {
+        std::printf(" source_mib %zu", opt.source_size >> 20);
+    }
     if (opt.lib[0] != nullptr || opt.lib[1] != nullptr)
     {
         std::printf(" sender_lib %s receiver_lib %s", opt.lib[0] ? opt.lib[0] : "linked", opt.lib[1] ? opt.lib[1] : "linked");
@@ -1867,6 +1902,11 @@ int main(int argc, char** argv)
     UdpLink udp;
     net = opt.udp ? static_cast<Link*>(&udp) : &memory;
     std::memset(payload, 0x5a, sizeof(payload));
+    if (opt.source_size > 0)
+    {
+        source.reset(new unsigned char[opt.source_size]); // not zeroed: the memset below writes it once
+        std::memset(source.get(), 0x5a, opt.source_size); // fault the pages in before the run
+    }
 
     run_start = Clock::now();
     // the in-memory link opens no sockets: any two addresses do
