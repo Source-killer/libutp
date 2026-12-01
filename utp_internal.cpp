@@ -1747,11 +1747,12 @@ static bool echoes_send_since(uint64 send_time, uint32 peer_time, uint32 peer_re
 
 // Judges the last timeout by the first ACK after it that acknowledges anything. The timeout was
 // spurious, a delay spike and not a loss, if that ACK covers the oldest packet and answers the
-// original, a copy sent before the first resend (by a tail loss probe or the timeout). Two tests must
-// agree: the ACK comes less than a round trip after that resend (the test ack_packet() makes,
-// RFC 8985 step 2), and its timestamps echo a copy stamped before it (Eifel detection, RFC 3522).
-// Then the window from before the timeout comes back, and the packets the timeout marked lost count
-// as in flight again, so they are not resent (the Eifel response, RFC 4015).
+// original, a copy sent before the first resend (by a tail loss probe or the timeout): its
+// timestamps echo a copy stamped before that resend (Eifel detection, RFC 3522). The round trip
+// cannot tell: a tail loss probe goes before every first timeout, and an ACK that came less than a
+// round trip after it would have come before the timeout. Then the window from before the timeout
+// comes back, and the packets the timeout marked lost count as in flight again, so they are not
+// resent (the Eifel response, RFC 4015).
 void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint32 peer_reply_micro)
 {
 	timeout_undo_pending = false;
@@ -1760,12 +1761,10 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 	if (!oldest_acked) return;
 
 	const OutgoingPacket *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
-	if (oldest == NULL || oldest->transmissions < 2
-		|| utp_call_get_microseconds(this->ctx, this) - undo_first_resend >= uint64(shortest_rtt()) * 1000U)
+	if (oldest == NULL || oldest->transmissions < 2)
 		return;
 
-	// The round trip alone misjudges a short path: the round trips measured with a full window
-	// include queueing, and the resend's own ACK comes back faster. Without a timestamp, no undo.
+	// Without a timestamp, no undo.
 	if (peer_reply_micro == 0 || peer_reply_micro == INT_MAX
 		|| echoes_send_since(undo_first_resend, peer_time, peer_reply_micro))
 		return;
@@ -1818,8 +1817,9 @@ int UTPSocket::ack_packet(uint16 seq, uint32 peer_time, uint32 peer_reply_micro)
 
 	// An ACK that comes less than a round trip after a resend answers an earlier copy, so the
 	// resend's send time says nothing about what the peer has received (RFC 8985, step 2). The
-	// round trip alone misjudges a short path (see undo_spurious_timeout()): an ACK whose
-	// timestamps echo the resend's answers it however soon it comes.
+	// round trip alone misjudges a short path: the round trips measured with a full window include
+	// queueing, and a resend's ACK comes back faster. An ACK whose timestamps echo the resend's
+	// answers it however soon it comes.
 	const bool answers_last_send = pkt->transmissions == 1
 		|| utp_call_get_microseconds(this->ctx, this) - pkt->time_sent >= uint64(shortest_rtt()) * 1000U
 		|| echoes_send_since(pkt->time_sent, peer_time, peer_reply_micro);
