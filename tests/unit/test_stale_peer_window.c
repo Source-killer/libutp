@@ -161,27 +161,30 @@ static void reordered_sack(void)
 	test_expect(utp_write(s, test_data, 3 * DATA_SIZE) == 3 * DATA_SIZE,
 		"three packets go out");
 	// The first packet is lost. The peer SACKs the second, then the third,
-	// with less room each time.
+	// with less room each time. Its 32-bit clock wraps between the two.
 	uint32 const bit2 = test_sack_bit(acked, (uint16)(acked + 2));
 	uint32 const bit3 = test_sack_bit(acked, (uint16)(acked + 3));
-	uint64 const sent = test_now_ms;
-	test_now_ms = sent + 2;
-	test_receive_state(ctx, &test_ipv4, syn, acked, DATA_SIZE, bit2 | bit3);
+	uint32 const before_wrap = 0xffffff00, after_wrap = 0x100;
+	receive(ctx, syn, (struct peer_pkt){ ST_STATE, 100, acked, DATA_SIZE, after_wrap, bit2 | bit3 });
 	size_t const before = test_sent_count;
 	test_expect(utp_write(s, test_data, DATA_SIZE) == 0 && test_sent_count == before,
 		"a window of one packet, with one in flight, holds back the next");
-	test_now_ms = sent + 1;
-	test_receive_state(ctx, &test_ipv4, syn, acked, 1 << 20, bit2);
-	test_now_ms = sent + 3;
+	receive(ctx, syn, (struct peer_pkt){ ST_STATE, 100, acked, 1 << 20, before_wrap, bit2 });
 	test_expect(utp_write(s, test_data, DATA_SIZE) == 0 && test_sent_count == before,
-		"an older SACK with the same ack_nr cannot reopen the window");
+		"an older SACK with the same ack_nr, sent before the clock wrapped, cannot reopen the window");
 
-	// A timestamp far behind is a newer ACK whose 32-bit clock wrapped.
-	test_now_ms = sent - 2000;
-	test_receive_state(ctx, &test_ipv4, syn, acked, 1 << 20, bit2 | bit3);
-	size_t const wrapped = test_sent_count;
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE && test_sent_count == wrapped + 1,
-		"an ACK whose timestamp wrapped still reopens the window");
+	// The window can come from a DATA packet, too: a SACK sent before it
+	// is just as old.
+	receive(ctx, syn, (struct peer_pkt){ ST_DATA, 101, acked, DATA_SIZE, after_wrap + 2000, 0 });
+	receive(ctx, syn, (struct peer_pkt){ ST_STATE, 100, acked, 1 << 20, after_wrap + 1000, bit2 | bit3 });
+	test_expect(utp_write(s, test_data, DATA_SIZE) == 0 && test_sent_count == before,
+		"a SACK older than the DATA packet the window came from cannot reopen the window");
+
+	// After 71.6 minutes the clock has wrapped again, and a newer ACK looks
+	// more than 1 s older.
+	receive(ctx, syn, (struct peer_pkt){ ST_STATE, 100, acked, 1 << 20, after_wrap - 2000000, bit2 | bit3 });
+	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE && test_sent_count == before + 1,
+		"an ACK more than 1 s behind is newer, and reopens the window");
 
 	utp_destroy(ctx);
 }
