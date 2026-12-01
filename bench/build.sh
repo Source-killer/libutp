@@ -11,12 +11,14 @@
 # subproject): small helpers get inlined and nothing goes through the PLT. --shared builds libutp as a
 # -fPIC shared library instead, so a perf profile shows libutp's share as its own binary; it overstates
 # per-call costs (~8% of CPU in helpers an LTO build inlines), so use it for profiles, not for A/B numbers.
+# EXTRA_FLAGS go to every compile, e.g. EXTRA_FLAGS="-fsanitize=address,undefined -UNDEBUG -D_DEBUG" for a
+# sanitizer build with libutp's asserts and invariant checks.
 set -eu
 B=$(cd "$(dirname "$0")" && pwd)
 L=$(git -C "$B" rev-parse --show-toplevel)
 OUT=${OUT:-$B/out}
 [[ $OUT = /* ]] || OUT=$PWD/$OUT # before the cd below
-FLAGS="-O2 -g -fno-omit-frame-pointer -DNDEBUG -DPOSIX"
+FLAGS="-O2 -g -fno-omit-frame-pointer -std=c++17 -DNDEBUG -DPOSIX ${EXTRA_FLAGS:-}"
 shared=false
 if [ "${1:-}" = --shared ]; then
     shared=true
@@ -46,14 +48,18 @@ for spec in "$@"; do
     if $shared; then
         for f in $SRCS; do echo "$src/$f.cpp"; done |
             xargs nice -n 19 g++ $FLAGS -fPIC -shared -w -I"$src/include/libutp" -o "$out/libutp.so"
-        nice -n 19 g++ $FLAGS -std=c++17 -I"$src/include" "$B/utp-bench.cc" -L"$out" -lutp -ldl \
-            -Wl,-rpath,"$out" -o "$out/utp-bench"
+        nice -n 19 g++ $FLAGS -I"$src/include" "$B/utp-bench.cc" -L"$out" -lutp -ldl \
+            -Wl,-rpath,'$ORIGIN' -o "$out/utp-bench"
     else
+        pids=()
         for f in $SRCS; do
             nice -n 19 g++ $FLAGS -flto=auto -w -I"$src/include/libutp" -c "$src/$f.cpp" -o "$out/$f.o" &
+            pids+=($!)
         done
-        wait
-        nice -n 19 g++ $FLAGS -flto=auto -std=c++17 -I"$src/include" "$B/utp-bench.cc" "$out"/*.o \
+        for pid in "${pids[@]}"; do
+            wait "$pid" # under set -e, a failed compile ends the script
+        done
+        nice -n 19 g++ $FLAGS -flto=auto -I"$src/include" "$B/utp-bench.cc" "$out"/*.o \
             -ldl -o "$out/utp-bench"
         rm -f "$out"/*.o
     fi
