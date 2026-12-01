@@ -2863,10 +2863,13 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	}
 	// The ACK reports on the packet after pk_ack_nr, and a selective ACK on up to 30 more:
 	// send_ack() fills only 30 of its 32 bits. The peer adds a selective ACK to an ST_STATE
-	// whenever it holds packets out of order, so an ST_STATE without one reports on every
-	// packet sent: none past pk_ack_nr has arrived. Other packets say nothing past pk_ack_nr + 1.
+	// whenever it holds packets out of order, until it has sent its FIN (send_ack() adds one
+	// only while state < CS_GOT_FIN). So an ST_STATE without one, before the peer's FIN, reports
+	// on every packet sent: none past pk_ack_nr has arrived. Other packets say nothing past
+	// pk_ack_nr + 1. A FIN still on its way is missed: RACK may then resend packets the peer
+	// holds, once, while it closes.
 	const uint16 reported_end = selack_ptr != NULL ? pk_ack_nr + 2 + std::min(selack_ptr[-1] * 8, 30)
-		: pk_flags == ST_STATE ? conn->seq_nr : pk_ack_nr + 2;
+		: pk_flags == ST_STATE && !conn->got_fin ? conn->seq_nr : pk_ack_nr + 2;
 	conn->resend_lost_packets(reported_end);
 
 	// this invariant should always be true
