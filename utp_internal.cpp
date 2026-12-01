@@ -1454,20 +1454,24 @@ void UTPSocket::check_timeouts()
 		// whole window from a one-packet window. Once a timeout has resent, the timeouts' backoff
 		// alone paces further resends (retransmit_count is 0 again after the next ACK).
 		// The 10 ms cover an ACK the peer holds briefly, and a path under 1 ms, where rtt is 0.
+		// The probe goes no later than the timeout would (RFC 8985, 7.2): on a path where two
+		// round trips exceed the timeout, it goes in its place. Then the timeout restarts, so the
+		// probe's ACK has a round trip to come back (7.3).
 		const uint probe_timeout = 2U * rtt + 10U;
+		const bool rto_due = (int)(ctx->current_ms - rto_timeout) >= 0 && rto_timeout > 0;
 		if (cur_window_packets > 0 && !probe_sent && retransmit_count == 0 && got_rtt && state != CS_FIN_SENT
-			&& (int)(ctx->current_ms - rto_timeout) < 0
-			&& ctx->current_ms - last_acked >= probe_timeout) {
+			&& (rto_due || ctx->current_ms - last_acked >= probe_timeout)) {
 			const uint16 oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
 			OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(oldest);
 			if (pkt != NULL && pkt->transmissions > 0 && !pkt->need_resend
-				&& utp_call_get_microseconds(ctx, this) - pkt->time_sent >= uint64(probe_timeout) * 1000U) {
+				&& (rto_due || utp_call_get_microseconds(ctx, this) - pkt->time_sent >= uint64(probe_timeout) * 1000U)) {
 				probe_sent = true;
 				log(UTP_LOG_NORMAL, "Tail loss probe. Resend seq_nr:%u", oldest);
 				#ifdef _DEBUG
 				++_stats.rexmit;
 				#endif
 				send_packet(pkt);
+				rto_timeout = ctx->current_ms + retransmit_timeout;
 			}
 		}
 
