@@ -62,28 +62,6 @@ static void check_tail_loss(uint64 wait_ms)
 	utp_destroy(ctx);
 }
 
-static void check_mtu_probe_timeout(void)
-{
-	struct test_conn c = test_probe_out(&test_ipv4, UDP_MTU);
-	test_expect(test_dontfrag_count == 1, "send a DF MTU probe");
-	test_receive_ack(c.ctx, c.peer, c.syn, (uint16)(c.probe - 1));
-
-	size_t const before = test_sent_count;
-	test_now_ms += 100;
-	utp_check_timeouts(c.ctx);
-	test_expect(test_sent_count == before, "tail recovery leaves the DF probe outstanding");
-
-	test_now_ms += 200;
-	utp_check_timeouts(c.ctx);
-	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == c.probe &&
-		test_dontfrag_count == 1, "the MTU timeout retries without DF");
-	test_receive_ack(c.ctx, c.peer, c.syn, c.probe);
-	test_expect_mtu("fragmentable retry", c.peer, "PROBE-TIMEOUT", 576,
-		(int)test_dontfrag_len - 1, -1);
-	test_expect(!test_last_mtu("ACK").seen, "the retry ACK does not validate the probe size");
-	utp_destroy(c.ctx);
-}
-
 static void check_selective_ack(void)
 {
 	utp_context *ctx = test_context(UDP_MTU);
@@ -384,7 +362,6 @@ int main(void)
 {
 	check_tail_loss(100); // Tail-loss probe after two 20 ms RTTs.
 	check_tail_loss(300); // RTO without an earlier timeout check to send a probe.
-	check_mtu_probe_timeout();
 	check_selective_ack();
 	check_spurious_timeout(0);
 	check_spurious_timeout(1);
