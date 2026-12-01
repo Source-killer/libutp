@@ -679,7 +679,7 @@ struct UTPSocket {
 	// by the timeout itself, in microseconds. Later resends move its time_sent.
 	uint64 undo_first_resend;
 
-	void undo_spurious_timeout(bool oldest_acked);
+	void undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint32 peer_reply_micro);
 
 	void log(int level, char const *fmt, ...)
 	{
@@ -1736,12 +1736,13 @@ void UTPSocket::mtu_reset()
 // 1: it means that the packet had already been acked
 // 2: the packet has not been sent yet
 // Judges the last timeout by the first ACK after it that acknowledges anything. The timeout was
-// spurious, a delay spike and not a loss, if that ACK covers the oldest packet less than a round trip
-// after its first resend, by a tail loss probe or the timeout: it answers the original (the test
-// ack_packet() makes, RFC 8985 step 2). Then the window from before the timeout comes
-// back, and the packets the timeout marked lost count as in flight again, so they are not resent
-// (the Eifel response, RFC 4015).
-void UTPSocket::undo_spurious_timeout(bool oldest_acked)
+// spurious, a delay spike and not a loss, if that ACK covers the oldest packet and answers the
+// original, a copy sent before the first resend (by a tail loss probe or the timeout). Two tests must
+// agree: the ACK comes less than a round trip after that resend (the test ack_packet() makes,
+// RFC 8985 step 2), and its timestamps echo a copy stamped before it (Eifel detection, RFC 3522).
+// Then the window from before the timeout comes back, and the packets the timeout marked lost count
+// as in flight again, so they are not resent (the Eifel response, RFC 4015).
+void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint32 peer_reply_micro)
 {
 	timeout_undo_pending = false;
 
@@ -1751,6 +1752,14 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked)
 	const OutgoingPacket *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
 	if (oldest == NULL || oldest->transmissions < 2
 		|| utp_call_get_microseconds(this->ctx, this) - undo_first_resend >= uint64(shortest_rtt()) * 1000U)
+		return;
+
+	// The round trip alone misjudges a short path: the round trips measured with a full window
+	// include queueing, and the resend's own ACK comes back faster. The peer's time minus its
+	// reply_micro is our timestamp on the packet it last received, plus how long it held the ACK.
+	// A reply_micro of 0 (nothing received yet) or INT_MAX carries no timestamp.
+	if (peer_reply_micro == 0 || peer_reply_micro == INT_MAX
+		|| int32(peer_time - peer_reply_micro - uint32(undo_first_resend)) >= 0)
 		return;
 
 	log(UTP_LOG_NORMAL, "Spurious timeout. max_window:%u -> %u", (uint)max_window, (uint)undo_max_window);
@@ -2512,7 +2521,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// Judge the timeout only once the peer ACKs a new packet, while the oldest
 	// outgoing packet and its retransmission time are still available.
 	if (conn->timeout_undo_pending && newly_acked)
-		conn->undo_spurious_timeout(oldest_acked);
+		conn->undo_spurious_timeout(oldest_acked, pf1->tv_usec, pf1->reply_micro);
 
 	#if UTP_DEBUG_LOGGING
 	conn->log(UTP_LOG_DEBUG, "acks:%d acked_bytes:%u seq_nr:%d cur_window:%u cur_window_packets:%u relative_seqnr:%u max_window:%u min_rtt:%u rtt:%u",
