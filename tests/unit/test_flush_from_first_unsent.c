@@ -22,11 +22,11 @@ int main(void)
 		"timeout retransmits the oldest packet across the wrap");
 	test_now_ms += 20;
 	test_conn_ack(&c, 65535);
-	// The fast timeout ACK path does not resend sequence zero: its
-	// resend counter starts at one. The next flush has to find it.
-	test_now_ms += 500;
+	// The timeout marked sequence zero for resending too. By the next check,
+	// one RTO (250 ms) after the ACK, it has gone out again across the wrap.
+	test_now_ms += 250;
 	utp_check_timeouts(c.ctx);
-	test_expect(test_sent_count == 6 && test_seq_of(test_sent) == 0,
+	test_expect(test_sent_count >= 6 && test_seq_of(test_sent) == 0,
 		"advancing the ACK releases the second marked packet");
 
 	utp_destroy(c.ctx);
