@@ -102,14 +102,16 @@ static void check_sack_64(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// The timeout is at least 1 s and doubles on each resend; the fourth resend
-// that times out fails the connection.
+// The timeout is at least 250 ms and doubles on each resend: from the 1000 ms
+// send, the ticks 500 ms apart resend at 1500 (500 ms timeout), 2000, 3000 and
+// 5000. No tail loss probe goes out between them. The connection fails at the
+// first timeout after the backoff reached 16 s, about 31 s without an ACK.
 static void check_timeout_backoff(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	(void)utp_write(c.s, test_data, 100);
 	uint16 const seq = test_seq_of(test_sent);
-	static const uint64 want[] = { 2000, 4000, 8000, 16000 };
+	static const uint64 want[] = { 1500, 2000, 3000, 5000 };
 	for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
 		uint64 const at = next_resend(c.ctx, 20000);
 		test_expect(at == want[i] && test_seq_of(test_sent) == seq, "backoff %s: resend %zu at %u ms (want %u)",
@@ -119,19 +121,23 @@ static void check_timeout_backoff(const struct test_peer *peer)
 		test_now_ms += 500;
 		utp_check_timeouts(c.ctx);
 	}
-	test_expect(test_error == UTP_ETIMEDOUT && test_now_ms == 32000, "backoff %s: UTP_ETIMEDOUT at %u ms",
+	test_expect(test_error == UTP_ETIMEDOUT && test_now_ms == 33000, "backoff %s: UTP_ETIMEDOUT at %u ms",
 		peer->name, (unsigned)test_now_ms);
 	utp_destroy(c.ctx);
 }
 
-// A first RTT of 400 ms gives rtt_var 200 ms and a timeout of 1200 ms.
+// A first RTT of 400 ms gives rtt_var 200 ms and a timeout of 1200 ms. Before it,
+// after two round trips and 10 ms (810 ms), a tail loss probe resends the packet.
 static void check_timeout_from_rtt(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 400, SYN_SEQ);
 	uint64 const sent = test_now_ms;
 	(void)utp_write(c.s, test_data, 100);
+	// the ticks are 500 ms apart: 1000 ms is the first after 810 ms, 1500 ms the first after 1200 ms
+	uint64 const probe = next_resend(c.ctx, 5000);
+	test_expect(probe - sent == 1000, "rto %s: probe %u ms after sending (want 1000)", peer->name,
+		(unsigned)(probe - sent));
 	uint64 const at = next_resend(c.ctx, 5000);
-	// the ticks are 500 ms apart: 1500 ms is the first after 1200 ms
 	test_expect(at - sent == 1500, "rto %s: resent %u ms after sending (want 1500)", peer->name,
 		(unsigned)(at - sent));
 	utp_destroy(c.ctx);
