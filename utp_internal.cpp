@@ -513,7 +513,7 @@ struct UTPSocket {
 	// seq_nr and ack_nr of the packet max_window_user came from
 	uint16 window_seq_nr;
 	uint16 window_ack_nr;
-	// the peer's timestamp of the last ST_STATE max_window_user came from
+	// the peer's timestamp of the packet max_window_user came from
 	uint32 window_usec;
 	CONN_STATE state;
 	// TickCount when we last decayed window (wraps)
@@ -2296,8 +2296,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			&& pk_ack_nr == ((conn->seq_nr - 2) & ACK_NR_MASK);
 		// ACKs with the same ack_nr are not ordered by it: while the peer waits for a hole to
 		// fill, its SACKs share one ack_nr and its window shrinks, and the network can swap two
-		// of them. An ACK-only packet's timestamp is when it was sent, so skip one a little
-		// older than the ACK the window came from (WINDOW_REORDER_USEC).
+		// of them. A packet's timestamp is when it was last sent, so skip an ACK-only packet a
+		// little older than the packet the window came from (WINDOW_REORDER_USEC).
 		const uint32 pk_usec = pf1->tv_usec;
 		const bool reordered = pk_ack_nr == conn->window_ack_nr && pk_usec != conn->window_usec
 			&& (uint32)(conn->window_usec - pk_usec) <= WINDOW_REORDER_USEC;
@@ -2310,8 +2310,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			conn->window_seq_nr = pk_seq_nr;
 			if (!keepalive)
 				conn->window_ack_nr = pk_ack_nr;
-			if (pk_flags == ST_STATE)
-				conn->window_usec = pk_usec;
+			conn->window_usec = pk_usec;
 
 			// A zero window starts a timer that reopens it to one packet (PACKET_SIZE)
 			// after 15 seconds, so the sender probes whether it has opened.
@@ -3151,6 +3150,7 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 		conn->fast_resend_seq_nr = conn->seq_nr;
 		conn->window_seq_nr = seq_nr;
 		conn->window_ack_nr = (conn->seq_nr - 1) & ACK_NR_MASK;
+		conn->window_usec = pf1->tv_usec;
 		conn->state = CS_SYN_RECV;
 
 		const size_t read = utp_process_incoming(conn, buffer, len, true);
