@@ -53,6 +53,8 @@
 #include "utp_internal.h"
 #include "utp_utils.h"
 
+// How often utp_check_timeouts() checks a socket's timers, in ms: the timeout and the tail loss
+// probe fire at most this late, small next to MIN_RTO.
 #define	TIMEOUT_CHECK_INTERVAL	100
 // Lower bound of the retransmission timeout, in ms. TCP's is 200 ms (RFC 6298 allows it); the
 // margin covers an ACK held until the end of the peer's receive batch.
