@@ -60,6 +60,9 @@
 // A connection is reset after 4 consecutive timeouts, but not before the backed-off timeout has
 // reached this many ms: about 31 s without an ACK, however low the RTO is.
 #define MIN_GIVE_UP_TIMEOUT 16000
+// An idle connection's window decays at a timeout only after this many ms without an ACK: the old
+// 1 s RTO floor, so a sender that pauses between bursts keeps its window as before MIN_RTO fell.
+#define MIN_IDLE_DECAY 1000
 
 // number of bytes to increase max window size by, per RTT. This is
 // scaled down linearly proportional to off_target. i.e. if all packets
@@ -1518,7 +1521,8 @@ void UTPSocket::check_timeouts()
 					// idling. No need to be aggressive about resetting the
 					// congestion window. Just let it decay by a 3:rd.
 					// don't set it any lower than the packet size though
-					max_window = std::max<size_t>(max_window * 2 / 3, size_t(packet_size));
+					if (ctx->current_ms - last_acked >= MIN_IDLE_DECAY)
+						max_window = std::max<size_t>(max_window * 2 / 3, size_t(packet_size));
 				} else {
 					// The first timeout of these packets may be spurious: a delay spike, not a
 					// loss. Keep the state it replaces, for the first ACK to judge.
