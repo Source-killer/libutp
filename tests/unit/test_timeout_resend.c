@@ -47,7 +47,10 @@ static void check_flight_resent_once(uint16 seq)
 	}
 	test_expect(n >= FLIGHT, "%zu packets in flight", n);
 
-	// the whole flight times out
+	// the whole flight times out: the first expiry sends a tail loss probe, and the timeout
+	// comes one RTO later, as the probe gets no answer
+	test_now_ms += 3000;
+	utp_check_timeouts(ctx);
 	memset(data_sends, 0, sizeof data_sends);
 	test_now_ms += 3000;
 	utp_check_timeouts(ctx);
