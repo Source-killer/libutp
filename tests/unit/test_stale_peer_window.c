@@ -75,9 +75,44 @@ static void keepalive_reopens_window(void)
 	utp_destroy(ctx);
 }
 
+static size_t read_buffered;
+static uint64 on_get_read_buffer_size(utp_callback_arguments *a) { (void)a; return read_buffered; }
+static uint32 window_of(const byte *pkt)
+{
+	return (uint32)pkt[12] << 24 | (uint32)pkt[13] << 16 | (uint32)pkt[14] << 8 | pkt[15];
+}
+
+// A resend advertises our receive window as it is now, not as it was when
+// the packet was built: a peer may take the window from any packet.
+static void resend_advertises_current_window(void)
+{
+	utp_context *ctx = test_context(UDP_MTU);
+	utp_set_callback(ctx, UTP_GET_READ_BUFFER_SIZE, on_get_read_buffer_size);
+	read_buffered = 0;
+	byte syn[HEADER];
+	utp_socket *s = connected(ctx, syn);
+	int const rcvbuf = utp_getsockopt(s, UTP_RCVBUF);
+
+	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE &&
+		window_of(test_sent) == (uint32)rcvbuf, "the first send advertises the whole buffer");
+	uint16 const seq = test_seq_of(test_sent);
+
+	// The application stops reading; the packet is lost and times out.
+	read_buffered = (size_t)rcvbuf - 1000;
+	size_t const before = test_sent_count;
+	test_now_ms += 10000;
+	utp_check_timeouts(ctx);
+	test_expect(test_sent_count > before && test_seq_of(test_sent) == seq &&
+		window_of(test_sent) == 1000,
+		"the resend advertises the current window: %u (want 1000)", window_of(test_sent));
+
+	utp_destroy(ctx);
+}
+
 int main(void)
 {
 	stale_data_packet();
 	keepalive_reopens_window();
+	resend_advertises_current_window();
 	return test_result();
 }
