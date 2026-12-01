@@ -1910,7 +1910,8 @@ size_t UTPSocket::selective_ack_bytes(uint base, const byte* mask, byte len, int
 	return acked_bytes;
 }
 
-// At most this many lost packets are resent per incoming ACK.
+// At most this many lost packets are resent per incoming ACK. This bounds the burst one ACK
+// sends; a longer gap goes out over the next ACKs.
 #define MAX_LOST_RESENDS 16
 
 // A packet the peer has not acknowledged, sent well before one it has, is lost (RACK, RFC
@@ -1931,6 +1932,7 @@ void UTPSocket::resend_lost_packets(uint16 reported_end)
 	// none when a reordered ACK ends before the oldest packet in flight
 	const int n = n_reported < 0x8000 ? std::min<int>(cur_window_packets, n_reported) : 0;
 
+	// At least 1 ms: rtt counts whole ms, so it is 0 on a path under 1 ms.
 	const uint64 reorder_window_us = std::max<uint64>(uint64(rtt) * 1000U / 4U, 1000U);
 	if (latest_acked_send_time < reorder_window_us)
 		return;
