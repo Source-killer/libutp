@@ -31,6 +31,15 @@ static void grow_window(utp_context *ctx, utp_socket *s, const byte *syn)
 	}
 }
 
+// A connection whose window has grown to `grown` bytes.
+static utp_socket *connect_grown(utp_context *ctx, byte *syn, long *grown)
+{
+	utp_socket *s = connect_with_rtt(ctx, syn);
+	grow_window(ctx, s, syn);
+	*grown = test_max_window;
+	return s;
+}
+
 static void check_tail_loss(uint64 wait_ms)
 {
 	utp_context *ctx = test_context(UDP_MTU);
@@ -146,9 +155,8 @@ static void check_probe_then_timeout(void)
 {
 	utp_context *ctx = test_context(UDP_MTU);
 	byte syn[HEADER];
-	utp_socket *s = connect_with_rtt(ctx, syn);
-	grow_window(ctx, s, syn);
-	long const grown = test_max_window;
+	long grown;
+	utp_socket *s = connect_grown(ctx, syn, &grown);
 	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send first packet");
 	uint16 const first = test_seq_of(test_sent);
 	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send second packet");
@@ -232,7 +240,7 @@ static void check_lost_burst(void)
 }
 
 // A grown window, all of it lost: the tail loss probe resends the oldest packet. Returns its
-// seq_nr, a round trip after the probe: an ACK now answers it.
+// seq_nr, at the probe.
 static uint16 lose_window(struct test_conn *c)
 {
 	*c = test_connected(&test_ipv4, UDP_MTU, RTT_MS, 0x9000);
@@ -245,7 +253,6 @@ static uint16 lose_window(struct test_conn *c)
 	utp_check_timeouts(c->ctx);
 	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_DATA,
 		"tail loss probe resends the oldest packet");
-	test_now_ms += RTT_MS;
 	return test_seq_of(test_sent);
 }
 
@@ -275,8 +282,9 @@ static void check_reported(void)
 	struct test_conn c;
 	unsigned last;
 
-	// An ST_STATE without a selective ACK: nothing past the probe arrived.
+	// An ST_STATE without a selective ACK, a round trip after the probe: nothing past it arrived.
 	uint16 first = lose_window(&c);
+	test_now_ms += RTT_MS;
 	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	size_t n = resends_after(&c, &p, first, &last);
 	test_expect(n == 16 && last == 16, "plain STATE: resend the next 16 (%zu, up to +%u)", n, last);
@@ -284,6 +292,7 @@ static void check_reported(void)
 
 	// DATA reports only on the packet after its ack_nr.
 	first = lose_window(&c);
+	test_now_ms += RTT_MS;
 	p = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
 	p.data = test_data;
 	p.len = 10;
@@ -293,6 +302,7 @@ static void check_reported(void)
 
 	// Once the peer has sent its FIN, its ST_STATE leaves out the selective ACK.
 	first = lose_window(&c);
+	test_now_ms += RTT_MS;
 	p = test_conn_pkt(&c, TEST_ST_FIN, c.peer_seq);
 	test_receive_pkt(c.ctx, c.peer, &p);
 	p = test_conn_pkt(&c, TEST_ST_STATE, (uint16)(c.peer_seq + 1));
@@ -303,12 +313,71 @@ static void check_reported(void)
 
 	// A selective ACK reports on 30 packets: +2 to +29 arrived, +1, +30 and +31 did not.
 	first = lose_window(&c);
+	test_now_ms += RTT_MS;
 	p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	p.sack = (1u << 28) - 1;
 	p.sack_len = 4;
 	n = resends_after(&c, &p, first, &last);
 	test_expect(n == 3 && last == 31, "SACK: resend +1, +30, +31, none past (%zu, up to +%u)", n, last);
 	utp_destroy(c.ctx);
+}
+
+// An ACK sooner than a round trip after the probe: its timestamps tell which copy it answers.
+static void check_soon_ack(void)
+{
+	struct test_conn c;
+	unsigned last;
+
+	// It echoes the probe: the original was lost, and so were the packets sent with it.
+	uint16 first = lose_window(&c);
+	uint64 const probe_ms = test_now_ms;
+	test_now_ms += 1;
+	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	p.reply_micro = (uint32)((test_now_ms - probe_ms) * 1000);
+	size_t n = resends_after(&c, &p, first, &last);
+	test_expect(n == 16, "ACK 1 ms after the probe, echoing it: resend the next 16 (%zu)", n);
+	utp_destroy(c.ctx);
+
+	// It echoes the original, sent 100 ms before the probe: nothing is known lost.
+	first = lose_window(&c);
+	test_now_ms += 1;
+	p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	p.reply_micro = 101 * 1000;
+	n = resends_after(&c, &p, first, &last);
+	test_expect(n == 0, "ACK 1 ms after the probe, echoing the original: resend none (%zu)", n);
+	utp_destroy(c.ctx);
+}
+
+// One packet in flight, lost, and resent by the tail loss probe: no other packet shows the loss,
+// so the probe's ACK has to cut the window. An ACK of the original leaves it.
+static void check_probe_repair(int lost)
+{
+	utp_context *ctx = test_context(UDP_MTU);
+	byte syn[HEADER];
+	long grown;
+	utp_socket *s = connect_grown(ctx, syn, &grown);
+	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send the tail packet");
+	uint16 const tail = test_seq_of(test_sent);
+	uint64 const sent_ms = test_now_ms;
+	test_now_ms += 100;
+	utp_check_timeouts(ctx);
+	test_expect(test_seq_of(test_sent) == tail, "tail loss probe resends the tail packet");
+
+	test_now_ms += lost ? RTT_MS : 1;
+	struct test_pkt ack = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), 100, tail);
+	ack.reply_micro = lost ? 1000 : (uint32)((test_now_ms - sent_ms) * 1000);
+	test_receive_pkt(ctx, &test_ipv4, &ack);
+	// libutp logs the window before it handles the acks: read it from the next ACK.
+	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send a packet after the probe");
+	test_now_ms += RTT_MS;
+	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
+	if (lost)
+		test_expect(test_max_window < grown * 3 / 4, "the probe repaired a loss: window %ld, %ld before",
+			test_max_window, grown);
+	else
+		test_expect(test_max_window >= grown, "the original arrived: window %ld, %ld before",
+			test_max_window, grown);
+	utp_destroy(ctx);
 }
 
 int main(void)
@@ -323,5 +392,8 @@ int main(void)
 	check_idle_decay();
 	check_lost_burst();
 	check_reported();
+	check_soon_ack();
+	check_probe_repair(1);
+	check_probe_repair(0);
 	return test_result();
 }
