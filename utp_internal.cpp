@@ -647,10 +647,8 @@ struct UTPSocket {
 
 	SizableCircularBuffer inbuf, outbuf;
 
-	#ifdef _DEBUG
 	// Public per-socket statistics, returned by utp_get_stats()
 	utp_socket_stats _stats;
-	#endif
 
 	// true if we're in slow-start (exponential growth) phase
 	bool slow_start;
@@ -850,10 +848,8 @@ void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 
 
 	last_sent_packet = ctx->current_ms;
 
-	#ifdef _DEBUG
 	_stats.nbytes_xmit += length;
 	++_stats.nxmit;
-	#endif
 
 	if (ctx->callbacks[UTP_ON_OVERHEAD_STATISTICS]) {
 		size_t n;
@@ -1056,6 +1052,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		assert(probe_size <= mtu_ceiling);
 		mtu_probe_seq = pkt_seq_nr;
 		mtu_probe_size = (uint32)probe_size;
+		++_stats.mtu_probes;
 		log(UTP_LOG_MTU, "MTU [PROBE] floor:%d ceiling:%d current:%d"
 			, mtu_floor, mtu_ceiling, mtu_probe_size);
 	}
@@ -1650,6 +1647,7 @@ void UTPSocket::mtu_probe_mark_lost()
 // the ceiling, which may still be the path's.
 void UTPSocket::mtu_probe_lost()
 {
+	++_stats.mtu_probes_lost;
 	mtu_probe_mark_lost();
 	if (mtu_probe_size == mtu_ceiling && mtu_ceiling - mtu_floor > MTU_SEARCH_DONE_GAP) {
 		mtu_search_update();
@@ -1981,9 +1979,7 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
 		if (!probe_lost_first_time)
 			back_off = true;
 
-		#ifdef _DEBUG
 		++_stats.rexmit;
-		#endif
 
 		send_packet(pkt);
 		fast_resend_seq_nr = (v + 1) & ACK_NR_MASK;
@@ -2118,10 +2114,8 @@ void UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 mi
 
 static void utp_register_recv_packet(UTPSocket *conn, size_t len)
 {
-	#ifdef _DEBUG
 	++conn->_stats.nrecv;
 	conn->_stats.nbytes_recv += len;
-	#endif
 
 	if (len <= PACKET_SIZE_MID) {
 		if (len <= PACKET_SIZE_EMPTY) {
@@ -2684,9 +2678,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 					conn->log(UTP_LOG_DEBUG, "Packet %u fast timeout-retry.", conn->seq_nr - conn->cur_window_packets);
 					#endif
 
-					#ifdef _DEBUG
 					++conn->_stats.fastrexmit;
-					#endif
 
 					conn->fast_resend_seq_nr++;
 					conn->send_packet(pkt);
@@ -2856,9 +2848,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		// Has this packet already been received? (i.e. a duplicate)
 		// If that is the case, just discard it.
 		if (conn->inbuf.get(pk_seq_nr) != NULL) {
-			#ifdef _DEBUG
 			++conn->_stats.nduprecv;
-			#endif
 
 			return 0;
 		}
@@ -3013,6 +3003,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->mtu_ceiling_probed	= false;
 	conn->mtu_last				= 0;
 	conn->mtu_floor				= 0;
+	conn->mtu_ceiling			= 0;
 	conn->current_delay_sum		= 0;
 	conn->average_delay_base	= 0;
 	conn->retransmit_count		= 0;
@@ -3044,9 +3035,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 
 	memset(conn->extensions, 0, sizeof(conn->extensions));
 
-	#ifdef _DEBUG
 	memset(&conn->_stats, 0, sizeof(utp_socket_stats));
-	#endif
 
 	return conn;
 }
@@ -3493,6 +3482,7 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 {
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
+	++conn->_stats.icmp_too_big;
 	// No packet of ours has started the search yet (utp_initialize_socket()),
 	// so none was too big. Acting on the report would end the search at the
 	// family's floor, for 30 minutes
@@ -3873,13 +3863,9 @@ inline bool struct_utp_context::would_log(int level)
 
 utp_socket_stats* utp_get_stats(utp_socket *socket)
 {
-	#ifdef _DEBUG
-		assert(socket);
-		if (!socket) return NULL;
-		socket->_stats.mtu_guess = socket->mtu_floor;
-		return &socket->_stats;
-	#else
-		(void)socket;
-		return NULL;
-	#endif
+	assert(socket);
+	if (!socket) return NULL;
+	socket->_stats.mtu_guess = socket->mtu_floor;
+	socket->_stats.mtu_ceiling = socket->mtu_ceiling;
+	return &socket->_stats;
 }
