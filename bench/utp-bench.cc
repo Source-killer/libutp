@@ -19,6 +19,14 @@
 // packets with UTP_UDP_STABLE_BUFFER is trusted on that flag; before the first flagged packet, data, FIN
 // and SYN packets count as kept.
 //
+// --write-ref, in a build against a utp.h with UTP_HAS_WRITE_REF, sets UTP_WRITE_REF on the sender's socket
+// and writes with utp_write_ref() from a ring the bench owns (--source-mib, default 32 MiB). libutp's data packets then refer to the ring's bytes: UTP_SENDTO hands
+// over a header, and the payload as a stream offset and length, which map to one range of the ring or two
+// where it wraps. The bench reuses a byte only once utp_write_ref_acked() has passed it, and only after it
+// has sent a zerocopy batch that may still point to it: libutp can send a packet and see its ACK within one
+// utp_process_udp(). With --verify, the bench writes each byte into the ring just before utp_write_ref() and
+// overwrites the bytes it releases, so a datagram that reads a released byte shows as a verify error.
+//
 // --threads runs each context on its own pinned thread. In memory, each direction is a
 // single-producer/single-consumer ring; a thread with nothing to read spins for --spin-us and then sleeps
 // on a futex until the other thread queues a packet, the next delayed packet is due, or 5 ms pass (for
@@ -99,6 +107,10 @@ struct Options
     double seconds = 0;
     int window = 0;
     bool verify = false;
+    size_t source_size = 0; // --source-mib; 0: write from one 64 KiB buffer
+    bool write_ref = false; // set only in a build with UTP_HAS_WRITE_REF; parse() refuses it otherwise
+    size_t write_chunk = 64 * 1024; // --write-kib; 0: all of the ring's free bytes
+    bool ref_release_early = false;
     // threads
     bool threaded = false;
     int cpus[2] = { 2, 4 }; // sender, receiver
@@ -184,6 +196,23 @@ OptionSpec const options[] = {
     { "--verify", nullptr, Scope::Any, nullptr,
       "send a byte pattern that depends on the stream offset, check every received byte (adds verify_errors)",
       FLAG(o.verify = true) },
+    { "--source-mib", "N", Scope::Any, nullptr,
+      "write the stream from an N MiB buffer, walked in order and faulted in before the run (adds source_mib write_ref)",
+      [](Options& o, char const* a)
+      {
+          double v = 0;
+          o.source_size = number(a, v) ? static_cast<size_t>(v) << 20 : 0;
+          return o.source_size > 0;
+      } },
+    { "--write-ref", nullptr, Scope::Any, nullptr,
+      "write with utp_write_ref() from a ring of --source-mib (default 32) MiB (needs a libutp with it)",
+      FLAG(o.write_ref = true) },
+    { "--write-kib", "K", Scope::Any, nullptr,
+      "bytes per write call (default 64; more needs --source-mib or --write-ref; 0: the ring's free bytes)",
+      NUM(o.write_chunk = static_cast<size_t>(v) << 10) },
+    { "--ref-release-early", nullptr, Scope::Any, "--write-ref",
+      "reuse ring bytes once written, not once ACKed (unsafe: shows that --verify catches it)",
+      FLAG(o.ref_release_early = true) },
     { "--threads", nullptr, Scope::Any, nullptr, "each context on its own pinned thread (adds each thread's CPU)",
       FLAG(o.threaded = true) },
     { "--cpus", "A,B", Scope::Any, "--threads", "the sender's and the receiver's CPU (default 2,4)",
@@ -362,6 +391,14 @@ bool parse(int argc, char** argv)
         }
         given[k] = true;
     }
+#ifndef UTP_HAS_WRITE_REF
+    if (opt.write_ref || opt.ref_release_early)
+    {
+        std::fprintf(stderr, "%s needs a libutp with utp_write_ref(); this utp.h has no UTP_HAS_WRITE_REF\n",
+                     opt.write_ref ? "--write-ref" : "--ref-release-early");
+        return false;
+    }
+#endif
     for (size_t k = 0; k < NumOptions; ++k)
     {
         OptionSpec const& s = options[k];
@@ -392,6 +429,15 @@ bool parse(int argc, char** argv)
             std::fprintf(stderr, "%s needs %s\n", s.name, s.needs);
             return false;
         }
+    }
+    if (opt.write_ref && opt.source_size == 0)
+    {
+        opt.source_size = 32 << 20;
+    }
+    if (opt.write_chunk == 0 ? !opt.write_ref : opt.write_chunk > (64 << 10) && opt.source_size == 0)
+    {
+        std::fprintf(stderr, "--write-kib: 1 to 64, more with --source-mib or --write-ref, 0 only with --write-ref\n");
+        return false;
     }
     if (opt.seconds > 0)
     {
@@ -458,7 +504,8 @@ double ms(std::chrono::nanoseconds d)
 
 #define UTP_BENCH_API(F) \
     F(init) F(context_set_option) F(set_callback) F(process_udp) F(process_icmp_fragmentation) \
-    F(issue_deferred_acks) F(check_timeouts) F(read_drained) F(write) F(get_delays) F(create_socket) F(connect)
+    F(issue_deferred_acks) F(check_timeouts) F(read_drained) F(write) F(get_delays) F(create_socket) \
+    F(setsockopt) F(connect)
 
 struct UtpApi
 {
@@ -467,6 +514,10 @@ struct UtpApi
 #undef UTP_BENCH_FIELD
     int (*hold_time)(utp_context*) = &utp_context_hold_time; // null where the libutp lacks it
     void (*clear_time)(utp_context*) = &utp_context_clear_time;
+#ifdef UTP_HAS_WRITE_REF
+    ssize_t (*write_ref)(utp_socket*, size_t) = &utp_write_ref; // null where a loaded libutp lacks it
+    uint64 (*write_ref_acked)(utp_socket*) = &utp_write_ref_acked;
+#endif
 };
 
 UtpApi load_api(char const* path)
@@ -493,7 +544,50 @@ UtpApi load_api(char const* path)
 #undef UTP_BENCH_LOAD
     api.hold_time = reinterpret_cast<decltype(api.hold_time)>(dlsym(lib, "utp_context_hold_time"));
     api.clear_time = reinterpret_cast<decltype(api.clear_time)>(dlsym(lib, "utp_context_clear_time"));
+#ifdef UTP_HAS_WRITE_REF
+    api.write_ref = reinterpret_cast<decltype(api.write_ref)>(dlsym(lib, "utp_write_ref"));
+    api.write_ref_acked = reinterpret_cast<decltype(api.write_ref_acked)>(dlsym(lib, "utp_write_ref_acked"));
+#endif
     return api;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Datagrams: what UTP_SENDTO hands over
+
+// A datagram in pieces: libutp's buffer, then for a by-reference packet (UTP_HAS_WRITE_REF) one or two ranges
+// of the ring
+struct Datagram
+{
+    static constexpr size_t MaxPieces = 3;
+    struct Piece
+    {
+        unsigned char const* data;
+        size_t len;
+    };
+    std::array<Piece, MaxPieces> pieces;
+    size_t n_pieces;
+    size_t len;
+};
+
+// Copy the first `max` bytes of a datagram to dst.
+void gather(unsigned char* dst, Datagram const& d, size_t max = SIZE_MAX)
+{
+    for (size_t i = 0; i < d.n_pieces && max > 0; ++i)
+    {
+        size_t const n = std::min(d.pieces[i].len, max);
+        std::memcpy(dst, d.pieces[i].data, n);
+        dst += n;
+        max -= n;
+    }
+}
+
+size_t add_iovs(iovec* iovs, Datagram const& d)
+{
+    for (size_t i = 0; i < d.n_pieces; ++i)
+    {
+        iovs[i] = { const_cast<unsigned char*>(d.pieces[i].data), d.pieces[i].len };
+    }
+    return d.n_pieces;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -582,6 +676,15 @@ struct Peer
         return n;
     }
 
+#ifdef UTP_HAS_WRITE_REF
+    ssize_t write_ref(utp_socket* s, size_t len)
+    {
+        ssize_t const n = api.write_ref(s, len);
+        after_call();
+        return n;
+    }
+#endif
+
     void connect(utp_socket* s, sockaddr_in const& to)
     {
         api.connect(s, reinterpret_cast<sockaddr const*>(&to), sizeof(to));
@@ -649,6 +752,7 @@ Peer& peer_of(utp_context* ctx)
 
 // the sender's thread
 bool writable = false;
+uint64_t bytes_sent = 0;
 // the receiver's thread
 std::atomic<uint64_t> bytes_received{ 0 };
 uint64_t verify_errors = 0;
@@ -747,6 +851,129 @@ void open_peer(Peer& peer, Peer& other, uint16_t port)
         peer.api.context_set_option(ctx, UTP_LOG_MTU, 1);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------
+// Source: the buffer the sender writes the stream from
+
+// --source-mib, --write-ref: the byte at stream offset o is source[o % source_size]. Datagrams are copied or
+// sent on the sender's thread, so only that thread uses it.
+std::unique_ptr<unsigned char[]> source;
+
+// The datagram UTP_SENDTO hands over: libutp's buffer, followed by the ring's bytes for a by-reference packet.
+Datagram datagram_of(utp_callback_arguments const* a)
+{
+    Datagram d{ { { { a->buf, a->len } } }, 1, a->len };
+#ifdef UTP_HAS_WRITE_REF
+    if ((a->flags & UTP_UDP_BY_REFERENCE) != 0)
+    {
+        size_t const at = a->ref_offset % opt.source_size;
+        size_t const first = std::min(a->ref_len, opt.source_size - at);
+        d.pieces[d.n_pieces++] = { &source[at], first };
+        if (first < a->ref_len)
+        {
+            d.pieces[d.n_pieces++] = { &source[0], a->ref_len - first };
+        }
+        d.len += a->ref_len;
+    }
+#endif
+    return d;
+}
+
+#ifdef UTP_HAS_WRITE_REF
+// ---------------------------------------------------------------------------------------------------
+// By reference (--write-ref): the ring's writes and releases. Elsewhere only UtpApi's fields,
+// Peer::write_ref(), datagram_of() and the calls in fill_send_window() and main().
+
+// Make the sender's socket write by reference, before its first write. False after printing why.
+bool start_write_ref()
+{
+    if (sender.api.write_ref == nullptr || sender.api.write_ref_acked == nullptr)
+    {
+        std::fprintf(stderr, "--write-ref needs a sender libutp with utp_write_ref()\n");
+        return false;
+    }
+    if (sender.api.setsockopt(send_sock, UTP_WRITE_REF, 1) != 0)
+    {
+        std::fprintf(stderr, "--write-ref: utp_setsockopt(UTP_WRITE_REF, 1) failed\n");
+        return false;
+    }
+    return true;
+}
+
+uint64_t ring_tail = 0; // --write-ref: the ring's bytes before this offset are the bench's again
+uint64_t ring_filled = 0; // --write-ref --verify: the pattern is in the ring up to this offset
+
+// --write-ref --verify: write the pattern of stream bytes [from, to) into the ring, or its complement
+// (poison) for released bytes. One loop per contiguous range: a per-byte % on the ring's size costs a
+// division per byte, about 10x the pattern itself.
+void fill_ring(uint64_t from, uint64_t to, bool poison)
+{
+    unsigned char const flip = poison ? 0xff : 0;
+    while (from < to)
+    {
+        size_t const at = from % opt.source_size;
+        size_t const n = std::min<uint64_t>(to - from, opt.source_size - at);
+        unsigned char* const p = &source[at];
+        for (size_t i = 0; i < n; ++i)
+        {
+            p[i] = static_cast<unsigned char>(pattern(from + i) ^ flip);
+        }
+        from += n;
+    }
+}
+
+// --write-ref: take back the ring bytes the peer has ACKed, after sending a zerocopy batch that may still
+// point to them.
+void release_acked()
+{
+    uint64_t const acked = opt.ref_release_early ? bytes_sent : sender.api.write_ref_acked(send_sock);
+    if (acked == ring_tail)
+    {
+        return;
+    }
+    net->flush_kept(sender);
+    if (opt.verify)
+    {
+        fill_ring(ring_tail, acked, true);
+    }
+    ring_tail = acked;
+}
+
+void fill_send_window_ref()
+{
+    release_acked();
+    while (writable && bytes_sent < opt.bytes_to_send)
+    {
+        uint64_t const room = opt.source_size - (bytes_sent - ring_tail);
+        if (room == 0)
+        {
+            return; // the ring is full until the peer ACKs
+        }
+        size_t want = std::min(room, opt.bytes_to_send - bytes_sent);
+        if (opt.write_chunk > 0)
+        {
+            want = std::min(want, opt.write_chunk);
+        }
+        if (opt.verify && ring_filled < bytes_sent + want)
+        {
+            fill_ring(ring_filled, bytes_sent + want, false);
+            ring_filled = bytes_sent + want;
+        }
+        ssize_t const n = sender.write_ref(send_sock, want);
+        if (n < 0)
+        {
+            // a socket that copies: a --sender-lib whose UTP_WRITE_REF is another option's number
+            std::fprintf(stderr, "utp_write_ref() failed: the socket does not write by reference\n");
+            std::exit(2);
+        }
+        bytes_sent += n > 0 ? n : 0;
+        if (n < static_cast<ssize_t>(want))
+        {
+            writable = false;
+        }
+    }
+}
+#endif
 
 // ---------------------------------------------------------------------------------------------------
 // MemoryLink
@@ -911,7 +1138,8 @@ public:
     {
         Peer& to = *from.other;
         Direction& d = dir_[to.side];
-        size_t const len = a->len;
+        Datagram const dgram = datagram_of(a);
+        size_t const len = dgram.len;
         if (opt.path_mtu > 0 && len + IpUdpHeaders > opt.path_mtu)
         {
             ++d.mtu_drops;
@@ -919,7 +1147,7 @@ public:
             {
                 Packet& q = d.icmp.emplace_back(); // the ICMP quotes the start of the datagram
                 q.len = std::min<size_t>(len, 64);
-                std::memcpy(q.buf.data(), a->buf, q.len);
+                gather(q.buf.data(), dgram, q.len);
             }
             return;
         }
@@ -947,20 +1175,20 @@ public:
             Held& h = d.held.emplace_back();
             h.packet.deliver_at = deliver_at;
             h.packet.len = len;
-            std::memcpy(h.packet.buf.data(), a->buf, len);
+            gather(h.packet.buf.data(), dgram);
             h.gap_left = opt.reorder_gap;
             h.held_at = Clock::now();
             ++d.reordered;
             return;
         }
-        publish(d, deliver_at, a->buf, len);
+        publish(d, deliver_at, dgram);
         // Every held packet has one more packet ahead of it; release those that reached their gap, keeping
         // this packet's delivery time so the inbox stays in delivery order.
         for (auto it = d.held.begin(); it != d.held.end();)
         {
             if (--it->gap_left == 0)
             {
-                publish(d, deliver_at, it->packet.buf.data(), it->packet.len);
+                publish(d, deliver_at, whole(it->packet));
                 it = d.held.erase(it);
             }
             else
@@ -1001,7 +1229,7 @@ public:
         while (!d.held.empty() && now - d.held.front().held_at >= MaxHold)
         {
             Held const& h = d.held.front();
-            publish(d, std::max(h.packet.deliver_at, now), h.packet.buf.data(), h.packet.len);
+            publish(d, std::max(h.packet.deliver_at, now), whole(h.packet));
             d.held.pop_front();
         }
     }
@@ -1098,7 +1326,12 @@ public:
 private:
     static constexpr auto MaxHold = std::chrono::milliseconds(1);
 
-    static void publish(Direction& d, Clock::time_point deliver_at, unsigned char const* buf, size_t len)
+    static Datagram whole(Packet const& p)
+    {
+        return { { { { p.buf.data(), p.len } } }, 1, p.len };
+    }
+
+    static void publish(Direction& d, Clock::time_point deliver_at, Datagram const& dgram)
     {
         Packet* p = d.inbox.back();
         if (p == nullptr)
@@ -1107,8 +1340,8 @@ private:
             return;
         }
         p->deliver_at = deliver_at;
-        p->len = len;
-        std::memcpy(p->buf.data(), buf, len);
+        p->len = dgram.len;
+        gather(p->buf.data(), dgram);
         d.inbox.publish();
     }
 
@@ -1123,27 +1356,16 @@ private:
 struct MmsgBufs
 {
     mmsghdr send_msgs[Batch];
-    iovec send_iovs[Batch * Batch];
+    iovec send_iovs[Batch * Batch]; // the datagrams of up to Batch GSO messages, in up to MaxPieces each
     char send_ctrl[Batch][CMSG_SPACE(sizeof(uint16_t))];
     unsigned char recv_bufs[Batch][65536];
     char recv_ctrl[Batch][CMSG_SPACE(sizeof(int))];
 };
 
-// --zerocopy-batch: a datagram in the batch, in libutp's buffer or in the end's `copies`
-struct Ref
+size_t add_iovs(iovec* iovs, Packet const& p)
 {
-    unsigned char const* data;
-    size_t len;
-};
-
-unsigned char const* data_of(Packet const& p)
-{
-    return p.buf.data();
-}
-
-unsigned char const* data_of(Ref const& r)
-{
-    return r.data;
+    iovs[0] = { const_cast<unsigned char*>(p.buf.data()), p.len };
+    return 1;
 }
 
 // A socket stays in the namespace it was created in, so switch only around socket().
@@ -1260,19 +1482,20 @@ public:
     void send(Peer& from, utp_callback_arguments const* a) override
     {
         End& e = end_[from.side];
+        Datagram const d = datagram_of(a);
         if (opt.zerocopy)
         {
             if (from.is_kept(a))
             {
-                e.refs.push_back({ a->buf, a->len });
+                e.refs.push_back(d);
                 ++e.n_kept;
                 ++e.zc_queued;
             }
             else
             {
                 auto& copy = e.copies[e.n_copies++];
-                std::memcpy(copy.data(), a->buf, a->len);
-                e.refs.push_back({ copy.data(), a->len });
+                gather(copy.data(), d);
+                e.refs.push_back({ { { { copy.data(), d.len } } }, 1, d.len });
                 ++e.zc_copied;
             }
             if (e.refs.size() == MaxQueued)
@@ -1283,8 +1506,8 @@ public:
         else if (opt.mmsg)
         {
             Packet& p = e.outbox.emplace_back();
-            p.len = a->len;
-            std::memcpy(p.buf.data(), a->buf, a->len);
+            p.len = d.len;
+            gather(p.buf.data(), d);
             if (e.outbox.size() == MaxQueued)
             {
                 flush(from);
@@ -1292,7 +1515,13 @@ public:
         }
         else
         {
-            sendto(e.fd, a->buf, a->len, 0, a->address, a->address_len);
+            iovec iovs[Datagram::MaxPieces];
+            msghdr m = {};
+            m.msg_name = const_cast<sockaddr*>(a->address);
+            m.msg_namelen = a->address_len;
+            m.msg_iov = iovs;
+            m.msg_iovlen = add_iovs(iovs, d);
+            sendmsg(e.fd, &m, 0);
             ++from.send_calls;
         }
     }
@@ -1408,7 +1637,7 @@ private:
         int fd = -1;
         std::unique_ptr<MmsgBufs> mm; // --mmsg
         std::vector<Packet> outbox; // --mmsg: copies of the datagrams to send
-        std::vector<Ref> refs; // --zerocopy-batch: the datagrams to send
+        std::vector<Datagram> refs; // --zerocopy-batch: the datagrams to send, in libutp's buffers or `copies`
         std::unique_ptr<std::array<unsigned char, 2048>[]> copies; // the ones libutp does not keep
         size_t n_copies = 0;
         size_t n_kept = 0; // refs into libutp's buffers: send before libutp may free them
@@ -1443,24 +1672,27 @@ private:
             iovec* const iovs = e.mm->send_iovs;
             size_t n_msgs = 0;
             size_t n_iovs = 0;
-            while (next < out.size() && n_msgs < Batch)
+            constexpr size_t MaxIovs = sizeof(e.mm->send_iovs) / sizeof(iovec);
+            while (next < out.size() && n_msgs < Batch && n_iovs + Datagram::MaxPieces <= MaxIovs)
             {
                 size_t const start = next;
+                size_t const first_iov = n_iovs;
                 size_t const seg = out[start].len;
                 size_t bytes = 0;
                 do
                 {
-                    iovs[n_iovs++] = { const_cast<unsigned char*>(data_of(out[next])), out[next].len };
+                    n_iovs += add_iovs(&iovs[n_iovs], out[next]);
                     bytes += out[next].len;
                     ++next;
-                } while (opt.gso && next < out.size() && next - start < Batch && n_iovs < Batch * Batch &&
+                } while (opt.gso && next < out.size() && next - start < Batch &&
+                         n_iovs + Datagram::MaxPieces <= MaxIovs &&
                          out[next - 1].len == seg && out[next].len <= seg && bytes + out[next].len <= 65000);
                 mmsghdr& m = msgs[n_msgs];
                 m = {};
                 m.msg_hdr.msg_name = &peer.other->addr;
                 m.msg_hdr.msg_namelen = sizeof(sockaddr_in);
-                m.msg_hdr.msg_iov = &iovs[n_iovs - (next - start)];
-                m.msg_hdr.msg_iovlen = next - start;
+                m.msg_hdr.msg_iov = &iovs[first_iov];
+                m.msg_hdr.msg_iovlen = n_iovs - first_iov;
                 if (next - start > 1)
                 {
                     m.msg_hdr.msg_control = e.mm->send_ctrl[n_msgs];
@@ -1495,23 +1727,36 @@ private:
 // Run
 
 // the sender's thread
-uint64_t bytes_sent = 0;
 unsigned char payload[64 * 1024];
 Clock::time_point end_time; // set by the thread that sets done, read after both have joined
 
 void fill_send_window()
 {
+#ifdef UTP_HAS_WRITE_REF
+    if (opt.write_ref)
+    {
+        fill_send_window_ref();
+        return;
+    }
+#endif
     while (writable && bytes_sent < opt.bytes_to_send)
     {
-        size_t const want = std::min<uint64_t>(sizeof(payload), opt.bytes_to_send - bytes_sent);
+        unsigned char* from = payload;
+        size_t want = std::min<uint64_t>(opt.write_chunk, opt.bytes_to_send - bytes_sent);
+        if (source)
+        {
+            size_t const at = bytes_sent % opt.source_size;
+            from = &source[at];
+            want = std::min(want, opt.source_size - at);
+        }
         if (opt.verify)
         {
             for (size_t i = 0; i < want; ++i)
             {
-                payload[i] = pattern(bytes_sent + i);
+                from[i] = pattern(bytes_sent + i);
             }
         }
-        ssize_t const n = sender.write(send_sock, payload, want);
+        ssize_t const n = sender.write(send_sock, from, want);
         bytes_sent += n > 0 ? n : 0;
         if (n < static_cast<ssize_t>(want))
         {
@@ -1726,6 +1971,10 @@ void print_result(double cpu_start)
                     thread_cpu[receiver.side] / gib);
     }
     net->print_stats();
+    if (source)
+    {
+        std::printf(" source_mib %zu write_ref %d", opt.source_size >> 20, opt.write_ref ? 1 : 0);
+    }
     if (opt.lib[0] != nullptr || opt.lib[1] != nullptr)
     {
         std::printf(" sender_lib %s receiver_lib %s", opt.lib[0] ? opt.lib[0] : "linked", opt.lib[1] ? opt.lib[1] : "linked");
@@ -1753,6 +2002,11 @@ int main(int argc, char** argv)
     UdpLink udp;
     net = opt.udp ? static_cast<Link*>(&udp) : &memory;
     std::memset(payload, 0x5a, sizeof(payload));
+    if (opt.source_size > 0)
+    {
+        source.reset(new unsigned char[opt.source_size]); // not zeroed: the memset below writes it once
+        std::memset(source.get(), 0x5a, opt.source_size); // fault the pages in before the run
+    }
 
     run_start = Clock::now();
     // the in-memory link opens no sockets: any two addresses do
@@ -1765,6 +2019,12 @@ int main(int argc, char** argv)
         return 2;
     }
     send_sock = sender.api.create_socket(sender.ctx);
+#ifdef UTP_HAS_WRITE_REF
+    if (opt.write_ref && !start_write_ref())
+    {
+        return 2;
+    }
+#endif
     // libutp's first clock read (it sets the process-wide have_posix_clocks) happens here, before any thread
     sender.connect(send_sock, receiver.addr);
 
