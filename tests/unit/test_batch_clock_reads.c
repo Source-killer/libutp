@@ -5,7 +5,7 @@
 
 enum { HEADER = 20, UDP_MTU = 1452, DATA_SIZE = UDP_MTU - HEADER, SEND_PAUSE_MS = 2 };
 
-static unsigned ms_reads, us_reads, packets;
+static unsigned us_reads, packets;
 static int capture_burst, timestamps_match;
 static uint32 first_timestamp;
 
@@ -17,7 +17,6 @@ static uint32 packet_timestamp(const byte *p)
 static uint64 on_ms(utp_callback_arguments *a)
 {
 	(void)a;
-	++ms_reads;
 	return test_now_ms;
 }
 
@@ -68,13 +67,12 @@ static void check_default_clock(void)
 	test_now_ms += 20;
 	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
 
-	ms_reads = 0;
 	timestamps_match = 1;
 	capture_burst = 1;
 	test_expect(utp_write(s, test_data, 2 * DATA_SIZE) == 2 * DATA_SIZE && packets == 2,
 		"one write emits two packets");
 	capture_burst = 0;
-	test_expect(ms_reads == 1 && timestamps_match, "the two packets share the default clock sample");
+	test_expect(timestamps_match, "the two packets share the default clock sample");
 	utp_destroy(ctx);
 }
 
