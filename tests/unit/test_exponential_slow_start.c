@@ -206,6 +206,24 @@ static void check_timeout_after_probe_timeout(void)
 	utp_destroy(c.ctx);
 }
 
+// While the peer's window is closed no tail loss probe goes, and the timeout settles the MTU
+// probe itself. Lost for its size, the probe is not marked timed out, so the timeout of its
+// resend is the first of that packet, and sets ssthresh.
+static void check_probe_timeout_in_closed_window(void)
+{
+	struct test_conn c = lone_probe("closed");
+	c.peer_ack = (uint16)(c.probe - 1);
+	struct test_pkt closed = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	closed.window = 0;
+	test_receive_pkt(c.ctx, c.peer, &closed);
+	// The probe's timeout, then the timeout of its resend.
+	expire(c.ctx, 2);
+	test_expect(test_seq_of(test_sent) == c.probe && test_last_mtu("PROBE-TIMEOUT").seen,
+		"closed: the timeout settles the MTU probe, and the timeouts resend it");
+	expect_linear_growth(&c, "closed");
+	utp_destroy(c.ctx);
+}
+
 // A timeout that the first ACK shows was spurious restores the state it replaced: ssthresh
 // too, or the next slow start ends at half of the flight that never was lost.
 static void check_spurious_timeout_keeps_ssthresh(void)
@@ -420,6 +438,7 @@ int main(void)
 	check_repeat_timeout_keeps_ssthresh();
 	check_repeat_timeout_not_undone();
 	check_timeout_after_probe_timeout();
+	check_probe_timeout_in_closed_window();
 	check_spurious_timeout_keeps_ssthresh();
 	check_delay_exit();
 	check_app_limited();
