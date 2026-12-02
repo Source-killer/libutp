@@ -134,10 +134,12 @@ static void check_burst_with_probe(const struct test_peer *peer)
 	test_expect(test_last_mtu("PROBE-TIMEOUT").seen && test_sent_count == sent + 1
 		&& test_seq_of(test_sent) == c.probe,
 		"burst %s: the probe is blamed and resent alone (%zu sends)", peer->name, test_sent_count - sent);
+	// The tail loss probe went in the first timeout's place; the timeout after it
+	// drops the window to one packet, and resends only the probe.
 	test_now_ms += 600;
 	utp_check_timeouts(c.ctx);
-	test_expect(test_sent_count == sent + 1, "burst %s: no more resends at the old window (%zu sends)",
-		peer->name, test_sent_count - sent);
+	test_expect(test_sent_count == sent + 2 && test_seq_of(test_sent) == c.probe,
+		"burst %s: no more resends at the old window (%zu sends)", peer->name, test_sent_count - sent);
 	utp_destroy(c.ctx);
 }
 

@@ -1467,6 +1467,9 @@ void UTPSocket::check_timeouts()
 				&& (rto_due || utp_call_get_microseconds(ctx, this) - pkt->time_sent >= uint64(probe_timeout) * 1000U)) {
 				probe_sent = true;
 				log(UTP_LOG_NORMAL, "Tail loss probe. Resend seq_nr:%u", oldest);
+				// The probe resends the MTU probe as a timeout would: settle it the same way
+				if (mtu_probe_seq != 0 && oldest == mtu_probe_seq)
+					(void)mtu_timeout();
 				#ifdef _DEBUG
 				++_stats.rexmit;
 				#endif
@@ -1828,7 +1831,9 @@ int UTPSocket::ack_packet(uint16 seq, uint32 peer_time, uint32 peer_reply_micro)
 	// A tail loss probe went out and no ACK or timeout since: a resent packet whose resend this
 	// ACK answers, normally the one the probe resent, was lost. The probe left the window alone:
 	// respond as to any other loss (RFC 8985, 7.4.2).
-	if (probe_sent && retransmit_count == 0 && pkt->transmissions > 1 && answers_last_send) {
+	// A packet lost for its size, an MTU probe, says nothing about congestion (RFC 8899, section 3).
+	if (probe_sent && retransmit_count == 0 && pkt->transmissions > 1 && answers_last_send
+		&& !pkt->lost_for_size) {
 		log(UTP_LOG_NORMAL, "Tail loss probe repaired seq_nr:%u", seq);
 		maybe_decay_win(ctx->current_ms);
 	}
