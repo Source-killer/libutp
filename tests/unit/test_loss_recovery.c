@@ -2,133 +2,124 @@
 
 #include <string.h>
 
-enum { HEADER = 20, UDP_MTU = 1452, DATA_SIZE = UDP_MTU - HEADER, RTT_MS = 20 };
+enum { HEADER = 20, UDP_MTU = 576, DATA_SIZE = UDP_MTU - HEADER, RTT_MS = 20 };
 
-static utp_socket *connect_with_rtt(utp_context *ctx, byte *syn)
+static struct test_conn connect_with_rtt(void)
 {
 	// A fixed ISN, so every run checks the same seq_nrs. While seq_nrs stay below 0x8000,
 	// fast_resend_seq_nr (1 at connect) lets the fast-timeout retry resend packets the spurious
 	// timeout tests expect left in flight, until fix/utp-connect-fast-resend (#15) starts it at
 	// the ISN.
-	test_set_random(ctx, 0x9000);
-	utp_socket *s = test_connect(ctx, &test_ipv4);
-	memcpy(syn, test_sent, HEADER);
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, RTT_MS, 0x9000);
+	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send RTT sample");
 	test_now_ms += RTT_MS;
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send RTT sample");
-	test_now_ms += RTT_MS;
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
-	return s;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	return c;
 }
 
 // 18 round trips of one packet, each ACKed a round trip later.
-static void grow_window(utp_context *ctx, utp_socket *s, const byte *syn)
+static void grow_window(struct test_conn *c)
 {
 	for (unsigned i = 0; i < 18; ++i) {
-		test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "grow the send window");
+		test_expect(utp_write(c->s, test_data, DATA_SIZE) == DATA_SIZE, "grow the send window");
 		test_now_ms += RTT_MS;
-		test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
+		test_conn_ack(c, test_seq_of(test_sent));
 	}
 }
 
 // A connection whose window has grown to `grown` bytes.
-static utp_socket *connect_grown(utp_context *ctx, byte *syn, long *grown)
+static struct test_conn connect_grown(long *grown)
 {
-	utp_socket *s = connect_with_rtt(ctx, syn);
-	grow_window(ctx, s, syn);
+	struct test_conn c = connect_with_rtt();
+	grow_window(&c);
 	*grown = test_max_window;
-	return s;
+	return c;
 }
 
 static void check_tail_loss(uint64 wait_ms)
 {
-	utp_context *ctx = test_context(UDP_MTU);
-	byte syn[HEADER];
-	utp_socket *s = connect_with_rtt(ctx, syn);
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send tail packet");
+	struct test_conn c = connect_with_rtt();
+	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send tail packet");
 
 	size_t const before = test_sent_count;
 	uint16 const tail = test_seq_of(test_sent);
 	test_now_ms += wait_ms;
-	utp_check_timeouts(ctx);
+	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == tail,
 		"recover the tail after %llu ms", (unsigned long long)wait_ms);
 
 	test_now_ms += RTT_MS;
-	test_receive_ack(ctx, &test_ipv4, syn, tail);
+	test_conn_ack(&c, tail);
 	test_now_ms += 300;
-	utp_check_timeouts(ctx);
+	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == before + 1, "ACK stops retransmission");
-	utp_destroy(ctx);
+	utp_destroy(c.ctx);
 }
 
 static void check_selective_ack(void)
 {
-	utp_context *ctx = test_context(UDP_MTU);
-	byte syn[HEADER];
-	utp_socket *s = connect_with_rtt(ctx, syn);
+	struct test_conn c = connect_with_rtt();
 	uint16 const ack = test_seq_of(test_sent);
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send first packet");
+	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send first packet");
 	uint16 const missing = test_seq_of(test_sent);
 	test_now_ms += 10; // More than a quarter RTT.
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send later packet");
+	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send later packet");
 	uint16 const received = test_seq_of(test_sent);
 	test_expect(received == (uint16)(ack + 2), "later DATA is the first SACK bit");
 
 	size_t const before = test_sent_count;
 	test_now_ms += RTT_MS;
-	test_receive_sack(ctx, &test_ipv4, syn, ack, 1);
+	test_conn_sack(&c, ack, 1);
 	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == missing,
 		"SACK of one later packet triggers time-based recovery");
-	utp_destroy(ctx);
+	utp_destroy(c.ctx);
 }
 
 static void check_spurious_timeout(int repeat_sack)
 {
-	utp_context *ctx = test_context(UDP_MTU);
-	byte syn[HEADER];
-	utp_socket *s = connect_with_rtt(ctx, syn);
+	struct test_conn c = connect_with_rtt();
 	if (repeat_sack) {
 		// Grow past three packets before leaving a gap and SACKing the tail.
-		grow_window(ctx, s, syn);
+		grow_window(&c);
 	}
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send first packet");
+	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send first packet");
 	uint16 const first = test_seq_of(test_sent);
 	uint64 const first_sent_ms = test_now_ms;
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send second packet");
+	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send second packet");
 
 	uint16 const prior_ack = (uint16)(first - 1);
 	uint32 const sack = test_sack_bit(prior_ack, (uint16)(first + 2));
 	if (repeat_sack) {
-		test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send third packet");
+		test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send third packet");
 		test_now_ms += RTT_MS;
-		test_receive_sack(ctx, &test_ipv4, syn, prior_ack, sack);
+		test_conn_sack(&c, prior_ack, sack);
 	}
 
 	size_t const before = test_sent_count;
 	test_now_ms += 300;
-	utp_check_timeouts(ctx);
+	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == first,
 		"tail loss probe resends the first packet");
 	test_now_ms += 300;
-	utp_check_timeouts(ctx);
+	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == before + 2 && test_seq_of(test_sent) == first,
 		"timeout retransmits the first packet");
 	if (repeat_sack)
-		test_receive_sack(ctx, &test_ipv4, syn, prior_ack, sack);
+		test_conn_sack(&c, prior_ack, sack);
 
 	test_now_ms += 1;
 	// A delay spike: the original arrived just now. The peer's reply_micro is its delay since we
 	// sent it, so the ACK echoes a copy sent before the probe.
-	struct test_pkt ack = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), 100, first);
+	struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	ack.ack_nr = first;
 	ack.reply_micro = (uint32)((test_now_ms - first_sent_ms) * 1000);
-	test_receive_pkt(ctx, &test_ipv4, &ack);
+	test_receive_pkt(c.ctx, c.peer, &ack);
 	test_expect(test_sent_count == before + 2,
 		"ACK of the original packet leaves the second one in flight");
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE &&
+	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE &&
 		test_sent_count == before + 3 && test_seq_of(test_sent) == (uint16)(first + 2 + repeat_sack),
 		"restored window sends new DATA without resending the second packet");
-	utp_destroy(ctx);
+	utp_destroy(c.ctx);
 }
 
 // A tail loss probe, then the timeout, resend the first packet. An ACK just after the timeout's
@@ -136,33 +127,32 @@ static void check_spurious_timeout(int repeat_sack)
 // window stays cut.
 static void check_probe_then_timeout(void)
 {
-	utp_context *ctx = test_context(UDP_MTU);
-	byte syn[HEADER];
 	long grown;
-	utp_socket *s = connect_grown(ctx, syn, &grown);
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send first packet");
+	struct test_conn c = connect_grown(&grown);
+	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send first packet");
 	uint16 const first = test_seq_of(test_sent);
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send second packet");
+	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send second packet");
 
 	size_t const before = test_sent_count;
 	test_now_ms += 100;
-	utp_check_timeouts(ctx);
+	utp_check_timeouts(c.ctx);
 	uint64 const probe_sent_ms = test_now_ms;
 	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == first,
 		"tail loss probe resends the first packet");
 	test_now_ms += 300; // The probe restarted the 250 ms timeout.
-	utp_check_timeouts(ctx);
+	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == before + 2 && test_seq_of(test_sent) == first,
 		"timeout resends the first packet");
 
 	test_now_ms += 1; // Soon after the timeout's resend, but a round trip after the probe.
 	// The probe arrived just now: the peer's reply_micro is its delay since we sent it.
-	struct test_pkt ack = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), 100, first);
+	struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	ack.ack_nr = first;
 	ack.reply_micro = (uint32)((test_now_ms - probe_sent_ms) * 1000);
-	test_receive_pkt(ctx, &test_ipv4, &ack);
+	test_receive_pkt(c.ctx, c.peer, &ack);
 	test_expect(test_max_window > 0 && test_max_window < grown / 2,
 		"the ACK of the probe keeps the timeout: window %ld, %ld before", test_max_window, grown);
-	utp_destroy(ctx);
+	utp_destroy(c.ctx);
 }
 
 // How many packets fill the window after `idle_ms` without an ACK, nothing in flight.
@@ -343,32 +333,31 @@ static void check_soon_ack(void)
 // so the probe's ACK has to cut the window. An ACK of the original leaves it.
 static void check_probe_repair(int lost)
 {
-	utp_context *ctx = test_context(UDP_MTU);
-	byte syn[HEADER];
 	long grown;
-	utp_socket *s = connect_grown(ctx, syn, &grown);
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send the tail packet");
+	struct test_conn c = connect_grown(&grown);
+	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send the tail packet");
 	uint16 const tail = test_seq_of(test_sent);
 	uint64 const sent_ms = test_now_ms;
 	test_now_ms += 100;
-	utp_check_timeouts(ctx);
+	utp_check_timeouts(c.ctx);
 	test_expect(test_seq_of(test_sent) == tail, "tail loss probe resends the tail packet");
 
 	test_now_ms += lost ? RTT_MS : 1;
-	struct test_pkt ack = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), 100, tail);
+	struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	ack.ack_nr = tail;
 	ack.reply_micro = lost ? 1000 : (uint32)((test_now_ms - sent_ms) * 1000);
-	test_receive_pkt(ctx, &test_ipv4, &ack);
+	test_receive_pkt(c.ctx, c.peer, &ack);
 	// libutp logs the window before it handles the acks: read it from the next ACK.
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send a packet after the probe");
+	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send a packet after the probe");
 	test_now_ms += RTT_MS;
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
+	test_conn_ack(&c, test_seq_of(test_sent));
 	if (lost)
 		test_expect(test_max_window < grown * 3 / 4, "the probe repaired a loss: window %ld, %ld before",
 			test_max_window, grown);
 	else
 		test_expect(test_max_window >= grown, "the original arrived: window %ld, %ld before",
 			test_max_window, grown);
-	utp_destroy(ctx);
+	utp_destroy(c.ctx);
 }
 
 // A 150 ms path: once the RTT settles, the timeout is its 250 ms floor, sooner than two round
