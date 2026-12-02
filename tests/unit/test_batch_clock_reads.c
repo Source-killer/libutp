@@ -59,17 +59,18 @@ static void check_default_clock(void)
 	utp_set_callback(ctx, UTP_GET_MILLISECONDS, on_ms);
 	utp_set_callback(ctx, UTP_GET_UDP_MTU, on_mtu);
 	utp_set_callback(ctx, UTP_SENDTO, on_send);
-	utp_socket *s = test_connect(ctx, &test_ipv4);
-	byte syn[HEADER];
-	memcpy(syn, test_sent, sizeof syn);
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
-	test_expect(utp_write(s, test_data, DATA_SIZE) == DATA_SIZE, "send RTT sample");
+	// test_connected() would make its own context: build the connection on this one
+	struct test_conn c = { .ctx = ctx, .s = test_connect(ctx, &test_ipv4), .peer = &test_ipv4, .peer_seq = 100 };
+	memcpy(c.syn, test_sent, sizeof c.syn);
+	c.conn_id = test_conn_id_of(c.syn);
+	test_conn_ack(&c, test_seq_of(c.syn));
+	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send RTT sample");
 	test_now_ms += 20;
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
+	test_conn_ack(&c, test_seq_of(test_sent));
 
 	timestamps_match = 1;
 	capture_burst = 1;
-	test_expect(utp_write(s, test_data, 2 * DATA_SIZE) == 2 * DATA_SIZE && packets == 2,
+	test_expect(utp_write(c.s, test_data, 2 * DATA_SIZE) == 2 * DATA_SIZE && packets == 2,
 		"one write emits two packets");
 	capture_burst = 0;
 	test_expect(timestamps_match, "the two packets share the default clock sample");
