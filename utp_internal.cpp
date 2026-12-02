@@ -1355,7 +1355,9 @@ void UTPSocket::check_timeouts()
 			if (!ignore_loss) {
 				// On Timeout
 				duplicate_ack = 0;
-				on_short_path_loss();
+				// only a timeout with data in flight lost packets: an idle connection, or a
+				// SYN (no payload), times out too
+				if (cur_window > 0) on_short_path_loss();
 
 				int packet_size = get_packet_size();
 
