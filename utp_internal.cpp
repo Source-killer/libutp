@@ -1459,7 +1459,10 @@ void UTPSocket::check_timeouts()
 		// probe's ACK has a round trip to come back (7.3).
 		const uint probe_timeout = 2U * rtt + 10U;
 		const bool rto_due = (int)(ctx->current_ms - rto_timeout) >= 0 && rto_timeout > 0;
+		// Not while the peer's window is closed: it holds back on purpose, and the zero-window
+		// timer reopens it.
 		if (cur_window_packets > 0 && !probe_sent && retransmit_count == 0 && got_rtt && state != CS_FIN_SENT
+			&& max_window_user > 0
 			&& (rto_due || ctx->current_ms - last_acked >= probe_timeout)) {
 			const uint16 oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
 			OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(oldest);
