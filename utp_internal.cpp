@@ -3475,6 +3475,7 @@ void utp_check_timeouts(utp_context *ctx)
 	ctx->utp_sockets.erase_if(
 		[](auto& item){
 			auto& conn = item->second;
+			utp_update_clock(conn->ctx, conn.get());
 			conn->check_timeouts();
 			return conn->state == CS_DESTROY;
 		}
