@@ -1984,8 +1984,9 @@ void UTPSocket::resend_lost_packets(uint16 reported_end)
 		// A lost packet no longer takes room in the window, as after a timeout; flush_packets()
 		// resends it once the window has room.
 		pkt->need_resend = true;
-		assert(cur_window >= pkt->payload);
-		cur_window -= pkt->payload;
+		assert(cur_window >= pkt->payload + pkt->padding);
+		cur_window -= pkt->payload + pkt->padding;
+		pkt->padding = 0;
 		if (lost++ == 0)
 			first_lost = v;
 		// selective_ack() resends from fast_resend_seq_nr on: not this packet again
