@@ -342,7 +342,9 @@ static void check_probe_repair(int lost)
 	utp_check_timeouts(c.ctx);
 	test_expect(test_seq_of(test_sent) == tail, "tail loss probe resends the tail packet");
 
-	test_now_ms += lost ? RTT_MS : 1;
+	// Either way the ACK comes a round trip after the probe: when only the ACK was lost, the
+	// duplicate's ACK echoes the original.
+	test_now_ms += RTT_MS;
 	struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	ack.ack_nr = tail;
 	ack.reply_micro = lost ? 1000 : (uint32)((test_now_ms - sent_ms) * 1000);

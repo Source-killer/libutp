@@ -1826,16 +1826,19 @@ int UTPSocket::ack_packet(uint16 seq, uint32 peer_time, uint32 peer_reply_micro)
 	// round trip alone misjudges a short path: the round trips measured with a full window include
 	// queueing, and a resend's ACK comes back faster. An ACK whose timestamps echo the resend's
 	// answers it however soon it comes.
+	const bool echoes_last_send = echoes_send_since(pkt->time_sent, peer_time, peer_reply_micro);
 	const bool answers_last_send = pkt->transmissions == 1
 		|| utp_call_get_microseconds(this->ctx, this) - pkt->time_sent >= uint64(shortest_rtt()) * 1000U
-		|| echoes_send_since(pkt->time_sent, peer_time, peer_reply_micro);
+		|| echoes_last_send;
 	if (answers_last_send)
 		latest_acked_send_time = std::max(latest_acked_send_time, pkt->time_sent);
 	// A tail loss probe went out and no ACK or timeout since: a resent packet whose resend this
-	// ACK answers, normally the one the probe resent, was lost. The probe left the window alone:
-	// respond as to any other loss (RFC 8985, 7.4.2).
+	// ACK echoes, normally the one the probe resent, was lost. The probe left the window alone:
+	// respond as to any other loss (RFC 8985, 7.4.2). The round trip cannot tell: the ACK comes a
+	// round trip after the probe also when only the original's ACK was lost, and then the peer
+	// drops the duplicate as old, so its ACK echoes the original.
 	// A packet lost for its size, an MTU probe, says nothing about congestion (RFC 8899, section 3).
-	if (probe_sent && retransmit_count == 0 && pkt->transmissions > 1 && answers_last_send
+	if (probe_sent && retransmit_count == 0 && pkt->transmissions > 1 && echoes_last_send
 		&& !pkt->lost_for_size) {
 		log(UTP_LOG_NORMAL, "Tail loss probe repaired seq_nr:%u", seq);
 		maybe_decay_win(ctx->current_ms);
