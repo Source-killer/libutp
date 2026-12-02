@@ -153,13 +153,11 @@ static void check_repeat_timeout_keeps_ssthresh(void)
 	utp_destroy(c.ctx);
 }
 
-// An MTU probe's timeout is not congestion and leaves ssthresh. A real timeout
-// of the resent probe, before any ACK, sets it: the next slow start ends at two
-// packets.
-static void check_timeout_after_probe_timeout(void)
+// A connection whose MTU probe is the only packet in flight. The peer's window holds two packets,
+// too few for a probe and the packets after it: the probe goes as the oldest packet, alone
+// (mtu_probe_size_wanted()). Slow start goes on.
+static struct test_conn lone_probe(const char *what)
 {
-	// The peer's window holds two packets, too few for a probe and the packets after it: the
-	// probe goes as the oldest packet, alone (mtu_probe_size_wanted()). Slow start goes on.
 	struct test_conn c = test_connected(&test_ipv4, 1352, 20, 1000);
 	test_dontfrag_len = 0;
 	for (int round = 0; round < 10 && test_dontfrag_len == 0; ++round) {
@@ -171,25 +169,40 @@ static void check_timeout_after_probe_timeout(void)
 		(void)utp_write(c.s, test_data, DATA_SIZE);
 	}
 	c.probe = test_seq_of(test_dontfrag);
-	test_expect(test_seq_of(test_sent) == c.probe, "probe: the MTU probe is the only packet in flight");
+	test_expect(test_dontfrag_len != 0 && test_seq_of(test_sent) == c.probe,
+		"%s: the MTU probe is the only packet in flight", what);
+	return c;
+}
+
+// Past ssthresh, congestion avoidance adds at most MAX_CWND_INCREASE_BYTES_PER_RTT (3000 bytes)
+// per round trip, and slow start would double the window. Count bytes: acked MTU probes raise the
+// packet size on the way, up to the 1352-byte route.
+static void expect_linear_growth(struct test_conn *c, const char *what)
+{
+	size_t sent = 0;
+	for (int round = 0; round < 4; ++round) {
+		size_t const before = test_sent_bytes;
+		test_now_ms += 20;
+		test_conn_ack(c, test_seq_of(test_sent));
+		(void)utp_write(c->s, test_data, sizeof test_data);
+		size_t const now = test_sent_bytes - before;
+		test_expect(round == 0 || now <= sent || now - sent < 3000 + 1352,
+			"%s: the window grows linearly after the timeout (%zu, then %zu bytes)", what, sent, now);
+		sent = now;
+	}
+}
+
+// An MTU probe's timeout is not congestion and leaves ssthresh. A real timeout
+// of the resent probe, before any ACK, sets it: the next slow start ends at two
+// packets.
+static void check_timeout_after_probe_timeout(void)
+{
+	struct test_conn c = lone_probe("probe");
 	// The tail loss probe settles the MTU probe as lost for its size, and resends it; then two
 	// timeouts of that resend.
 	expire(c.ctx, 3);
 	test_expect(test_seq_of(test_sent) == c.probe, "probe: the timeouts resend the probe");
-
-	// Past ssthresh, congestion avoidance adds at most MAX_CWND_INCREASE_BYTES_PER_RTT (3000
-	// bytes, part of a sixth packet) per round trip. Slow start would double the window.
-	size_t sent = 0;
-	for (int round = 0; round < 4; ++round) {
-		size_t const before = test_sent_count;
-		test_now_ms += 20;
-		test_conn_ack(&c, test_seq_of(test_sent));
-		(void)utp_write(c.s, test_data, 16 * DATA_SIZE);
-		size_t const now = test_sent_count - before;
-		test_expect(round == 0 || now <= sent || (now - sent) * DATA_SIZE < 3000 + DATA_SIZE,
-			"probe: the window grows linearly after the timeout (%zu, then %zu packets)", sent, now);
-		sent = now;
-	}
+	expect_linear_growth(&c, "probe");
 	utp_destroy(c.ctx);
 }
 
