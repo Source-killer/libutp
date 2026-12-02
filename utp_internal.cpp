@@ -112,8 +112,8 @@
 
 #define DIV_ROUND_UP(num, denom) ((num + denom - 1) / denom)
 
-// Cache the default clock for the whole API call. Custom microsecond
-// clocks can be socket-specific, so read them at the original socket call sites.
+// Cache the default clock for the whole API call. Custom clocks can be
+// socket-specific, so read them at the original socket call sites.
 static void utp_update_clock(utp_context *ctx, utp_socket *socket)
 {
 	if (ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds) {
@@ -133,6 +133,12 @@ static uint64 utp_socket_microseconds(utp_context *ctx, utp_socket *socket)
 {
 	return ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds
 		? ctx->current_us : utp_call_get_microseconds(ctx, socket);
+}
+
+static uint64 utp_socket_milliseconds(utp_context *ctx, utp_socket *socket)
+{
+	return ctx->callbacks[UTP_GET_MILLISECONDS] == &utp_default_get_milliseconds
+		? ctx->current_ms : utp_call_get_milliseconds(ctx, socket);
 }
 
 // The totals are derived from the following data:
@@ -973,7 +979,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// at slow rates (max window < packet size)
 
 	//size_t max_send = std::min(max_window, opt_sndbuf, max_window_user);
-	time_t cur_time = ctx->current_ms;
+	time_t cur_time = utp_socket_milliseconds(ctx, this);
 
 	if (pkt->transmissions == 0 || pkt->need_resend) {
 		cur_window += pkt->payload;
@@ -1463,7 +1469,7 @@ void UTPSocket::mtu_search_update()
 		mtu_ceiling = mtu_floor;
 		assert(mtu_floor <= mtu_ceiling);
 		// Do another search in 30 minutes
-		mtu_discover_time = ctx->current_ms + 30 * 60 * 1000;
+		mtu_discover_time = utp_socket_milliseconds(ctx, this) + 30 * 60 * 1000;
 	}
 }
 
@@ -1475,7 +1481,7 @@ void UTPSocket::mtu_reset()
 	log(UTP_LOG_MTU, "MTU [RESET] floor:%d ceiling:%d current:%d"
 		, mtu_floor, mtu_ceiling, mtu_last);
 	assert(mtu_floor <= mtu_ceiling);
-	mtu_discover_time = ctx->current_ms + 30 * 60 * 1000;
+	mtu_discover_time = utp_socket_milliseconds(ctx, this) + 30 * 60 * 1000;
 }
 
 // returns:
