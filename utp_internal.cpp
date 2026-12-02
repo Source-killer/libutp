@@ -3440,9 +3440,9 @@ void utp_issue_deferred_acks(utp_context *ctx)
 	assert(ctx);
 	if (!ctx) return;
 
-	if (!ctx->ack_sockets.empty()) utp_update_clock(ctx, NULL);
 	for (size_t i = 0; i < ctx->ack_sockets.size(); i++) {
 		UTPSocket *conn = ctx->ack_sockets[i];
+		utp_update_clock(ctx, conn);
 		conn->send_ack();
 		i--;
 	}
