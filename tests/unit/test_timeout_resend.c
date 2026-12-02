@@ -7,7 +7,7 @@
 
 #include <string.h>
 
-enum { HEADER_SIZE = 20, UDP_MTU = 1452, DATA_SIZE = UDP_MTU - HEADER_SIZE, RTT_MS = 20, FLIGHT = 6 };
+enum { HEADER_SIZE = 20, UDP_MTU = 576, DATA_SIZE = UDP_MTU - HEADER_SIZE, RTT_MS = 20, FLIGHT = 6 };
 
 // DATA sends per seq_nr, low byte
 static unsigned data_sends[256];
@@ -24,14 +24,10 @@ static uint64 on_sendto(utp_callback_arguments *a)
 // `seq`: the SYN's seq_nr
 static void check_flight_resent_once(uint16 seq)
 {
-	utp_context *ctx = test_context(UDP_MTU);
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, RTT_MS, seq);
+	utp_context *ctx = c.ctx;
+	utp_socket *s = c.s;
 	utp_set_callback(ctx, UTP_SENDTO, on_sendto);
-	test_random = seq;
-	utp_socket *s = test_connect(ctx, &test_ipv4);
-	byte syn[HEADER_SIZE];
-	memcpy(syn, test_sent, sizeof syn);
-	test_now_ms += RTT_MS;
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
 
 	// grow the window to FLIGHT packets, one round trip at a time
 	uint16 first = 0;
@@ -43,7 +39,7 @@ static void check_flight_resent_once(uint16 seq)
 		first = (uint16)(test_seq_of(test_sent) - n + 1);
 		if (n >= FLIGHT) break;
 		test_now_ms += RTT_MS;
-		test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
+		test_conn_ack(&c, test_seq_of(test_sent));
 	}
 	test_expect(n >= FLIGHT, "%zu packets in flight", n);
 
@@ -59,14 +55,14 @@ static void check_flight_resent_once(uint16 seq)
 	// a duplicate ACK of the packet before the flight acknowledges nothing
 	size_t const before = test_sent_count;
 	test_now_ms += RTT_MS;
-	test_receive_ack(ctx, &test_ipv4, syn, (uint16)(first - 1));
+	test_conn_ack(&c, (uint16)(first - 1));
 	test_expect(test_sent_count == before, "SYN %u: duplicate ACK resends nothing, got %zu sends", (unsigned)seq,
 		test_sent_count - before);
 
 	// ack the flight one packet at a time
 	for (size_t i = 0; i < n; i++) {
 		test_now_ms += RTT_MS;
-		test_receive_ack(ctx, &test_ipv4, syn, (uint16)(first + i));
+		test_conn_ack(&c, (uint16)(first + i));
 		utp_check_timeouts(ctx);
 	}
 	int once = 1;
