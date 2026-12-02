@@ -232,9 +232,10 @@ static size_t lost_window_size;
 static uint16 lose_window(struct test_conn *c)
 {
 	*c = test_connected(&test_ipv4, UDP_MTU, RTT_MS, 0x9000);
-	test_conn_grow(c, 40);
-	// Slow start has grown the window past one test_data write (45 packets): two fill it, so the
-	// window limits the flight, and the halved window after the loss holds only part of it.
+	test_conn_grow(c, 4);
+	// Slow start doubles the window each round: four leave it at 48 packets, so the window limits
+	// the flight. The halved window after the loss holds only part of it, and once a selective ACK
+	// of 28 packets drains it, it has room for the packets that ACK reports lost.
 	uint16 first, second;
 	size_t const n = test_conn_fill(c, &first) + test_conn_fill(c, &second);
 	test_expect(n > 40, "fill a window of more than 40 packets (%zu)", n);

@@ -65,9 +65,10 @@ static size_t window_after_loss(const struct test_peer *peer, int floor, enum lo
 
 // A lost probe was most likely too big: its resend keeps the window,
 // whether ICMP reported it or not. Any other loss is congestion's and
-// halves it (maybe_decay_win()). The windows differ by a few packets of
-// growth, as the acked bytes do, so the test draws the line at 85% of the
-// window after no loss: a halved window ends at 75% or less.
+// halves it (maybe_decay_win()). Slow start grows the window by the acked
+// bytes, and those differ by the lost packet, so a kept window ends a few
+// packets short: the test draws the line at 70% of the window after no loss.
+// A halved window ends near half.
 static void check_probe_loss_keeps_window(const struct test_peer *peer, int floor)
 {
 	size_t const none = window_after_loss(peer, floor, NO_LOSS);
@@ -75,8 +76,8 @@ static void check_probe_loss_keeps_window(const struct test_peer *peer, int floo
 	size_t const reported = window_after_loss(peer, floor, PROBE_REPORTED);
 	size_t const two = window_after_loss(peer, floor, TWO_REPORTED);
 	size_t const other = window_after_loss(peer, floor, AFTER_PROBE);
-	test_expect(silent * 100 >= none * 85 && reported * 100 >= none * 85 && two * 100 >= none * 85
-			&& other * 100 < none * 85,
+	test_expect(silent * 100 >= none * 70 && reported * 100 >= none * 70 && two * 100 >= none * 70
+			&& other * 100 < none * 70,
 		"loss %s: window after the resend, in bytes: none %zu, probe %zu, reported probe %zu, two reported %zu, "
 		"other %zu", peer->name, none, silent, reported, two, other);
 }
