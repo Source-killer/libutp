@@ -1374,6 +1374,10 @@ void UTPSocket::check_timeouts()
 
 				// Re-send the packet.
 				send_packet(pkt);
+				// a SACK the peer sent before this resend arrived must not resend it again
+				const uint16 next = (seq_nr - cur_window_packets + 1) & ACK_NR_MASK;
+				if (wrapping_compare_less(fast_resend_seq_nr, next, ACK_NR_MASK))
+					fast_resend_seq_nr = next;
 			}
 		}
 
@@ -2418,8 +2422,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			}
 		}
 
-		// Fast timeout-retry. Only an ACK of a packet of the timed-out flight moves it on: a
-		// duplicate ACK would resend the packet the timeout has just resent.
+		// Fast timeout-retry. Only an ACK of a packet of the timed-out flight moves it on. A
+		// duplicate ACK changes nothing here; let through, it would end the mode whenever
+		// fast_resend_seq_nr has moved past the oldest packet.
 		if (conn->fast_timeout && acks > 0) {
 
 			#if UTP_DEBUG_LOGGING
@@ -2709,16 +2714,18 @@ void utp_initialize_socket(	utp_socket *conn,
 		conn_id_send += conn_seed;
 	}
 
-	// if you need compatibiltiy with 1.8.1, use seq_nr = 1. it increases attackability though.
-	conn->seq_nr				= utp_call_get_random(conn->ctx, conn);
-	conn->fast_resend_seq_nr	= conn->seq_nr;
-	conn->flush_from			= conn->seq_nr;
-
 	conn->state					= CS_IDLE;
 	conn->conn_seed				= conn_seed;
 	conn->conn_id_recv			= conn_id_recv;
 	conn->conn_id_send			= conn_id_send;
 	conn->addr					= psaddr;
+
+	// BEP 29 starts an outgoing connection at seq_nr 1. if you need compatibility with 1.8.1,
+	// use that when connecting. it increases attackability though.
+	conn->seq_nr				= utp_call_get_random(conn->ctx, conn);
+	conn->fast_resend_seq_nr	= conn->seq_nr;
+	conn->flush_from			= conn->seq_nr;
+
 	conn->ctx->current_ms		= utp_call_get_milliseconds(conn->ctx, NULL);
 	conn->last_got_packet		= conn->ctx->current_ms;
 	conn->last_sent_packet		= conn->ctx->current_ms;
