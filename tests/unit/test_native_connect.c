@@ -31,6 +31,10 @@ static void check_native_connect(const struct test_peer *peer)
 
 int main(void)
 {
+	// Initialize the harness peer addresses, and unbuffered stdout, before any
+	// output and before making native contexts.
+	utp_destroy(test_context(0));
+
 #ifdef WIN32
 	WSADATA winsock;
 	int const startup = WSAStartup(MAKEWORD(2, 2), &winsock);
@@ -39,8 +43,6 @@ int main(void)
 		return test_result();
 #endif
 
-	// Initialize the harness peer addresses before making native contexts.
-	utp_destroy(test_context(0));
 	check_native_connect(&test_ipv4);
 	check_native_connect(&test_ipv6);
 

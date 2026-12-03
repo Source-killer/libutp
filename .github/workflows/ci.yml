@@ -77,11 +77,13 @@ jobs:
       - name: Install MinGW
         if: matrix.system == 'Windows'
         run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64
+      # CMake defines _DEBUG for MSVC only: define it here too, so check_invariant()
+      # and the other _DEBUG code build under these compilers' warnings
       - name: Configure a strict Debug build
         env:
           CC: ${{ matrix.cc }}
           CXX: ${{ matrix.cxx }}
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_SYSTEM_NAME=${{ matrix.system }} -DLIBUTP_ENABLE_WERROR=ON -DLIBUTP_BUILD_PROGRAMS=${{ matrix.programs }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_SYSTEM_NAME=${{ matrix.system }} -DLIBUTP_ENABLE_WERROR=ON -DLIBUTP_BUILD_PROGRAMS=${{ matrix.programs }} -DCMAKE_C_FLAGS=-D_DEBUG -DCMAKE_CXX_FLAGS=-D_DEBUG
       - name: Build with warnings as errors
         run: cmake --build build --parallel
       - name: Run native unit tests
