@@ -2721,7 +2721,7 @@ void utp_initialize_socket(	utp_socket *conn,
 	conn->addr					= psaddr;
 
 	// BEP 29 starts an outgoing connection at seq_nr 1. if you need compatibility with 1.8.1,
-	// use that when connecting. it increases attackability though.
+	// set seq_nr = 1 after this when connecting. it increases attackability though.
 	conn->seq_nr				= utp_call_get_random(conn->ctx, conn);
 	conn->fast_resend_seq_nr	= conn->seq_nr;
 	conn->flush_from			= conn->seq_nr;
