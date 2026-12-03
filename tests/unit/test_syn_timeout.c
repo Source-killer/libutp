@@ -76,5 +76,9 @@ int main(void)
 {
 	check_syn_timeout(1000);
 	check_data_timeout_acked_in_full(1000);
+	check_syn_timeout(50000); // more than half the seq_nr space from 1
+	check_syn_timeout(65535); // the first DATA wraps to 0
+	check_data_timeout_acked_in_full(50000);
+	check_data_timeout_acked_in_full(65535);
 	return test_result();
 }
