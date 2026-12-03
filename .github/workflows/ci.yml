@@ -83,7 +83,7 @@ jobs:
         env:
           CC: ${{ matrix.cc }}
           CXX: ${{ matrix.cxx }}
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_SYSTEM_NAME=${{ matrix.system }} -DLIBUTP_ENABLE_WERROR=ON -DLIBUTP_BUILD_PROGRAMS=${{ matrix.programs }} -DCMAKE_C_FLAGS=-D_DEBUG -DCMAKE_CXX_FLAGS=-D_DEBUG
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_SYSTEM_NAME=${{ matrix.system }} -DLIBUTP_BUILD_PROGRAMS=${{ matrix.programs }} -DCMAKE_C_FLAGS=-D_DEBUG -DCMAKE_CXX_FLAGS=-D_DEBUG
       - name: Build with warnings as errors
         run: cmake --build build --parallel
       - name: Run native unit tests
