@@ -719,11 +719,16 @@ struct UTPSocket {
 	void maybe_decay_win(uint64 current_ms)
 	{
 		if (can_decay_win(current_ms)) {
+			size_t const before = max_window;
 			// TCP uses 0.5
 			max_window = (size_t)(max_window * .5);
 			last_rwin_decay = current_ms;
 			if (max_window < MIN_WINDOW_SIZE)
 				max_window = MIN_WINDOW_SIZE;
+			// every setter keeps max_window at MIN_WINDOW_SIZE or more, so
+			// this never grows it
+			++_stats.loss_cuts;
+			_stats.loss_cut_bytes += before - max_window;
 			slow_start = false;
 			ssthresh = max_window;
 		}
@@ -1501,6 +1506,10 @@ void UTPSocket::check_timeouts()
 					// sending anything for one time-out period. Now, reset
 					// the congestion window to fit one packet, to start over
 					// again
+					if ((size_t)packet_size < max_window) {
+						++_stats.loss_cuts;
+						_stats.loss_cut_bytes += max_window - packet_size;
+					}
 					max_window = packet_size;
 					slow_start = true;
 				}
@@ -2095,6 +2104,8 @@ void UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 mi
 
 	size_t ledbat_cwnd = (max_window + scaled_gain < MIN_WINDOW_SIZE) ? MIN_WINDOW_SIZE : (size_t)(max_window + scaled_gain);
 
+	// Only a negative gain, a delay over the target, makes the window smaller here.
+	size_t const before = max_window;
 	if (slow_start) {
 		size_t ss_cwnd = (size_t)(max_window + window_factor*get_packet_size());
 		if (ss_cwnd > ssthresh) {
@@ -2110,6 +2121,7 @@ void UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 mi
 	} else {
 		max_window = ledbat_cwnd;
 	}
+	if (max_window < before) _stats.delay_cut_bytes += before - max_window;
 
 
 	// make sure that the congestion window is below max
