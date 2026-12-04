@@ -249,6 +249,8 @@ uint64 callback_on_state_change(utp_callback_arguments *a)
 				debug("    MTU ceiling:         %u\n", stats->mtu_ceiling);
 				debug("    MTU probes:          %u, %u lost\n", stats->mtu_probes, stats->mtu_probes_lost);
 				debug("    ICMP too-big:        %u\n", stats->icmp_too_big);
+				debug("    Limited, ms:         %u by cwnd, %u by peer window, %u by app\n",
+					stats->cwnd_limited_ms, stats->rwnd_limited_ms, stats->app_limited_ms);
 			}
 			else {
 				debug("No socket statistics available\n");

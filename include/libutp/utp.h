@@ -154,6 +154,12 @@ typedef struct {
 				// or an ICMP report named a next hop they fit
 	uint32 icmp_too_big;	// ICMP "fragmentation needed" or "packet too big" reports for this
 				// connection, passed to utp_process_icmp_fragmentation()
+	// Where the time went since the first utp_write(), in ms, up to the
+	// clock libutp read last:
+	uint32 cwnd_limited_ms;	// data waited for the send window: the congestion window,
+				// UTP_SNDBUF or a full send buffer
+	uint32 rwnd_limited_ms;	// data waited for the receive window the peer advertised
+	uint32 app_limited_ms;	// the window had room: the app had nothing more to send, or nothing
 } utp_socket_stats;
 
 #define UTP_IOV_MAX 1024
