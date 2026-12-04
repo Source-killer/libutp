@@ -650,6 +650,14 @@ struct UTPSocket {
 	// Public per-socket statistics, returned by utp_get_stats()
 	utp_socket_stats _stats;
 
+	// What holds data back since send_limit_ms, for the *_limited_ms stats.
+	// is_full() sets it each time it decides.
+	enum SendLimit : uint8 { SEND_LIMIT_NONE, SEND_LIMIT_APP, SEND_LIMIT_CWND, SEND_LIMIT_RWND };
+	SendLimit send_limit;
+	uint64 send_limit_ms;
+	// Add the time since send_limit_ms to the stat of send_limit, then switch to `limit`.
+	void set_send_limit(SendLimit limit);
+
 	// true if we're in slow-start (exponential growth) phase
 	bool slow_start;
 
@@ -1164,6 +1172,7 @@ bool UTPSocket::is_full(int bytes)
 		#endif
 
 		last_maxed_out_window = ctx->current_ms;
+		set_send_limit(SEND_LIMIT_CWND);
 		return true;
 	}
 
@@ -1194,9 +1203,25 @@ bool UTPSocket::is_full(int bytes)
 
 	if (lone_probe_waits || cur_window + bytes + reserve > max_send) {
 		last_maxed_out_window = ctx->current_ms;
+		// a lone probe waits for the MTU search, which is ours
+		set_send_limit(!lone_probe_waits && max_send == max_window_user ? SEND_LIMIT_RWND : SEND_LIMIT_CWND);
 		return true;
 	}
+	set_send_limit(SEND_LIMIT_APP);
 	return false;
+}
+
+void UTPSocket::set_send_limit(SendLimit limit)
+{
+	uint32 const ms = (uint32)(ctx->current_ms - send_limit_ms);
+	switch (send_limit) {
+	case SEND_LIMIT_NONE: break;
+	case SEND_LIMIT_APP: _stats.app_limited_ms += ms; break;
+	case SEND_LIMIT_CWND: _stats.cwnd_limited_ms += ms; break;
+	case SEND_LIMIT_RWND: _stats.rwnd_limited_ms += ms; break;
+	}
+	send_limit = limit;
+	send_limit_ms = ctx->current_ms;
 }
 
 bool UTPSocket::flush_packets()
@@ -3036,6 +3061,8 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	memset(conn->extensions, 0, sizeof(conn->extensions));
 
 	memset(&conn->_stats, 0, sizeof(utp_socket_stats));
+	conn->send_limit			= UTPSocket::SEND_LIMIT_NONE;
+	conn->send_limit_ms			= 0;
 
 	return conn;
 }
@@ -3867,5 +3894,6 @@ utp_socket_stats* utp_get_stats(utp_socket *socket)
 	if (!socket) return NULL;
 	socket->_stats.mtu_guess = socket->mtu_floor;
 	socket->_stats.mtu_ceiling = socket->mtu_ceiling;
+	socket->set_send_limit(socket->send_limit);
 	return &socket->_stats;
 }
