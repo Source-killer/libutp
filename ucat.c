@@ -251,6 +251,8 @@ uint64 callback_on_state_change(utp_callback_arguments *a)
 				debug("    ICMP too-big:        %u\n", stats->icmp_too_big);
 				debug("    Limited, ms:         %u by cwnd, %u by peer window, %u by app\n",
 					stats->cwnd_limited_ms, stats->rwnd_limited_ms, stats->app_limited_ms);
+				debug("    Window cuts:         %u for loss, %llu bytes; %llu bytes for delay\n", stats->loss_cuts,
+					(unsigned long long)stats->loss_cut_bytes, (unsigned long long)stats->delay_cut_bytes);
 			}
 			else {
 				debug("No socket statistics available\n");
