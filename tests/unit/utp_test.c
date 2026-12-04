@@ -398,6 +398,18 @@ void test_conn_grow(struct test_conn *c, int rounds)
 	}
 }
 
+long test_conn_round_trip(struct test_conn *c, uint64 rtt_ms, uint32 delay_us)
+{
+	uint16 first;
+	(void)test_conn_fill(c, &first);
+	test_now_ms += rtt_ms;
+	c->peer_ack = test_seq_of(test_sent);
+	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
+	p.reply_micro = delay_us;
+	test_receive_pkt(c->ctx, c->peer, &p);
+	return test_max_window;
+}
+
 static int field(const char *line, const char *name)
 {
 	const char *p = strstr(line, name);
