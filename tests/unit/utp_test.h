@@ -174,6 +174,9 @@ void test_conn_ack(struct test_conn *c, uint16 ack_nr);
 size_t test_conn_fill(struct test_conn *c, uint16 *first);
 // `rounds` times: fill the window, then ack all of it 10 ms later.
 void test_conn_grow(struct test_conn *c, int rounds);
+// Fill the window, and `rtt_ms` later ack all of it with a timestamp
+// difference of `delay_us`; returns max_window after the ACK.
+long test_conn_round_trip(struct test_conn *c, uint64 rtt_ms, uint32 delay_us);
 // Lose `lost`: ACK up to the packet before it and selectively ACK the three
 // after it, which makes libutp resend it.
 void test_conn_sack_lost(struct test_conn *c, uint16 lost);
