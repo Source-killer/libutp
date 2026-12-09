@@ -508,14 +508,8 @@ void handle_icmp(void)
 			if (o_debug >= 3)
 				hexdump(vec_buf, len);
 
-			if (e->ee_type == 3 && e->ee_code == 4) {
-				debug("ICMP type 3, code 4: Fragmentation error, discovered MTU %d\n", e->ee_info);
-				utp_process_icmp_fragmentation(ctx, vec_buf, len, (struct sockaddr *)&remote, sizeof(remote), e->ee_info);
-			}
-			else {
-				debug("ICMP type %d, code %d\n", e->ee_type, e->ee_code);
-				utp_process_icmp_error(ctx, vec_buf, len, (struct sockaddr *)&remote, sizeof(remote));
-			}
+			debug("ICMP type %d, code %d, info %u\n", e->ee_type, e->ee_code, e->ee_info);
+			utp_process_icmp(ctx, vec_buf, len, (struct sockaddr *)&remote, sizeof(remote), e->ee_type, e->ee_code, e->ee_info);
 		}
 	}
 }
