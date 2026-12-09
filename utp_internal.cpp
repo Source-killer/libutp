@@ -3554,6 +3554,9 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 	// those are not part of an ICMPv6 MTU
 	uint32 const reported = next_hop_mtu - udp_ip_overhead(ipv6);
 	bool const valid = next_hop_mtu >= (ipv6 ? IPV6_MIN_MTU : 576) && next_hop_mtu < 0x2000;
+	// A report quoting the probe means it was lost. mtu_probe_lost() below counts
+	// the one that gives a next hop the probe fits; count the others here
+	if (about_probe && !(valid && conn->mtu_probe_size <= reported)) ++conn->_stats.mtu_probes_lost;
 	if (valid && about_probe && conn->mtu_probe_size <= reported) {
 		// The probe was too big, yet no bigger than the report says fits: the
 		// report is wrong for this path (a later hop, a tunnel's headers).
