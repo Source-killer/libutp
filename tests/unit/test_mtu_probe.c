@@ -71,16 +71,18 @@ static void check_probe(const struct test_peer *peer, int floor)
 	utp_destroy(c.ctx);
 
 	// lost: the timeout resends the probe's data without the padding, keeps
-	// the window, and the search goes on from the midpoint, the ceiling kept.
-	// Writes of
+	// the window, and the search goes on below it, the ceiling kept.
+	// A host MTU 90 bytes over the floor has no common size below it, so the
+	// search is binary, with MTU_PROBE_TRIES at each size. Writes of
 	// three packets leave at most two after the probe, all acked: had more
 	// been sent, they would have raised duplicate ACKs, and had they timed
 	// out too, the loss would be congestion's
-	c = test_connected(peer, 1452, 0, 1000);
+	int const ceiling = floor + 90;
+	c = test_connected(peer, (uint64)ceiling, 0, 1000);
 	uint16 const lost = test_write_until_probe(&c, 3 * (size_t)(floor - TEST_HEADER), 1);
 	uint16 const last = test_seq_of(test_sent);
 	lose_at_timeout(&c, lost, 10 * 1000);
-	test_expect_mtu("probe lost once", peer, "PROBE-TIMEOUT", floor, 1452, -1);
+	test_expect_mtu("probe lost once", peer, "PROBE-TIMEOUT", floor, ceiling, -1);
 	test_expect(test_seq_of(test_sent) == lost && test_sent[1] == 0 && test_sent_len <= (size_t)floor,
 		"probe %s: resent as seq %u, %zu bytes, no extension", peer->name, test_seq_of(test_sent), test_sent_len);
 	test_conn_ack(&c, last);
@@ -89,7 +91,7 @@ static void check_probe(const struct test_peer *peer, int floor)
 	(void)utp_write(c.s, test_data, sizeof test_data);
 	test_expect(test_sent_count - before >= 4, "probe lost once %s: the window is kept (%zu packets sent)",
 		peer->name, test_sent_count - before);
-	int const mid = test_first_probe(floor);
+	int const mid = (floor + ceiling) / 2;
 	uint16 const middle = test_seq_of(test_dontfrag);
 	test_expect(test_dontfrag_len == (size_t)mid, "probe %s: the midpoint next (got %zu, want %d)", peer->name,
 		test_dontfrag_len, mid);
@@ -152,8 +154,8 @@ static void check_burst_with_probe(const struct test_peer *peer)
 }
 
 // A selective ACK of three packets after the probe resends it unpadded, and
-// the ACK of that resend does not raise the floor. A second loss at that
-// size lowers the ceiling.
+// the ACK of that resend does not raise the floor. The probe is a common
+// size: one loss lowers the ceiling below it.
 static void check_probe_resent(const struct test_peer *peer, int floor)
 {
 	// utp_connect() leaves fast_resend_seq_nr at 1, and selective_ack()
@@ -163,16 +165,11 @@ static void check_probe_resent(const struct test_peer *peer, int floor)
 	uint16 const probe = c.probe;
 	int const size = test_first_probe(floor);
 	lose_at_sack(&c, probe);
-	test_expect_mtu("probe resent", peer, "PROBE-RESEND", floor, 1452, -1);
+	test_expect_mtu("probe resent", peer, "PROBE-RESEND", floor, size - 1, -1);
 	test_expect(test_seq_of(test_sent) == probe && test_sent[1] == 0 && test_sent_len <= (size_t)floor,
 		"probe resent %s: as seq %u, %zu bytes, no extension", peer->name, test_seq_of(test_sent), test_sent_len);
 	test_conn_ack(&c, (uint16)(probe + 3));
 	test_expect(!test_last_mtu("ACK").seen, "probe resent %s: its ACK does not raise the floor", peer->name);
-
-	test_conn_ack(&c, test_seq_of(test_sent));
-	uint16 const again = test_write_until_probe(&c, sizeof test_data, 1);
-	lose_at_sack(&c, again);
-	test_expect_mtu("probe resent twice", peer, "PROBE-RESEND", floor, size - 1, -1);
 	utp_destroy(c.ctx);
 }
 
@@ -235,26 +232,40 @@ static void check_icmp_below_floor(const struct test_peer *peer, int floor)
 // An ICMP report quotes the probe, but says a size no smaller than the probe
 // fits: wrong for this path, say a tunnel's headers. Each report used to set
 // the ceiling to that size and probe it again, for good. Now the probe is
-// lost like any other: the same size once more, then a lower ceiling.
+// lost like any other: at a common size, the ceiling goes below it.
 static void check_icmp_too_wide(const struct test_peer *peer, int floor)
 {
 	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	int const size = test_first_probe(floor);
 	int const overhead = peer == &test_ipv6 ? 48 : 28;
-	for (int report = 0; report < 2; report++) {
-		test_expect((int)test_dontfrag_len == size, "icmp too wide %s: probe %d at %d bytes (got %zu)", peer->name,
-			report + 1, size, test_dontfrag_len);
-		utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
-			(const struct sockaddr *)&peer->ss, peer->len, (uint16)(size + overhead));
-		test_now_ms += 10;
-		test_conn_ack(&c, test_seq_of(test_sent));
-		(void)test_write_until_probe(&c, sizeof test_data, 1);
-	}
+	test_expect((int)test_dontfrag_len == size, "icmp too wide %s: a probe at %d bytes (got %zu)", peer->name,
+		size, test_dontfrag_len);
+	test_expect(utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
+		(const struct sockaddr *)&peer->ss, peer->len, (uint16)(size + overhead)) == 1,
+		"icmp too wide %s: the report is recognised", peer->name);
+	test_now_ms += 10;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
 	struct test_mtu const icmp = test_last_mtu("ICMP");
 	test_expect(icmp.seen && icmp.ceiling == size - 1 && (int)test_dontfrag_len < size,
-		"icmp too wide %s: two reports lower the ceiling to %d (got %d), next probe %zu", peer->name, size - 1,
+		"icmp too wide %s: the report lowers the ceiling to %d (got %d), next probe %zu", peer->name, size - 1,
 		icmp.ceiling, test_dontfrag_len);
 	utp_destroy(c.ctx);
+}
+
+// An ICMP report of next-hop size `reported` (UDP payload) that quotes the
+// packet sent before the probe in flight. Returns what
+// utp_process_icmp_fragmentation() returns.
+static int report_other_packet(struct test_conn *c, int reported)
+{
+	int const overhead = c->peer == &test_ipv6 ? 48 : 28;
+	byte quoted[sizeof test_dontfrag];
+	memcpy(quoted, test_dontfrag, test_dontfrag_len);
+	uint16 const other = (uint16)(test_seq_of(quoted) - 1);
+	quoted[16] = (byte)(other >> 8);
+	quoted[17] = (byte)other;
+	return utp_process_icmp_fragmentation(c->ctx, quoted, test_dontfrag_len,
+		(const struct sockaddr *)&c->peer->ss, c->peer->len, (uint16)(reported + overhead));
 }
 
 // An ICMP report quotes another packet than the probe, here a late report
@@ -265,20 +276,40 @@ static void check_icmp_other_packet(const struct test_peer *peer, int floor, int
 {
 	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	int const size = test_first_probe(floor);
-	int const overhead = peer == &test_ipv6 ? 48 : 28;
-	byte quoted[sizeof test_dontfrag];
-	memcpy(quoted, test_dontfrag, test_dontfrag_len);
-	uint16 const other = (uint16)(test_seq_of(quoted) - 1);
-	quoted[16] = (byte)(other >> 8);
-	quoted[17] = (byte)other;
-	test_expect(utp_process_icmp_fragmentation(c.ctx, quoted, test_dontfrag_len,
-		(const struct sockaddr *)&peer->ss, peer->len, (uint16)(reported + overhead)) == 1,
-		"icmp other packet %s: the report is recognised", peer->name);
+	test_expect(report_other_packet(&c, reported) == 1, "icmp other packet %s: the report is recognised",
+		peer->name);
 	test_expect_mtu("icmp other packet", peer, "ICMP", floor, reported, size);
 	if (reported == 1452) {
 		test_conn_ack(&c, c.probe);
 		test_expect_mtu("icmp other packet at the ceiling, probe acked", peer, "ACK", size, 1452, -1);
 	}
+	utp_destroy(c.ctx);
+}
+
+// An ICMP report gives the next hop's MTU: the probe at it is that hop's
+// size, not a guess. A random loss of it is tried again at the same size,
+// and only a second loss sends the search on below it.
+static void check_icmp_probe_lost(const struct test_peer *peer, int floor)
+{
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	// a common size in both families: 1400 bytes IP for IPv4, 1420 for IPv6
+	int const reported = 1372;
+	test_expect(report_other_packet(&c, reported) == 1, "icmp probe lost %s: the report is recognised",
+		peer->name);
+	test_expect_mtu("icmp probe lost", peer, "ICMP", floor, reported, reported);
+	test_conn_ack(&c, test_seq_of(test_sent));
+	size_t sizes[2];
+	for (int i = 0; i < 2; i++) {
+		(void)test_write_until_probe(&c, sizeof test_data, 1);
+		sizes[i] = test_dontfrag_len;
+		lose_at_sack(&c, c.probe);
+		test_now_ms += 10;
+		test_conn_ack(&c, test_seq_of(test_sent));
+	}
+	struct test_mtu const lost = test_last_mtu("PROBE-RESEND");
+	test_expect(sizes[0] == (size_t)reported && sizes[1] == (size_t)reported && lost.ceiling == reported - 1,
+		"icmp probe lost %s: probes %zu, %zu at the reported %d, then ceiling %d", peer->name, sizes[0],
+		sizes[1], reported, lost.ceiling);
 	utp_destroy(c.ctx);
 }
 
@@ -306,6 +337,50 @@ static void check_small_gap(const struct test_peer *peer, int floor)
 		peer->name, floor + 12, test_dontfrag_len);
 	test_conn_ack(&c, c.probe);
 	test_expect_mtu("small gap acked", peer, "DONE", floor + 12, -1, floor + 12);
+	utp_destroy(c.ctx);
+}
+
+// A jumbo host MTU, 9000 bytes IP, on an Ethernet path. After the lost
+// jumbo probe, Ethernet's size is next, and its ACK ends the search there.
+static void check_jumbo(const struct test_peer *peer)
+{
+	int const overhead = peer == &test_ipv6 ? 48 : 28;
+	int const ethernet = 1500 - overhead;
+	// test_dontfrag holds 2048 bytes: lose the jumbo probe by hand
+	struct test_conn c = test_connected(peer, (uint64)(9000 - overhead), 0, 1000);
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	lose_at_sack(&c, c.probe);
+	test_now_ms += 10;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	test_expect((int)test_dontfrag_len == ethernet, "jumbo %s: after the jumbo probe, probe %d (got %zu)",
+		peer->name, ethernet, test_dontfrag_len);
+	test_conn_ack(&c, c.probe);
+	test_expect_mtu("jumbo, Ethernet acked", peer, "DONE", ethernet, -1, ethernet);
+	test_expect(test_dontfrag_count == 2, "jumbo %s: 2 probes (%zu)", peer->name, test_dontfrag_count);
+	utp_destroy(c.ctx);
+}
+
+// A path narrower than every common size below the ceiling: each probe is
+// lost once, and once no common size is left the search ends at the floor,
+// with no binary search between them. The ceiling, then a binary search over
+// the common sizes below it: 2 for IPv4 (1252, 978), 4 of 10 for IPv6.
+static void check_cutoff(const struct test_peer *peer, int floor)
+{
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	// 20 rounds: far more than the 5 probes the search needs
+	for (int round = 0; round < 20; round++) {
+		lose_at_sack(&c, c.probe);
+		test_now_ms += 10;
+		test_conn_ack(&c, test_seq_of(test_sent));
+		if (test_last_mtu("DONE").seen) break;
+		(void)test_write_until_probe(&c, sizeof test_data, 1);
+	}
+	struct test_mtu const done = test_last_mtu("DONE");
+	size_t const want = peer == &test_ipv6 ? 5 : 3;
+	test_expect(done.seen && done.floor == floor && test_dontfrag_count == want,
+		"cutoff %s: done at %d after %zu probes (want %d after %zu)", peer->name, done.floor, test_dontfrag_count,
+		floor, want);
 	utp_destroy(c.ctx);
 }
 
@@ -339,8 +414,8 @@ static void check_big_probe_in_full_window(const struct test_peer *peer, int flo
 }
 
 // The search tries the ceiling first. Acked, it ends there after one probe.
-// With `lose_ceiling` that probe is lost once: the binary search then ends up
-// to 16 bytes short of the ceiling, and does not try it again.
+// With `lose_ceiling` that probe is lost once: the search then ends at the
+// largest common size below it, and does not try the ceiling again.
 static void check_ceiling_first(const struct test_peer *peer, int lose_ceiling)
 {
 	char const *what = lose_ceiling ? "ceiling probe lost" : "ceiling first";
@@ -384,17 +459,23 @@ static struct test_conn connect_acked(const struct test_peer *peer, uint32 windo
 // The peer's receive window holds two packets: too few after a probe to raise
 // duplicate ACKs. The probe goes out with nothing else sent, and its timeout
 // blames it alone. With `tail` bytes more per write, the probe is the first
-// packet of a write, and Nagle holds the rest in the window, unsent.
+// packet of a write, and Nagle holds the rest in the window, unsent. The
+// ceiling stays: a lost probe at the ceiling is the first try, and a probe
+// made smaller to fit the window gets a second try.
 static void check_lone_probe(const struct test_peer *peer, int floor, size_t tail)
 {
 	struct test_conn c = connect_acked(peer, 2 * (uint32)floor);
 	uint16 const probe = test_write_until_probe(&c, (size_t)floor - TEST_HEADER + tail, 2);
+	int const size = (int)test_dontfrag_len;
 	test_expect(test_dontfrag_len != 0 && test_seq_of(test_sent) == probe,
 		"lone probe %s, %zu-byte tail: the last packet sent (last %u, probe %u)", peer->name, tail,
 		test_seq_of(test_sent), probe);
 	test_now_ms += 10 * 1000;
 	utp_check_timeouts(c.ctx);
-	test_expect_mtu("lone probe lost", peer, "PROBE-TIMEOUT", floor, 1452, -1);
+	struct test_mtu const lost = test_last_mtu("PROBE-TIMEOUT");
+	test_expect(lost.seen && lost.floor == floor && lost.ceiling == 1452,
+		"lone probe lost %s, %zu-byte tail: probe %d, floor %d, ceiling %d", peer->name, tail, size, lost.floor,
+		lost.ceiling);
 	utp_destroy(c.ctx);
 }
 
@@ -436,8 +517,8 @@ static void check_lone_probe_steady(const struct test_peer *peer, int floor)
 }
 
 // An 8952-byte host MTU and a 3000-byte peer window: a probe at the ceiling,
-// or at the midpoint, would never fit the window. Each probe is halved toward
-// the floor until it fits, so probes go out and the floor climbs. New packets
+// or at the midpoint, would never fit the window. Each probe takes the next
+// lower common size until it fits, so probes go out and the floor climbs. New packets
 // wait for a lone probe at most one round per probe: other rounds send at
 // least half the window, once slow start has filled it (3 rounds).
 static void check_lone_probe_too_big(const struct test_peer *peer, int floor)
@@ -454,8 +535,10 @@ static void check_lone_probe_too_big(const struct test_peer *peer, int floor)
 		test_conn_ack(&c, test_seq_of(test_sent));
 	}
 	struct test_mtu const acked = test_last_mtu("ACK");
-	test_expect(acked.seen && acked.floor > floor && acked.floor - TEST_HEADER <= (int)test_peer_window,
-		"probe too big for the window %s: the floor climbs, within the window (%d)", peer->name, acked.floor);
+	// the floor climbs to the window, at most 40 bytes short of it
+	test_expect(acked.seen && acked.floor > floor && acked.floor - TEST_HEADER + 40 >= (int)test_peer_window
+			&& acked.floor - TEST_HEADER <= (int)test_peer_window,
+		"probe too big for the window %s: the floor climbs to the window (%d)", peer->name, acked.floor);
 	test_expect((size_t)held <= test_dontfrag_count,
 		"probe too big for the window %s: at most a held round per probe (%d held, %zu probes)", peer->name,
 		held, test_dontfrag_count);
@@ -510,8 +593,11 @@ int main(void)
 		check_icmp_too_wide(peer, floor);
 		check_icmp_other_packet(peer, floor, test_first_probe(floor));
 		check_icmp_other_packet(peer, floor, 1452);
+		check_icmp_probe_lost(peer, floor);
+		check_jumbo(peer);
 		check_icmp_invalid_about_probe(peer, floor);
 		check_small_gap(peer, floor);
+		check_cutoff(peer, floor);
 		check_big_probe_in_full_window(peer, floor);
 		check_ceiling_first(peer, 0);
 		check_ceiling_first(peer, 1);

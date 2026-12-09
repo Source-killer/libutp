@@ -13,8 +13,8 @@ static void check_dupack_blames_probe(const struct test_peer *peer, int floor)
 	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	test_expect((uint16)(test_seq_of(test_sent) - c.probe) >= 3, "dupack %s: 3 packets after the probe", peer->name);
 	for (int i = 0; i < 4; i++) test_conn_ack(&c, (uint16)(c.probe - 1)); // an ACK, then 3 duplicates
-	// one loss blames the probe; the ceiling waits for MTU_PROBE_TRIES (2)
-	test_expect_mtu("dupack before the probe", peer, "DUPACK", floor, 1452, -1);
+	// one loss of a common size lowers the ceiling below it
+	test_expect_mtu("dupack before the probe", peer, "DUPACK", floor, test_first_probe(floor) - 1, -1);
 	utp_destroy(c.ctx);
 }
 

@@ -312,7 +312,23 @@ struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu, ui
 	return c;
 }
 
-int test_first_probe(int floor) { return (floor + 1452) / 2; }
+int test_common_size(int ipv6, int lo, int hi, int median)
+{
+	static const int common[] = { 9000, 1500, 1492, 1480, 1476, 1472, 1460, 1440, 1420, 1412, 1400, 1380, 1280, 1006 };
+	int sizes[sizeof common / sizeof common[0]];
+	size_t n = 0;
+	for (size_t i = 0; i < sizeof common / sizeof common[0]; i++) {
+		int const size = common[i] - (ipv6 ? 48 : 28);
+		if (lo <= size && size < hi) sizes[n++] = size;
+	}
+	if (n == 0) return 0;
+	size_t i = median ? (n - 1) / 2 : 0;
+	// a size less than 12 bytes below another gives way to it
+	while (i > 0 && sizes[i - 1] - sizes[i] < 12) i--;
+	return sizes[i];
+}
+
+int test_first_probe(int floor) { return floor == 1232 ? test_common_size(1, floor + 12, 1452, 1) : 1280 - 28; }
 
 struct test_conn test_connected(const struct test_peer *peer, uint64 udp_mtu, uint64 rtt_ms, uint16 syn_seq)
 {

@@ -50,7 +50,7 @@ static void check_icmp_lookup(const struct test_peer *peer)
 
 // A next-hop MTU below what every link of the family carries (576 for
 // IPv4, 1280 for IPv6, RFC 8200) or above 0x1fff halves the search range
-// instead.
+// instead, and the search goes on below the new ceiling.
 static void check_icmp_bogus_mtu(const struct test_peer *peer, int floor, uint16 next_hop)
 {
 	utp_context *ctx = test_context(1452);
@@ -60,7 +60,7 @@ static void check_icmp_bogus_mtu(const struct test_peer *peer, int floor, uint16
 	int const ceiling = (floor + 1452) / 2;
 	char what[32];
 	(void)snprintf(what, sizeof what, "icmp next-hop %u", (unsigned)next_hop);
-	test_expect_mtu(what, peer, "ICMP", floor, ceiling, (floor + ceiling) / 2);
+	test_expect_mtu(what, peer, "ICMP", floor, ceiling, test_common_size(floor == 1232, floor + 12, ceiling, 1));
 	utp_destroy(ctx);
 }
 
