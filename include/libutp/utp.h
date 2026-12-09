@@ -151,7 +151,7 @@ typedef struct {
 	uint32 mtu_ceiling;	// the MTU search's ceiling: the largest UDP payload it may probe
 	uint32 mtu_probes;	// MTU probes sent
 	uint32 mtu_probes_lost;	// MTU probes lost: a timeout, duplicate ACKs or a resend found them missing,
-				// or an ICMP report named a next hop they fit
+				// or an ICMP report quoted them
 	uint32 icmp_too_big;	// ICMP "fragmentation needed" or "packet too big" reports for this
 				// connection, passed to utp_process_icmp_fragmentation()
 	// Where the time went since the first utp_write(), in ms, up to the

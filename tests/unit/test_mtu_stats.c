@@ -39,6 +39,7 @@ static void check_stats(const struct test_peer *peer, int floor)
 	test_expect(utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
 		(const struct sockaddr *)&peer->ss, peer->len, next_hop) == 1, "stats %s: the ICMP report is taken", peer->name);
 	st = utp_get_stats(c.s);
+	test_expect(st->mtu_probes_lost == 2, "stats %s: the quoted probe lost (%u)", peer->name, st->mtu_probes_lost);
 	test_expect(st->icmp_too_big == 1 && st->mtu_ceiling < next_hop && st->mtu_ceiling >= st->mtu_guess,
 		"stats %s: %u ICMP reports, ceiling %u, floor %u", peer->name, st->icmp_too_big, st->mtu_ceiling,
 		st->mtu_guess);
