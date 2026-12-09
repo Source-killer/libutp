@@ -328,6 +328,13 @@ int test_common_size(int ipv6, int lo, int hi, int median)
 	return sizes[i];
 }
 
+int test_grid_size(int ipv6, int lo, int hi)
+{
+	int const overhead = ipv6 ? 48 : 28;
+	int const first = (lo + overhead + 19) / 20, last = (hi + overhead - 1) / 20;
+	return first > last ? 0 : (first + (last - first + 1) / 2) * 20 - overhead;
+}
+
 int test_first_probe(int floor) { return floor == 1232 ? test_common_size(1, floor + 12, 1452, 1) : 1280 - 28; }
 
 struct test_conn test_connected(const struct test_peer *peer, uint64 udp_mtu, uint64 rtt_ms, uint16 syn_seq)

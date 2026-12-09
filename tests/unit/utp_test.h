@@ -199,6 +199,9 @@ struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu, ui
 // padding, below another gives way to it. With lo the floor + 12 and hi the
 // ceiling, the median is the next probe.
 int test_common_size(int ipv6, int lo, int hi, int median);
+// The upper median of the sizes in [lo, hi) whose IP datagram is a multiple
+// of 20 bytes (MTU_GRID in utp_internal.cpp), as UDP payload; 0 if none.
+int test_grid_size(int ipv6, int lo, int hi);
 // The first probe after the ceiling try at test_context(1452)'s ceiling:
 // 1252 (an IPv6-minimum link, 1280 bytes) for IPv4; for IPv6, whose floor
 // 1232 is that size, the median common size.

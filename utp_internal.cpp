@@ -95,8 +95,8 @@
 // lowers its ceiling only when this many probes in a row at one size are
 // lost (RFC 8899, MAX_PROBES). The RFC's default is 3; 2 already keeps 1%
 // random loss from lowering the ceiling (0 of 300 simulated connections, 3 at
-// 3% loss), and each lost probe costs a resend of its data. A common size
-// (MTU_COMMON_SIZES) gets one try: the search goes on below it.
+// 3% loss), and each lost probe costs a resend of its data. A common or grid
+// size (MTU_COMMON_SIZES, MTU_GRID) gets one try: the search goes on below it.
 #define MTU_PROBE_TRIES 2
 // The MTU search ends once floor and ceiling are this many bytes apart or
 // less: another probe would gain at most that, about 1% of a 1400-byte packet
@@ -114,6 +114,11 @@
 static const uint16 MTU_COMMON_SIZES[] = {
 	9000, 1500, 1492, 1480, 1476, 1472, 1460, 1440, 1420, 1412, 1400, 1380, 1280, 1006
 };
+// Tunnel headers are mostly multiples of 20 bytes (IPv4 20, IPv6 40,
+// WireGuard 60 and 80), and so are the paths they leave below a link's MTU.
+// With no common size left, the search probes the IP sizes that are
+// multiples of this, one try each, and bisects the last gap.
+#define MTU_GRID 20
 
 // Allow a reception window of at least 3 ack_nrs behind seq_nr
 // A non-SYN packet with an ack_nr difference greater than this is
@@ -633,8 +638,9 @@ struct UTPSocket {
 	uint32 mtu_probe_seq, mtu_probe_size;
 	// probes lost in a row at the size being probed
 	uint32 mtu_probe_losses;
-	// a probe at the ceiling itself went out in this search; with no common
-	// size left below the ceiling, the search then ends (mtu_search_update())
+	// the search has tried its top size: with no common size left below the
+	// ceiling, it ends (mtu_search_update()). Cleared when that size is lost
+	// with no common size below it, so the grid and bisection run instead
 	bool mtu_ceiling_probed;
 	// the ceiling is the next-hop MTU of an ICMP report: a probe at it gets
 	// MTU_PROBE_TRIES, not one try before the search goes on below it
@@ -716,6 +722,7 @@ struct UTPSocket {
 	void mtu_reset();
 	uint32 mtu_family_floor() const;
 	uint32 mtu_common_size(uint32 lo, uint32 hi, bool median) const;
+	uint32 mtu_grid_size(uint32 lo, uint32 hi) const;
 	size_t mtu_probe_size_wanted(size_t length, bool oldest) const;
 	size_t mtu_probe_size_for(const OutgoingPacket *pkt) const;
 
@@ -1654,7 +1661,11 @@ void UTPSocket::mtu_search_update()
 		assert(mtu_floor <= mtu_ceiling);
 		// Do another search in 30 minutes
 		mtu_discover_time = utp_call_get_milliseconds(this->ctx, this) + 30 * 60 * 1000;
+		return;
 	}
+
+	uint32 const grid = mtu_grid_size(mtu_floor + PROBE_PADDING_MIN, mtu_ceiling);
+	if (grid != 0) mtu_last = grid;
 }
 
 // Mark the probe in flight lost for its size, so its resend gets no
@@ -1709,10 +1720,10 @@ void UTPSocket::mtu_probe_mark_lost()
 }
 
 // The probe was lost: probe its size again, or lower the ceiling below it
-// after MTU_PROBE_TRIES losses in a row. A common size the search chose
-// gets one try; not a probe made smaller to fit the window. A probe at the
-// host's ceiling with the search still wide open is the first try
-// (mtu_reset()): one loss sends the search on below it instead, and keeps
+// after MTU_PROBE_TRIES losses in a row. A common or grid size (MTU_GRID)
+// the search chose gets one try; not a probe made smaller to fit the window.
+// A probe at the host's ceiling with the search still wide open is the first
+// try (mtu_reset()): one loss sends the search on below it instead, and keeps
 // the ceiling, which may still be the path's.
 void UTPSocket::mtu_probe_lost()
 {
@@ -1735,12 +1746,19 @@ void UTPSocket::mtu_probe_lost()
 			mtu_last = ipv6_min;
 		return;
 	}
+	// the probe's size is a common or grid size the search chose
 	bool const one_try = mtu_probe_size == mtu_last && mtu_probe_size < mtu_ceiling
-		&& mtu_common_size(mtu_probe_size, mtu_probe_size + 1, false) != 0;
+		&& (mtu_common_size(mtu_probe_size, mtu_probe_size + 1, false) != 0
+			|| mtu_grid_size(mtu_probe_size, mtu_probe_size + 1) != 0);
 	if (++mtu_probe_losses < (one_try ? 1 : MTU_PROBE_TRIES)) {
 		mtu_probe_seq = mtu_probe_size = 0;
 		return;
 	}
+	// A reported ceiling lost with no common size below: search the grid,
+	// as below a host ceiling lost at its first try
+	if (mtu_probe_size == mtu_ceiling && mtu_ceiling - mtu_floor > MTU_SEARCH_DONE_GAP
+		&& mtu_common_size(mtu_floor + PROBE_PADDING_MIN, mtu_ceiling, false) == 0)
+		mtu_ceiling_probed = false;
 	mtu_ceiling = mtu_probe_size - 1;
 	mtu_search_update();
 }
@@ -1771,6 +1789,17 @@ uint32 UTPSocket::mtu_common_size(uint32 lo, uint32 hi, bool median) const
 	size_t i = median ? (n - 1) / 2 : 0;
 	while (i > 0 && sizes[i - 1] - sizes[i] < PROBE_PADDING_MIN) --i;
 	return sizes[i];
+}
+
+// The upper median of the sizes in [lo, hi) whose IP datagram is a multiple
+// of MTU_GRID bytes, as UDP payload; 0 if there is none.
+uint32 UTPSocket::mtu_grid_size(uint32 lo, uint32 hi) const
+{
+	uint32 const overhead = udp_ip_overhead(addr.get_family() == AF_INET6);
+	uint32 const first = (lo + overhead + MTU_GRID - 1) / MTU_GRID;
+	uint32 const last = (hi + overhead - 1) / MTU_GRID;
+	if (first > last) return 0;
+	return (first + (last - first + 1) / 2) * MTU_GRID - overhead;
 }
 
 void UTPSocket::mtu_reset()
