@@ -120,6 +120,11 @@ static const uint16 MTU_COMMON_SIZES[] = {
 // multiples of this, one try each, and bisects the last gap.
 #define MTU_GRID 20
 
+// Data timeouts in a row after which the path may have narrowed below the
+// floor with no ICMP report: a black hole (RFC 8899, section 4.3). Its
+// default MAX_PROBES is 3. libutp kills the connection at the 5th.
+#define MTU_BLACK_HOLE_TIMEOUTS 3
+
 // Allow a reception window of at least 3 ack_nrs behind seq_nr
 // A non-SYN packet with an ack_nr difference greater than this is
 // considered suspicious and ignored
@@ -1523,6 +1528,21 @@ void UTPSocket::check_timeouts()
 
 			retransmit_timeout = new_timeout;
 			rto_timeout = ctx->current_ms + new_timeout;
+
+			// Packets larger than the family floor lost again and again: the
+			// path may have narrowed below the floor. A probe counts at its
+			// packet's size: send_packet() pads a copy. Search again from the
+			// family floor; mtu_reset() probes the ceiling first, so after an
+			// outage the next ACK restores it.
+			OutgoingPacket const *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
+			if (retransmit_count == MTU_BLACK_HOLE_TIMEOUTS - 1 && cur_window_packets > 0
+				&& oldest->length > mtu_family_floor()) {
+				log(UTP_LOG_MTU, "MTU [BLACK-HOLE] floor:%d ceiling:%d current:%d"
+					, mtu_floor, mtu_ceiling, mtu_last);
+				// an ICMP report may have put it lower
+				mtu_floor = std::min(mtu_floor, mtu_family_floor());
+				mtu_reset();
+			}
 
 			if (!ignore_loss) {
 				// On Timeout
