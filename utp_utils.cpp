@@ -212,7 +212,6 @@ static inline uint64 UTP_GetMicroseconds()
 	return now;
 }
 
-#define ETHERNET_MTU 1500
 #define GRE_HEADER_SIZE 24
 #define PPPOE_HEADER_SIZE 8
 #define MPPE_HEADER_SIZE 2

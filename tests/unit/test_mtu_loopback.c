@@ -2,7 +2,9 @@
  * Two contexts, a sender and a receiver, joined by an in-memory link that
  * drops datagrams larger than a path MTU. The sender's MTU probes reach a
  * receiving libutp, which must skip their padding and deliver the data
- * intact, and the search must end within 16 bytes of the path. The sweep
+ * intact, and the search must end at the largest common size the path
+ * carries, or within 16 bytes of the path when no common size is below the
+ * host's MTU. The sweep
  * over host UDP MTUs gives probe paddings from 12 bytes to a few hundred,
  * among them those write_padding() splits with one byte left over (268 and
  * 525).
@@ -139,7 +141,13 @@ static void check(const struct test_peer *peer, int floor, uint64 udp_mtu, size_
 {
 	int const got = transfer(peer, udp_mtu, path);
 	size_t const want = path < udp_mtu ? path : (size_t)udp_mtu;
-	test_expect(got >= floor && (size_t)got <= want && (size_t)got + 16 >= want,
+	int const ipv6 = peer == &test_ipv6;
+	int least = (int)want - 16;
+	if (test_common_size(ipv6, floor + 12, (int)udp_mtu, 0) != 0) {
+		int const common = test_common_size(ipv6, floor + 12, (int)want + 1, 0);
+		least = common != 0 ? common : floor;
+	}
+	test_expect(got >= floor && (size_t)got <= want && got >= least,
 		"loopback %s: udp mtu %u, path %zu: floor %d", peer->name, (unsigned)udp_mtu, path, got);
 }
 
@@ -158,8 +166,8 @@ static void sweep(const struct test_peer *peer, int floor)
 	check(peer, floor, (uint64)floor + 268, (size_t)floor + 268);
 	check(peer, floor, (uint64)floor + 525, (size_t)floor + 525);
 	// the first probe, at the ceiling, lost for another reason than its size:
-	// the search goes on from the midpoint, and still ends within 16 bytes of
-	// the path
+	// the search goes on below it, and still ends at the largest common size,
+	// or within 16 bytes of the path
 	drop_probe = 1;
 	check(peer, floor, (uint64)floor + 400, (size_t)floor + 400);
 	test_expect(!drop_probe, "loopback %s: the first probe was dropped", peer->name);
