@@ -173,14 +173,16 @@ static void check_soft(const struct test_peer *peer)
 }
 
 // "Too big" with next-hop MTU `mtu` through utp_process_icmp() on an open
-// connection logs what utp_process_icmp_fragmentation() logs for `want_mtu`.
-static void check_too_big(const struct test_peer *peer, uint32 mtu, uint16 want_mtu)
+// connection, with UTP_ICMP_SOFT set to `soft`, logs what
+// utp_process_icmp_fragmentation() logs for `want_mtu`.
+static void check_too_big(const struct test_peer *peer, int soft, uint32 mtu, uint16 want_mtu)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	test_expect(report(c.ctx, peer, c.syn, too_big(peer), mtu) == 1, "too big %s mtu %u: recognised",
-		peer->name, (unsigned)mtu);
-	test_expect(test_error == -1, "too big %s mtu %u: error %d, want none", peer->name, (unsigned)mtu,
-		test_error);
+	utp_setsockopt(c.s, UTP_ICMP_SOFT, soft);
+	test_expect(report(c.ctx, peer, c.syn, too_big(peer), mtu) == 1, "too big %s soft %d mtu %u: recognised",
+		peer->name, soft, (unsigned)mtu);
+	test_expect(test_error == -1, "too big %s soft %d mtu %u: error %d, want none", peer->name, soft,
+		(unsigned)mtu, test_error);
 	struct test_mtu const got = test_last_mtu("ICMP");
 	utp_destroy(c.ctx);
 
@@ -191,8 +193,8 @@ static void check_too_big(const struct test_peer *peer, uint32 mtu, uint16 want_
 	utp_destroy(c.ctx);
 	test_expect(got.seen && got.floor == want.floor && got.ceiling == want.ceiling
 		&& got.current == want.current,
-		"too big %s mtu %u: MTU [ICMP] %d/%d/%d, want %d/%d/%d as utp_process_icmp_fragmentation(%u)",
-		peer->name, (unsigned)mtu, got.floor, got.ceiling, got.current, want.floor, want.ceiling,
+		"too big %s soft %d mtu %u: MTU [ICMP] %d/%d/%d, want %d/%d/%d as utp_process_icmp_fragmentation(%u)",
+		peer->name, soft, (unsigned)mtu, got.floor, got.ceiling, got.current, want.floor, want.ceiling,
 		want.current, (unsigned)want_mtu);
 }
 
@@ -208,6 +210,30 @@ static void check_not_utp(const struct test_peer *peer)
 	test_expect(new_api(ctx, peer, pkt) == 0, "not uTP %s: an unknown connection id is ignored",
 		peer->name);
 	test_expect(test_error == -1, "not uTP %s: error %d, want none", peer->name, test_error);
+	utp_destroy(ctx);
+}
+
+// With UTP_ICMP_SOFT, port unreachable leaves the connection alone.
+static void check_soft_option(const struct test_peer *peer)
+{
+	byte syn[TEST_HEADER];
+	utp_context *ctx = test_context(1452);
+	test_track(ctx);
+	utp_socket *soft = test_connect(ctx, peer);
+	memcpy(syn, test_sent, sizeof syn);
+	test_expect(utp_setsockopt(soft, UTP_ICMP_SOFT, 1) == 0, "soft option %s: set", peer->name);
+	test_expect(utp_getsockopt(soft, UTP_ICMP_SOFT) == 1, "soft option %s: read back", peer->name);
+	test_expect(new_api(ctx, peer, syn) == 1, "soft option %s: recognised", peer->name);
+	test_expect(test_error == -1, "soft option %s: error %d, want none", peer->name, test_error);
+
+	// a second socket, to another port, without the option
+	struct test_peer const other = test_other_port(peer);
+	utp_socket *hard = test_connect(ctx, &other);
+	test_expect(utp_getsockopt(hard, UTP_ICMP_SOFT) == 0, "soft option %s: off by default", peer->name);
+	memcpy(syn, test_sent, sizeof syn);
+	report(ctx, &other, syn, port_unreachable(peer), 0);
+	test_expect(test_error == UTP_ECONNREFUSED, "soft option %s: the other socket gets %d, want ECONNREFUSED",
+		peer->name, test_error);
 	utp_destroy(ctx);
 }
 
@@ -290,10 +316,12 @@ static void checks(const struct test_peer *peer)
 	check_stale(peer);
 	check_closed(peer);
 	check_soft(peer);
-	check_too_big(peer, 1420, 1420);
+	check_too_big(peer, 0, 1420, 1420);
+	check_too_big(peer, 1, 1420, 1420);
 	// an IPv6 jumbogram path; ee_info is 32 bits
-	check_too_big(peer, 66816, 0xffff);
+	check_too_big(peer, 0, 66816, 0xffff);
 	check_not_utp(peer);
+	check_soft_option(peer);
 	check_old_api(peer);
 }
 

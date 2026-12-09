@@ -547,6 +547,8 @@ struct UTPSocket {
 
 	// Is a FIN packet in the reassembly buffer?
 	bool got_fin:1;
+	// UTP_ICMP_SOFT: take every ICMP error as soft
+	bool icmp_soft:1;
 	// Timeout procedure
 	bool fast_timeout:1;
 
@@ -3126,6 +3128,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->timeout_seq_nr		= 0;
 	conn->last_rcv_win			= 0;
 	conn->got_fin				= false;
+	conn->icmp_soft				= false;
 	conn->fast_timeout			= false;
 	conn->rtt					= 0;
 	conn->retransmit_timeout	= 0;
@@ -3254,6 +3257,10 @@ int utp_setsockopt(UTPSocket* conn, int opt, int val)
 	case UTP_TARGET_DELAY:
 		conn->target_delay = val;
 		return 0;
+
+	case UTP_ICMP_SOFT:
+		conn->icmp_soft = val ? true : false;
+		return 0;
 	}
 
 	return -1;
@@ -3268,6 +3275,7 @@ int utp_getsockopt(UTPSocket* conn, int opt)
 		case UTP_SNDBUF:		return conn->opt_sndbuf;
 		case UTP_RCVBUF:		return conn->opt_rcvbuf;
 		case UTP_TARGET_DELAY:	return conn->target_delay;
+		case UTP_ICMP_SOFT:		return conn->icmp_soft ? 1 : 0;
 	}
 
 	return -1;
@@ -3778,9 +3786,9 @@ static IcmpKind icmp_kind(byte family, uint8 type, uint8 code)
 
 // Should be called for every ICMP or ICMPv6 error report on the UDP socket.
 // libutp decides what it means: "too big" goes to the MTU search; port or
-// protocol unreachable for a packet still in flight ends the connection;
-// other reports change nothing, also while connecting, so that a brief
-// route change cannot fail a connect.
+// protocol unreachable for a packet still in flight ends the connection,
+// unless UTP_ICMP_SOFT is set; other reports change nothing, also while
+// connecting, so that a brief route change cannot fail a connect.
 // A v4-mapped `to` takes ICMPv4 numbers.
 //
 // Returns 1 if the UDP payload (delivered in the ICMP packet) was recognized as a UTP packet, or 0 if it was not
@@ -3801,7 +3809,7 @@ int utp_process_icmp(utp_context *ctx, const byte *buffer, size_t len, const str
 	// Our ACKs carry the next seq_nr, so it counts as in flight.
 	const uint16 seq = ((const PacketFormatV1*)buffer)->seq_nr;
 	const bool in_flight = uint16(conn->seq_nr - seq) <= conn->cur_window_packets;
-	if (kind == ICMP_HARD && in_flight)
+	if (kind == ICMP_HARD && !conn->icmp_soft && in_flight)
 		icmp_reset(conn);
 	return 1;
 }
