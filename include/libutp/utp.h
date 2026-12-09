@@ -192,6 +192,7 @@ int				utp_process_udp					(utp_context *ctx, const byte *buf, size_t len, const
 int				utp_process_icmp_error			(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen);
 // next_hop_mtu: the MTU an ICMP "fragmentation needed" or ICMPv6 "packet too big" reports, an IP size
 int				utp_process_icmp_fragmentation	(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16 next_hop_mtu);
+int				utp_process_icmp				(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint8 type, uint8 code, uint32 next_hop_mtu);
 void			utp_check_timeouts				(utp_context *ctx);
 void			utp_issue_deferred_acks			(utp_context *ctx);
 utp_context_stats* utp_get_context_stats		(utp_context *ctx);

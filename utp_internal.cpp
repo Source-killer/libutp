@@ -3564,7 +3564,7 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 	return 1;
 }
 
-// Called by utp_process_icmp_fragmentation() and utp_process_icmp_error() below
+// Called by the utp_process_icmp*() functions below
 static UTPSocket* parse_icmp_payload(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen)
 {
 	assert(ctx);
@@ -3693,6 +3693,41 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 	return 1;
 }
 
+// A hard ICMP error on `conn`: an error for the user, unless the user has had
+// one or closed the socket. Resetting a closed socket would keep it from
+// being freed; resetting a reset one would repeat its error.
+static void icmp_reset(UTPSocket *conn)
+{
+	const int err = (conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET;
+
+	switch(conn->state) {
+		case CS_IDLE:
+		case CS_RESET:
+		case CS_DESTROY_DELAY:
+		case CS_DESTROY:
+			#if UTP_DEBUG_LOGGING
+			conn->ctx->log(UTP_LOG_DEBUG, NULL, "ICMP from %s in state %s, ignoring", addrfmt(conn->addr, addrbuf), statenames[conn->state]);
+			#endif
+			return;
+
+		case CS_FIN_SENT:
+			#if UTP_DEBUG_LOGGING
+			conn->ctx->log(UTP_LOG_DEBUG, NULL, "ICMP from %s in state CS_FIN_SENT, setting state to CS_DESTROY", addrfmt(conn->addr, addrbuf));
+			#endif
+			conn->state = CS_DESTROY;
+			return;
+
+		default:
+			#if UTP_DEBUG_LOGGING
+			conn->ctx->log(UTP_LOG_DEBUG, NULL, "ICMP from %s, setting state to CS_RESET and causing error %d", addrfmt(conn->addr, addrbuf), err);
+			#endif
+			conn->state = CS_RESET;
+			break;
+	}
+
+	utp_call_on_error(conn->ctx, conn, err);
+}
+
 // Should be called when an ICMP message is received that should tear down the connection.
 //
 // Returns 1 if the UDP payload (delivered in the ICMP packet) was recognized as a UTP packet, or 0 if it was not
@@ -3707,33 +3742,67 @@ int utp_process_icmp_error(utp_context *ctx, const byte *buffer, size_t len, con
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
 
-	const int err = (conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET;
-	const PackedSockAddr addr((const SOCKADDR_STORAGE*)to, tolen);
+	icmp_reset(conn);
+	return 1;
+}
 
-	switch(conn->state) {
-		// Don't pass on errors for idle/closed connections
-		case CS_IDLE:
-			#if UTP_DEBUG_LOGGING
-			ctx->log(UTP_LOG_DEBUG, NULL, "ICMP from %s in state CS_IDLE, ignoring", addrfmt(addr, addrbuf));
-			#endif
-			return 1;
+// ICMPv4 (RFC 792) and ICMPv6 (RFC 4443) numbers utp_process_icmp() acts on
+static const uint8 UTP_ICMP4_DEST_UNREACH = 3;
+static const uint8 UTP_ICMP4_PROT_UNREACH = 2;	// code of UTP_ICMP4_DEST_UNREACH
+static const uint8 UTP_ICMP4_PORT_UNREACH = 3;	// code of UTP_ICMP4_DEST_UNREACH
+static const uint8 UTP_ICMP4_FRAG_NEEDED = 4;	// code of UTP_ICMP4_DEST_UNREACH
+static const uint8 UTP_ICMP6_DEST_UNREACH = 1;
+static const uint8 UTP_ICMP6_PORT_UNREACH = 4;	// code of UTP_ICMP6_DEST_UNREACH
+static const uint8 UTP_ICMP6_TOO_BIG = 2;
+static const uint8 UTP_ICMP6_PARAM_PROB = 4;
+static const uint8 UTP_ICMP6_UNKNOWN_NEXT = 1;	// code of UTP_ICMP6_PARAM_PROB: IPv6's protocol unreachable
 
-		case CS_FIN_SENT:
-			#if UTP_DEBUG_LOGGING
-			ctx->log(UTP_LOG_DEBUG, NULL, "ICMP from %s in state CS_FIN_SENT, setting state to CS_DESTROY and causing error %d", addrfmt(addr, addrbuf), err);
-			#endif
-			conn->state = CS_DESTROY;
-			break;
+enum IcmpKind { ICMP_SOFT, ICMP_HARD, ICMP_TOO_BIG };
 
-		default:
-			#if UTP_DEBUG_LOGGING
-			ctx->log(UTP_LOG_DEBUG, NULL, "ICMP from %s, setting state to CS_RESET and causing error %d", addrfmt(addr, addrbuf), err);
-			#endif
-			conn->state = CS_RESET;
-			break;
+// Only a report that nothing listens on the peer's port (or for UDP at all)
+// ends a connection, as for TCP (RFC 1122 4.2.3.9). Other reports, such as
+// host unreachable during a route change, are left to the timeouts.
+static IcmpKind icmp_kind(byte family, uint8 type, uint8 code)
+{
+	if (family == AF_INET) {
+		if (type != UTP_ICMP4_DEST_UNREACH) return ICMP_SOFT;
+		if (code == UTP_ICMP4_FRAG_NEEDED) return ICMP_TOO_BIG;
+		if (code == UTP_ICMP4_PORT_UNREACH || code == UTP_ICMP4_PROT_UNREACH) return ICMP_HARD;
+		return ICMP_SOFT;
 	}
+	if (type == UTP_ICMP6_TOO_BIG) return ICMP_TOO_BIG;
+	if (type == UTP_ICMP6_DEST_UNREACH && code == UTP_ICMP6_PORT_UNREACH) return ICMP_HARD;
+	if (type == UTP_ICMP6_PARAM_PROB && code == UTP_ICMP6_UNKNOWN_NEXT) return ICMP_HARD;
+	return ICMP_SOFT;
+}
 
-	utp_call_on_error(conn->ctx, conn, err);
+// Should be called for every ICMP or ICMPv6 error report on the UDP socket.
+// libutp decides what it means: "too big" goes to the MTU search; port or
+// protocol unreachable for a packet still in flight ends the connection;
+// other reports change nothing, also while connecting, so that a brief
+// route change cannot fail a connect.
+// A v4-mapped `to` takes ICMPv4 numbers.
+//
+// Returns 1 if the UDP payload (delivered in the ICMP packet) was recognized as a UTP packet, or 0 if it was not
+//
+// @buf, @len, @to, @tolen: as for utp_process_icmp_error()
+// @type, @code: the report's ICMP or ICMPv6 type and code
+// @next_hop_mtu: as for utp_process_icmp_fragmentation(), but 32 bits as ICMPv6 has it; used for "too big" only
+int utp_process_icmp(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint8 type, uint8 code, uint32 next_hop_mtu)
+{
+	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
+	if (!conn) return 0;
+
+	const IcmpKind kind = icmp_kind(conn->addr.get_family(), type, code);
+	if (kind == ICMP_TOO_BIG)
+		return utp_process_icmp_fragmentation(ctx, buffer, len, to, tolen, uint16(std::min<uint32>(next_hop_mtu, 0xffff)));
+
+	// A late report on a packet the peer has acked is soft (RFC 5927 4.1).
+	// Our ACKs carry the next seq_nr, so it counts as in flight.
+	const uint16 seq = ((const PacketFormatV1*)buffer)->seq_nr;
+	const bool in_flight = uint16(conn->seq_nr - seq) <= conn->cur_window_packets;
+	if (kind == ICMP_HARD && in_flight)
+		icmp_reset(conn);
 	return 1;
 }
 
