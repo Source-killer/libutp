@@ -11,10 +11,19 @@
 static void check_dupack_blames_probe(const struct test_peer *peer, int floor)
 {
 	struct test_conn c = test_probe_out(peer, 1452, 1000);
-	test_expect((uint16)(test_seq_of(test_sent) - c.probe) >= 3, "dupack %s: 3 packets after the probe", peer->name);
-	for (int i = 0; i < 4; i++) test_conn_ack(&c, (uint16)(c.probe - 1)); // an ACK, then 3 duplicates
-	// one loss of a common size lowers the ceiling below it
-	test_expect_mtu("dupack before the probe", peer, "DUPACK", floor, test_first_probe(floor) - 1, -1);
+	int const size = test_first_probe(floor);
+	// MTU_PROBE_TRIES losses of a size lower the ceiling below it
+	for (int i = 0; i < 2; i++) {
+		if (i > 0) {
+			test_now_ms += 10;
+			test_conn_ack(&c, test_seq_of(test_sent));
+			(void)test_write_until_probe(&c, sizeof test_data, 1);
+		}
+		test_expect((uint16)(test_seq_of(test_sent) - c.probe) >= 3 && (int)test_dontfrag_len == size,
+			"dupack %s: 3 packets after the probe of %d bytes (got %zu)", peer->name, size, test_dontfrag_len);
+		for (int j = 0; j < 4; j++) test_conn_ack(&c, (uint16)(c.probe - 1)); // an ACK, then 3 duplicates
+	}
+	test_expect_mtu("dupack before the probe", peer, "DUPACK", floor, size - 1, -1);
 	utp_destroy(c.ctx);
 }
 

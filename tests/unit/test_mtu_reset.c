@@ -75,6 +75,64 @@ static void check_probe_across_reset(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// After a reset, the floor an earlier search found stays. With no common
+// size between it and the ceiling, that search ended there: a lost try at
+// the ceiling ends this one too, rather than search the grid below it.
+static void check_reset_ceiling_lost(const struct test_peer *peer)
+{
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	int const raised = (int)test_dontfrag_len;
+	test_conn_ack(&c, c.probe);
+	int const ceiling = raised + 20;
+	test_expect(test_common_size(0, raised + 12, ceiling, 0) == 0, "reset ceiling lost %s: no common size in %d-%d",
+		peer->name, raised + 12, ceiling);
+	test_udp_mtu = (uint64)ceiling;
+	test_now_ms += 31 * 60 * 1000;
+	// MTU_PROBE_TRIES losses
+	for (int i = 0; i < 2; i++) {
+		if (i > 0) {
+			test_now_ms += 10;
+			test_conn_ack(&c, test_seq_of(test_sent));
+		}
+		uint16 const probe = test_write_until_probe(&c, sizeof test_data, 1);
+		test_expect(test_dontfrag_len == (size_t)ceiling, "reset ceiling lost %s: probe %d bytes (got %zu)",
+			peer->name, ceiling, test_dontfrag_len);
+		// an ACK of the packet before the probe, then 3 duplicates: it was lost
+		for (int j = 0; j < 4; j++) test_conn_ack(&c, (uint16)(probe - 1));
+	}
+	test_expect_mtu("reset ceiling lost", peer, "DUPACK", raised, raised, raised);
+	utp_destroy(c.ctx);
+}
+
+// An IPv6 host MTU below the family's minimum, from a callback, leaves the
+// floor below 1232 bytes. After a reset to a ceiling less than 12 bytes over
+// SLIP's 1006 bytes IP, the ceiling's probe is lost twice (MTU_PROBE_TRIES):
+// the search goes on at the common size below it, not at the lost ceiling
+// again.
+static void check_reset_below_family_floor(void)
+{
+	const struct test_peer *peer = &test_ipv6;
+	struct test_conn c = test_connected(peer, 900, 0, 1000);
+	test_udp_mtu = 968;
+	test_now_ms += 31 * 60 * 1000;
+	// MTU_PROBE_TRIES losses
+	for (int i = 0; i < 2; i++) {
+		uint16 const probe = test_write_until_probe(&c, sizeof test_data, 1);
+		test_expect(test_dontfrag_len == 968, "reset below the family floor: probe %d at 968 bytes (got %zu)", i + 1,
+			test_dontfrag_len);
+		// an ACK of the packet before the probe, then 3 duplicates: it was lost
+		for (int j = 0; j < 4; j++) test_conn_ack(&c, (uint16)(probe - 1));
+		test_now_ms += 10;
+		test_conn_ack(&c, test_seq_of(test_sent));
+	}
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	test_expect(test_dontfrag_len == 1006 - 48, "reset below the family floor: then probe %d bytes (got %zu)",
+		1006 - 48, test_dontfrag_len);
+	test_conn_ack(&c, c.probe);
+	test_expect_mtu("reset below the family floor", peer, "DONE", 1006 - 48, -1, 1006 - 48);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	for (int i = 0; i < TEST_FAMILIES; i++) {
@@ -85,6 +143,10 @@ int main(void)
 		check_reset_keeps_floor(peer);
 		check_probe_across_reset(peer);
 	}
+	// IPv4 only: IPv6 has a common size every few bytes above its floor
+	check_reset_ceiling_lost(&test_ipv4);
+	check_reset_ceiling_lost(&test_v4_mapped);
+	check_reset_below_family_floor();
 
 	// narrower than the floor: the floor follows, and the search is done
 	check_reset(&test_ipv4, 500, 500);
