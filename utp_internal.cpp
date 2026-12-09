@@ -1105,7 +1105,8 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		: (pkt->transmissions == 1) ? payload_bandwidth
 		: retransmit_overhead;
 	if (probe_size == 0) {
-		send_data((byte*)pkt->data, pkt->length, type, 0);
+		// built before the floor came down
+		send_data((byte*)pkt->data, pkt->length, type, pkt->length > mtu_floor ? UTP_UDP_FRAGMENT : 0);
 		return;
 	}
 

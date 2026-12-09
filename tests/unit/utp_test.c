@@ -15,6 +15,7 @@ size_t test_sent_len;
 byte test_dontfrag[2048];
 size_t test_dontfrag_len;
 size_t test_sent_count, test_sent_bytes, test_dontfrag_count;
+size_t test_fragment_count, test_fragment_len;
 uint32 test_peer_window;
 byte test_data[64 * 1024];
 long test_max_window;
@@ -48,6 +49,10 @@ static uint64 on_sendto(utp_callback_arguments *a)
 		test_dontfrag_len = test_sent_len;
 		test_dontfrag_count++;
 		memcpy(test_dontfrag, a->buf, test_sent_len);
+	}
+	if (a->flags & UTP_UDP_FRAGMENT) {
+		test_fragment_count++;
+		test_fragment_len = a->len;
 	}
 	return 0;
 }
@@ -169,6 +174,7 @@ utp_context *test_context(uint64 udp_mtu)
 	test_sent_len = 0;
 	test_dontfrag_len = 0;
 	test_sent_count = test_sent_bytes = test_dontfrag_count = 0;
+	test_fragment_count = test_fragment_len = 0;
 	test_udp_mtu_calls = 0;
 	test_peer_window = 1 << 20;
 	mtu_line_count = 0;
@@ -310,6 +316,29 @@ struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu, ui
 	struct test_conn c = test_connected(peer, udp_mtu, 0, syn_seq);
 	(void)test_skip_ceiling_try(&c, udp_mtu);
 	return c;
+}
+
+struct test_conn test_done_at_ceiling(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	test_conn_ack(&c, c.probe);
+	test_conn_ack(&c, test_seq_of(test_sent));
+	test_expect_mtu("done at the ceiling", peer, "DONE", 1452, 1452, 1452);
+	return c;
+}
+
+size_t test_ack_old_packets(struct test_conn *c)
+{
+	size_t queued = test_fragment_count;
+	for (int round = 0; round < 50; round++) {
+		test_now_ms += 10;
+		test_conn_ack(c, test_seq_of(test_sent));
+		if (test_fragment_count == queued) return queued;
+		queued = test_fragment_count;
+	}
+	test_expect(0, "ack old packets %s: still UTP_UDP_FRAGMENT sends after 50 ACKs", c->peer->name);
+	return queued;
 }
 
 int test_common_size(int ipv6, int lo, int hi, int median)
@@ -484,6 +513,13 @@ void test_expect_mtu(const char *what, const struct test_peer *peer, const char 
 int test_result(void)
 {
 	return failures ? 1 : 0;
+}
+
+int test_family_floor(const struct test_peer *peer)
+{
+	int i = 0;
+	while (test_families[i].peer != peer) i++;
+	return test_families[i].floor;
 }
 
 int test_each_family(void (*checks)(const struct test_peer *peer))

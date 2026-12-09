@@ -267,7 +267,8 @@ uint64 callback_on_state_change(utp_callback_arguments *a)
 }
 
 #ifdef __linux__
-// the socket's IP_MTU_DISCOVER mode, which every packet but a probe uses
+// the socket's IP_MTU_DISCOVER mode, which every packet uses but a probe and
+// a UTP_UDP_FRAGMENT packet
 int pmtudisc;
 
 void set_pmtudisc(int mode)
@@ -277,10 +278,12 @@ void set_pmtudisc(int mode)
 }
 
 // An MTU probe goes out whole with DF set, even above a path MTU the kernel
-// learned. Fragments would confirm a size the path does not carry
-void send_probe(const utp_callback_arguments *a)
+// learned (IP_PMTUDISC_PROBE): fragments would confirm a size the path does
+// not carry. A packet built before the MTU dropped goes out with DF clear
+// (IP_PMTUDISC_DONT), for routers to fragment.
+void send_pmtudisc(const utp_callback_arguments *a, int mode)
 {
-	set_pmtudisc(IP_PMTUDISC_PROBE);
+	set_pmtudisc(mode);
 	sendto(fd, a->buf, a->len, 0, a->address, a->address_len);
 	set_pmtudisc(pmtudisc);
 }
@@ -301,8 +304,8 @@ uint64 callback_sendto(utp_callback_arguments *a)
 		hexdump(a->buf, a->len);
 
 	#ifdef __linux__
-	if (probe) {
-		send_probe(a);
+	if (probe || (a->flags & UTP_UDP_FRAGMENT)) {
+		send_pmtudisc(a, probe ? IP_PMTUDISC_PROBE : IP_PMTUDISC_DONT);
 		return 0;
 	}
 	#endif

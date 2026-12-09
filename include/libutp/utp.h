@@ -41,7 +41,15 @@ enum {
 	// every packet after it is fragmented. A host that cannot send probes
 	// this way should answer UTP_GET_UDP_MTU with a size its paths carry,
 	// such as the default, not with utp_route_udp_mtu().
-	UTP_UDP_DONTFRAG = 2	// Used to be a #define as UDP_IP_DONTFRAG
+	UTP_UDP_DONTFRAG = 2,	// Used to be a #define as UDP_IP_DONTFRAG
+	// UTP_SENDTO flag: the datagram is larger than the current MTU floor, and
+	// uTP cannot split it: it was built before the floor came down (an ICMP
+	// report, a black hole, a smaller UTP_GET_UDP_MTU). The path may or may
+	// not carry it.
+	// Let the network fragment it (IPv4: clear the don't-fragment bit;
+	// Linux: IP_PMTUDISC_DONT), or fragment it on the host. A host that
+	// cannot should send it as any other datagram.
+	UTP_UDP_FRAGMENT = 4
 };
 
 enum {

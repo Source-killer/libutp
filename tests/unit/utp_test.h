@@ -43,6 +43,9 @@ extern size_t test_dontfrag_len;
 // Every packet sent since test_context(): how many, their bytes, and how
 // many were sent with UTP_UDP_DONTFRAG.
 extern size_t test_sent_count, test_sent_bytes, test_dontfrag_count;
+// Packets sent with UTP_UDP_FRAGMENT since test_context(), and the length of
+// the last one.
+extern size_t test_fragment_count, test_fragment_len;
 
 // The start of every packet sent since test_context(): its header and a
 // selective ACK, if there is one. Only the last TEST_HISTORY are kept.
@@ -90,6 +93,8 @@ struct test_family {
 };
 enum { TEST_FAMILIES = 3 };
 extern const struct test_family test_families[TEST_FAMILIES];
+// The floor test_families gives `peer`.
+int test_family_floor(const struct test_peer *peer);
 
 // MTU search state from the last "MTU [<tag>]" log line.
 struct test_mtu {
@@ -193,6 +198,12 @@ uint16 test_write_until_probe(struct test_conn *c, size_t len, int acks);
 uint16 test_skip_ceiling_try(struct test_conn *c, uint64 udp_mtu);
 // test_connected() at `syn_seq`, then test_skip_ceiling_try().
 struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu, uint16 syn_seq);
+// A connection whose search is done at the 1452-byte ceiling, all acked.
+struct test_conn test_done_at_ceiling(const struct test_peer *peer);
+// ACK everything sent, 10 ms apart, until no more packets go out with
+// UTP_UDP_FRAGMENT: those built at the old floor are gone. A failed check
+// after 50 ACKs. Returns test_fragment_count.
+size_t test_ack_old_packets(struct test_conn *c);
 // The common link MTUs (MTU_COMMON_SIZES in utp_internal.cpp) as UDP
 // payload, in [lo, hi): the upper median of those there if `median`, else
 // the largest; 0 if there is none. A size less than 12 bytes, the smallest
