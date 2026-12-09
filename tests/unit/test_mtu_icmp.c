@@ -76,6 +76,36 @@ static void check_one_above_close_common(const struct test_peer *peer, uint16 ne
 	utp_destroy(c.ctx);
 }
 
+// Packets built at 1452 before a report of 1300 go out again with
+// UTP_UDP_FRAGMENT at their old size; new packets fit the new floor and a
+// probe never gets the flag.
+static void check_old_packets(const struct test_peer *peer)
+{
+	int const payload = 1300 - (peer == &test_ipv6 ? 40 : 20) - 8;
+	struct test_conn c = test_done_at_ceiling(peer);
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	utp_process_icmp_fragmentation(c.ctx, test_sent, test_sent_len,
+		(const struct sockaddr *)&peer->ss, peer->len, 1300);
+	// longer than every RTO up to the 5th (16 s)
+	test_now_ms += 20 * 1000;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_fragment_count != 0 && test_fragment_len == 1452,
+		"old packets %s: resent at 1452 bytes with UTP_UDP_FRAGMENT (%zu sends, last %zu bytes)", peer->name,
+		test_fragment_count, test_fragment_len);
+	size_t const queued = test_ack_old_packets(&c);
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	test_expect(test_sent_len <= (size_t)payload, "old packets %s: new packets of %zu bytes fit %d", peer->name,
+		test_sent_len, payload);
+	// the report closed the search at its size: the next probe is the
+	// ceiling, when the search starts again
+	test_now_ms += 30 * 60 * 1000;
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	test_expect(test_dontfrag_len > (size_t)payload && test_fragment_count == queued,
+		"old packets %s: probe of %zu bytes without UTP_UDP_FRAGMENT (%zu sends, %zu before)", peer->name,
+		test_dontfrag_len, test_fragment_count, queued);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	check(&test_ipv4, 1420, 1420 - 20 - 8);
@@ -102,5 +132,9 @@ int main(void)
 	// one above 1420, with 1412 below it, on a 1420-byte path
 	check_one_above_close_common(&test_ipv4, 1421, 1420 - 20 - 8);
 	check_one_above_close_common(&test_ipv6, 1421, 1420 - 40 - 8);
+
+	check_old_packets(&test_ipv4);
+	check_old_packets(&test_ipv6);
+	check_old_packets(&test_v4_mapped);
 	return test_result();
 }

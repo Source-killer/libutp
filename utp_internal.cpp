@@ -1138,7 +1138,9 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		: (pkt->transmissions == 1) ? payload_bandwidth
 		: retransmit_overhead;
 	if (probe_size == 0) {
-		send_data((byte*)pkt->data, pkt->length, type, UTP_UDP_STABLE_BUFFER);
+		// built before the floor came down
+		send_data((byte*)pkt->data, pkt->length, type,
+			UTP_UDP_STABLE_BUFFER | (pkt->length > mtu_floor ? UTP_UDP_FRAGMENT : 0));
 		return;
 	}
 
@@ -1178,7 +1180,8 @@ size_t UTPSocket::mtu_probe_size_for(const OutgoingPacket *pkt) const
 {
 	const PacketFormatV1 *p1 = (const PacketFormatV1*)pkt->data;
 	uint16 const pkt_seq_nr = p1->seq_nr;
-	if (pkt_seq_nr == 0 || pkt->transmissions > 0 || p1->type() != ST_DATA)
+	// a packet built before the floor came down goes with UTP_UDP_FRAGMENT
+	if (pkt_seq_nr == 0 || pkt->transmissions > 0 || p1->type() != ST_DATA || pkt->length > mtu_floor)
 		return 0;
 	bool const oldest = pkt_seq_nr == ((seq_nr - cur_window_packets) & ACK_NR_MASK);
 	size_t const probe_size = mtu_probe_size_wanted(pkt->length, oldest);
@@ -4055,6 +4058,8 @@ ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_i
 			conn->cur_window_packets);
 		#endif
 		conn->write_outgoing_packet(num_to_send, ST_DATA, iovec, num_iovecs);
+		// sending it may have lowered the floor (mtu_reset())
+		packet_size = conn->get_packet_size();
 		num_to_send = std::min(bytes, packet_size);
 
 		if (num_to_send == 0) {

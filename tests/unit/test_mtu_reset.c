@@ -133,6 +133,22 @@ static void check_reset_below_family_floor(void)
 	utp_destroy(c.ctx);
 }
 
+// The reset comes at the first packet sent after 30 minutes, built at the
+// old floor. The packets the same write builds after it fit the new one.
+static void check_reset_in_write(const struct test_peer *peer)
+{
+	struct test_conn c = test_done_at_ceiling(peer);
+	test_udp_mtu = 1300;
+	test_now_ms += 31 * 60 * 1000;
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	test_expect_mtu("reset in a write", peer, "RESET", 1300, 1300, 1300);
+	size_t const fragment = test_ack_old_packets(&c);
+	test_expect(fragment == 1 && test_sent_len <= 1300,
+		"reset in a write %s: one packet at the old floor (%zu fragment-OK sends), then %zu bytes", peer->name,
+		fragment, test_sent_len);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	for (int i = 0; i < TEST_FAMILIES; i++) {
@@ -142,6 +158,7 @@ int main(void)
 		check_reset(peer, 1452, floor);
 		check_reset_keeps_floor(peer);
 		check_probe_across_reset(peer);
+		check_reset_in_write(peer);
 	}
 	// IPv4 only: IPv6 has a common size every few bytes above its floor
 	check_reset_ceiling_lost(&test_ipv4);

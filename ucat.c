@@ -317,7 +317,7 @@ void send_packet(const utp_callback_arguments *a)
 
 #ifdef __linux__
 // the socket's IP_MTU_DISCOVER and, with -6, IPV6_MTU_DISCOVER modes,
-// which every packet but a probe uses
+// which every packet uses but a probe and a UTP_UDP_FRAGMENT packet
 int pmtudisc, pmtudisc6;
 
 void set_pmtudisc(int v6, int mode)
@@ -328,14 +328,18 @@ void set_pmtudisc(int v6, int mode)
 }
 
 // An MTU probe goes out whole with DF set, even above a path MTU the kernel
-// learned. Fragments would confirm a size the path does not carry. libutp
-// passes a v4-mapped peer as AF_INET: it is sent to over IPv4, which
-// IP_MTU_DISCOVER controls
-void send_probe(const utp_callback_arguments *a)
+// learned (IP_PMTUDISC_PROBE): fragments would confirm a size the path does
+// not carry. A packet built before the MTU dropped goes out with DF clear
+// (IP_PMTUDISC_DONT), for routers to fragment. libutp passes a v4-mapped
+// peer as AF_INET: it is sent to over IPv4, which IP_MTU_DISCOVER controls
+void send_pmtudisc(const utp_callback_arguments *a, int probe)
 {
 	int const v6 = a->address->sa_family == AF_INET6;
 
-	set_pmtudisc(v6, v6 ? IPV6_PMTUDISC_PROBE : IP_PMTUDISC_PROBE);
+	if (v6)
+		set_pmtudisc(v6, probe ? IPV6_PMTUDISC_PROBE : IPV6_PMTUDISC_DONT);
+	else
+		set_pmtudisc(v6, probe ? IP_PMTUDISC_PROBE : IP_PMTUDISC_DONT);
 	send_packet(a);
 	set_pmtudisc(v6, v6 ? pmtudisc6 : pmtudisc);
 }
@@ -348,14 +352,15 @@ uint64 callback_sendto(utp_callback_arguments *a)
 {
 	int const probe = (a->flags & UTP_UDP_DONTFRAG) != 0;
 
-	debug("sendto: %zd byte packet to %s%s\n", a->len, addr_str(a->address), probe ? DF_NOTE : "");
+	debug("sendto: %zd byte packet to %s%s\n", a->len, addr_str(a->address),
+				probe ? DF_NOTE : (a->flags & UTP_UDP_FRAGMENT) ? "  (may fragment)" : "");
 
 	if (o_debug >= 3)
 		hexdump(a->buf, a->len);
 
 	#ifdef __linux__
-	if (probe) {
-		send_probe(a);
+	if (probe || (a->flags & UTP_UDP_FRAGMENT)) {
+		send_pmtudisc(a, probe);
 		return 0;
 	}
 	#endif
@@ -435,7 +440,7 @@ void setup(void)
 	utp_set_callback(ctx, UTP_LOG,				&callback_log);
 	utp_set_callback(ctx, UTP_SENDTO,			&callback_sendto);
 #ifdef __linux__
-	// send_probe() sends probes as UTP_UDP_DONTFRAG asks
+	// send_pmtudisc() sends probes as UTP_UDP_DONTFRAG asks
 	utp_set_callback(ctx, UTP_GET_UDP_MTU,		&utp_route_udp_mtu);
 #endif
 	utp_set_callback(ctx, UTP_ON_ERROR,			&callback_on_error);

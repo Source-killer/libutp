@@ -34,6 +34,13 @@ typedef struct UTPSocket					utp_socket;
 typedef struct struct_utp_context			utp_context;
 
 enum {
+	// The don't-fragment (DF) bit of UTP_SENDTO's datagrams, for IPv4 and IPv6, has two states:
+	// - UTP_UDP_DONTFRAG: DF on.
+	// - UTP_UDP_FRAGMENT: DF off.
+	// IPv6 has no DF bit: there the two states say whether the host may fragment the datagram.
+	// With neither flag, send as the socket does by default. Such a datagram is no larger than
+	// the MTU floor, a size libutp expects the path to carry without fragmentation.
+
 	// UTP_SENDTO flag: the datagram is an MTU probe. Send it with the
 	// don't-fragment bit set, and never fragment it locally, even above a
 	// path MTU the system has learned (Linux: IP_PMTUDISC_PROBE). A probe
@@ -42,6 +49,16 @@ enum {
 	// this way should answer UTP_GET_UDP_MTU with a size its paths carry,
 	// such as the default, not with utp_route_udp_mtu().
 	UTP_UDP_DONTFRAG = 2,	// Used to be a #define as UDP_IP_DONTFRAG
+	// UTP_SENDTO flag: the datagram is larger than the current MTU floor, and
+	// uTP cannot split it: it was built before the floor came down (an ICMP
+	// report, a black hole, a smaller UTP_GET_UDP_MTU). The path may or may
+	// not carry it.
+	// Send it with DF off, so that it may be fragmented: for IPv4 by the host
+	// or a router (Linux: IP_PMTUDISC_DONT), for IPv6 only by the host, as
+	// IPv6 routers do not fragment. A host that cannot should send it as any
+	// other datagram. Linux fragments IPv6 only to the path MTU it knows:
+	// after a black hole, the datagram goes out whole and is lost again.
+	UTP_UDP_FRAGMENT = 4,
 
 	// UTP_SENDTO's buf is the packet libutp keeps for resending, not a temporary copy.
 	// libutp frees or reuses it only while it processes an incoming packet, checks timeouts
