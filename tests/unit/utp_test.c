@@ -36,6 +36,7 @@ static struct test_sent_packet history[TEST_HISTORY];
 static uint32 next_random;
 static char mtu_lines[32][128];
 static size_t mtu_line_count;
+static char icmp_line[160];
 static int failures;
 
 uint64 test_on_sendto(utp_callback_arguments *a)
@@ -64,6 +65,8 @@ static uint64 on_log(utp_callback_arguments *a)
 		(void)snprintf(mtu_lines[mtu_line_count % 32], sizeof mtu_lines[0], "%s", line);
 		mtu_line_count++;
 	}
+	const char *icmp = strstr((const char *)a->buf, "ICMP ");
+	if (icmp != NULL) (void)snprintf(icmp_line, sizeof icmp_line, "%s", icmp);
 	const char *window = strstr((const char *)a->buf, " max_window:");
 	if (window != NULL) test_max_window = strtol(window + strlen(" max_window:"), NULL, 10);
 	return 0;
@@ -180,6 +183,7 @@ utp_context *test_context(uint64 udp_mtu)
 	test_udp_mtu_calls = 0;
 	test_peer_window = 1 << 20;
 	mtu_line_count = 0;
+	icmp_line[0] = '\0';
 	test_max_window = -1;
 	test_accepted = NULL;
 	test_accept_count = 0;
@@ -502,3 +506,5 @@ int test_each_family(void (*checks)(const struct test_peer *peer))
 	for (int i = 0; i < TEST_FAMILIES; i++) checks(test_families[i].peer);
 	return test_result();
 }
+
+const char *test_last_icmp(void) { return icmp_line; }

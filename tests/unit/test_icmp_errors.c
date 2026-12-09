@@ -12,7 +12,13 @@ struct icmp_report {
 	uint8 type, code;
 };
 
-static int is_v4(const struct test_peer *peer) { return peer != &test_ipv6; }
+// IPv4, or IPv6 with a v4-mapped address (::ffff:a.b.c.d)
+static int is_v4(const struct test_peer *peer)
+{
+	if (peer->ss.ss_family != AF_INET6) return 1;
+	static const byte mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
+	return memcmp(&((const struct sockaddr_in6 *)&peer->ss)->sin6_addr, mapped, sizeof mapped) == 0;
+}
 
 static int report(utp_context *ctx, const struct test_peer *peer, const byte *pkt,
 	struct icmp_report r, uint32 mtu)
@@ -125,14 +131,68 @@ static void check_hard_on_ack(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// A late report on a packet the peer has acked, such as the SYN, is soft
-// (RFC 5927 4.1): it may come from a NAT that has opened since.
-static void check_stale(const struct test_peer *peer)
+// An older ACK of a receiving connection carries the same seq_nr as the
+// latest: a late report on it is soft.
+static void check_stale_ack(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	test_expect(new_api(c.ctx, peer, c.syn) == 1, "stale %s: recognised", peer->name);
-	test_expect(test_error == -1, "stale %s: error %d, want none", peer->name, test_error);
-	test_expect(still_reads(&c), "stale %s: data is still read", peer->name);
+	still_reads(&c);
+	utp_issue_deferred_acks(c.ctx);
+	byte ack[TEST_HEADER];
+	memcpy(ack, test_sent, sizeof ack);
+	for (int i = 0; i < 2; i++) {
+		still_reads(&c);
+		utp_issue_deferred_acks(c.ctx);
+	}
+	test_expect(new_api(c.ctx, peer, ack) == 1, "stale ACK %s: recognised", peer->name);
+	test_expect(test_error == -1, "stale ACK %s: error %d, want none", peer->name, test_error);
+	test_expect(still_reads(&c), "stale ACK %s: data is still read", peer->name);
+	utp_destroy(c.ctx);
+}
+
+// A connection the peer has closed (CS_GOT_FIN), its FIN acked.
+static struct test_conn fin_acked(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	struct test_pkt const fin = test_conn_pkt(&c, TEST_ST_FIN, c.peer_seq++);
+	test_receive_pkt(c.ctx, peer, &fin);
+	utp_issue_deferred_acks(c.ctx);
+	test_expect(test_type_of(test_sent) == TEST_ST_STATE, "after FIN %s: the FIN is acked", peer->name);
+	return c;
+}
+
+// The peer closed (CS_GOT_FIN) and nothing of ours is in flight: a report on
+// our last ACK ends the connection without an error, as a timeout does.
+static void check_hard_after_fin(const struct test_peer *peer)
+{
+	struct test_conn c = fin_acked(peer);
+	byte ack[TEST_HEADER];
+	memcpy(ack, test_sent, sizeof ack);
+	new_api(c.ctx, peer, ack);
+	test_expect(test_error == -1, "hard after FIN %s: error %d, want none", peer->name, test_error);
+	utp_destroy(c.ctx);
+}
+
+// The peer closed (CS_GOT_FIN) and then sends a RESET: that reports
+// UTP_ECONNRESET, so a host that has not closed the socket learns of it.
+static void check_reset_after_fin(const struct test_peer *peer)
+{
+	struct test_conn c = fin_acked(peer);
+	struct test_pkt const rst = test_conn_pkt(&c, TEST_ST_RESET, c.peer_seq);
+	test_receive_pkt(c.ctx, peer, &rst);
+	test_expect(test_error == UTP_ECONNRESET, "reset after FIN %s: error %d, want UTP_ECONNRESET", peer->name,
+		test_error);
+	utp_destroy(c.ctx);
+}
+
+// A late report on a packet the peer has acked, such as the SYN, is soft
+// (RFC 5927 4.1): it may come from a NAT that has opened since.
+static void check_stale(const struct test_peer *peer, hard_report_fn hard, const char *api)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	test_expect(hard(c.ctx, peer, c.syn) == 1, "stale %s %s: recognised", peer->name, api);
+	test_expect(test_error == -1, "stale %s %s: error %d, want none", peer->name, api, test_error);
+	test_expect(still_reads(&c), "stale %s %s: data is still read", peer->name, api);
 	utp_destroy(c.ctx);
 }
 
@@ -173,27 +233,61 @@ static void check_soft(const struct test_peer *peer)
 }
 
 // "Too big" with next-hop MTU `mtu` through utp_process_icmp() on an open
-// connection logs what utp_process_icmp_fragmentation() logs for `want_mtu`.
-static void check_too_big(const struct test_peer *peer, uint32 mtu, uint16 want_mtu)
+// connection, with UTP_ICMP_SOFT set to `soft`, logs what
+// utp_process_icmp_fragmentation() logs for `want_mtu`.
+static void check_too_big(const struct test_peer *peer, int soft, uint32 mtu, uint16 want_mtu)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	test_expect(report(c.ctx, peer, c.syn, too_big(peer), mtu) == 1, "too big %s mtu %u: recognised",
-		peer->name, (unsigned)mtu);
-	test_expect(test_error == -1, "too big %s mtu %u: error %d, want none", peer->name, (unsigned)mtu,
-		test_error);
+	byte pkt[TEST_HEADER];
+	in_flight(&c, pkt);
+	utp_setsockopt(c.s, UTP_ICMP_SOFT, soft);
+	test_expect(report(c.ctx, peer, pkt, too_big(peer), mtu) == 1, "too big %s soft %d mtu %u: recognised",
+		peer->name, soft, (unsigned)mtu);
+	test_expect(test_error == -1, "too big %s soft %d mtu %u: error %d, want none", peer->name, soft,
+		(unsigned)mtu, test_error);
 	struct test_mtu const got = test_last_mtu("ICMP");
 	utp_destroy(c.ctx);
 
 	c = test_connected(peer, 1452, 0, 1000);
-	utp_process_icmp_fragmentation(c.ctx, c.syn, TEST_HEADER, (const struct sockaddr *)&peer->ss,
+	in_flight(&c, pkt);
+	utp_process_icmp_fragmentation(c.ctx, pkt, TEST_HEADER, (const struct sockaddr *)&peer->ss,
 		peer->len, want_mtu);
 	struct test_mtu const want = test_last_mtu("ICMP");
 	utp_destroy(c.ctx);
 	test_expect(got.seen && got.floor == want.floor && got.ceiling == want.ceiling
 		&& got.current == want.current,
-		"too big %s mtu %u: MTU [ICMP] %d/%d/%d, want %d/%d/%d as utp_process_icmp_fragmentation(%u)",
-		peer->name, (unsigned)mtu, got.floor, got.ceiling, got.current, want.floor, want.ceiling,
+		"too big %s soft %d mtu %u: MTU [ICMP] %d/%d/%d, want %d/%d/%d as utp_process_icmp_fragmentation(%u)",
+		peer->name, soft, (unsigned)mtu, got.floor, got.ceiling, got.current, want.floor, want.ceiling,
 		want.current, (unsigned)want_mtu);
+}
+
+// "Too big" quoting the acked SYN is late, yet still bounds the path:
+// utp_process_icmp() acts on it as utp_process_icmp_fragmentation() does.
+static void check_stale_too_big(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	test_expect(report(c.ctx, peer, c.syn, too_big(peer), 1300) == 1, "late too big %s: recognised", peer->name);
+	struct test_mtu const got = test_last_mtu("ICMP");
+	utp_destroy(c.ctx);
+
+	c = test_connected(peer, 1452, 0, 1000);
+	utp_process_icmp_fragmentation(c.ctx, c.syn, TEST_HEADER, (const struct sockaddr *)&peer->ss, peer->len, 1300);
+	struct test_mtu const want = test_last_mtu("ICMP");
+	utp_destroy(c.ctx);
+	test_expect(want.seen && got.seen == want.seen && got.floor == want.floor && got.ceiling == want.ceiling
+		&& got.current == want.current, "late too big %s: MTU [ICMP] %d/%d/%d, want %d/%d/%d", peer->name,
+		got.floor, got.ceiling, got.current, want.floor, want.ceiling, want.current);
+}
+
+// A jumbo next-hop MTU, above the ceiling, leaves the ceiling as it is.
+static void check_jumbo_too_big(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	byte pkt[TEST_HEADER];
+	in_flight(&c, pkt);
+	report(c.ctx, peer, pkt, too_big(peer), 66816);
+	test_expect_mtu("jumbo too big", peer, "ICMP", -1, 1452, -1);
+	utp_destroy(c.ctx);
 }
 
 static void check_not_utp(const struct test_peer *peer)
@@ -211,7 +305,55 @@ static void check_not_utp(const struct test_peer *peer)
 	utp_destroy(ctx);
 }
 
-// utp_process_icmp_error() still resets on any report.
+// Whether the last ICMP log line ends with `what`.
+static int logged(const char *what)
+{
+	const char *line = test_last_icmp();
+	size_t const n = strlen(line), w = strlen(what);
+	return n >= w && strcmp(line + n - w, what) == 0;
+}
+
+// With UTP_ICMP_SOFT, port unreachable leaves a connecting socket alone;
+// once open, it ends the connection as without the option.
+static void check_soft_option(const struct test_peer *peer)
+{
+	byte syn[TEST_HEADER];
+	utp_context *ctx = test_context(1452);
+	test_track(ctx);
+	utp_socket *soft = test_connect(ctx, peer);
+	memcpy(syn, test_sent, sizeof syn);
+	test_expect(utp_setsockopt(soft, UTP_ICMP_SOFT, 1) == 0, "soft option %s: set", peer->name);
+	test_expect(utp_getsockopt(soft, UTP_ICMP_SOFT) == 1, "soft option %s: read back", peer->name);
+	test_expect(new_api(ctx, peer, syn) == 1, "soft option %s: recognised", peer->name);
+	test_expect(test_error == -1, "soft option %s: error %d, want none", peer->name, test_error);
+	test_expect(logged(": hard, ignored (UTP_ICMP_SOFT)"), "soft option %s: logged \"%s\"",
+		peer->name, test_last_icmp());
+
+	// a second socket, to another port, without the option
+	struct test_peer const other = test_other_port(peer);
+	utp_socket *hard = test_connect(ctx, &other);
+	test_expect(utp_getsockopt(hard, UTP_ICMP_SOFT) == 0, "soft option %s: off by default", peer->name);
+	memcpy(syn, test_sent, sizeof syn);
+	new_api(ctx, &other, syn);
+	test_expect(test_error == UTP_ECONNREFUSED, "soft option %s: the other socket gets %d, want ECONNREFUSED",
+		peer->name, test_error);
+	test_expect(logged(": hard, ends the connection"), "soft option %s: logged \"%s\"", peer->name,
+		test_last_icmp());
+	utp_destroy(ctx);
+
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	utp_setsockopt(c.s, UTP_ICMP_SOFT, 1);
+	byte pkt[TEST_HEADER];
+	in_flight(&c, pkt);
+	new_api(c.ctx, peer, pkt);
+	test_expect(test_error == UTP_ECONNRESET, "soft option %s open: error %d, want ECONNRESET", peer->name,
+		test_error);
+	test_expect(logged(": hard, ends the connection"), "soft option %s open: logged \"%s\"",
+		peer->name, test_last_icmp());
+	utp_destroy(c.ctx);
+}
+
+// utp_process_icmp_error() resets on any report about a packet in flight.
 static void check_old_api(const struct test_peer *peer)
 {
 	byte syn[TEST_HEADER];
@@ -222,12 +364,17 @@ static void check_old_api(const struct test_peer *peer)
 	utp_destroy(ctx);
 }
 
-// A socket the user closed is freed, with no error, whatever reports come.
-static void expect_freed(utp_context *ctx, const char *what, const struct test_peer *peer, const char *api)
+// A socket the user closed is freed, whatever reports come. A report ends
+// it with error `want` (-1: none), as a RESET or a timeout does, and only once.
+static void expect_freed(utp_context *ctx, int want, const char *what, const struct test_peer *peer,
+	const char *api)
 {
-	test_expect(test_error == -1, "%s %s %s: error %d, want none", what, peer->name, api, test_error);
+	test_expect(test_error == want, "%s %s %s: error %d, want %d", what, peer->name, api, test_error, want);
+	test_error = -1;
 	test_now_ms += 60 * 1000;
 	utp_check_timeouts(ctx);
+	test_expect(test_error == -1, "%s %s %s: error %d after the timeouts, want none", what, peer->name, api,
+		test_error);
 	test_expect(test_on_destroying == 1, "%s %s %s: freed %d times, want 1", what, peer->name, api,
 		test_on_destroying);
 }
@@ -243,7 +390,7 @@ static void check_hard_after_close(const struct test_peer *peer, hard_report_fn 
 	utp_close(c.s);
 	test_error = -1;
 	test_expect(hard(c.ctx, peer, pkt) == 1, "hard after close %s %s: recognised", peer->name, api);
-	expect_freed(c.ctx, "hard after close", peer, api);
+	expect_freed(c.ctx, -1, "hard after close", peer, api);
 	utp_destroy(c.ctx);
 }
 
@@ -257,7 +404,7 @@ static void check_close_while_connecting(const struct test_peer *peer, hard_repo
 	memcpy(syn, test_sent, sizeof syn);
 	utp_close(s);
 	test_expect(hard(ctx, peer, syn) == 1, "close while connecting %s %s: recognised", peer->name, api);
-	expect_freed(ctx, "close while connecting", peer, api);
+	expect_freed(ctx, UTP_ECONNRESET, "close while connecting", peer, api);
 	utp_destroy(ctx);
 }
 
@@ -269,7 +416,7 @@ static void check_close_with_data(const struct test_peer *peer, hard_report_fn h
 	in_flight(&c, pkt);
 	utp_close(c.s);
 	test_expect(hard(c.ctx, peer, pkt) == 1, "close with data %s %s: recognised", peer->name, api);
-	expect_freed(c.ctx, "close with data", peer, api);
+	expect_freed(c.ctx, UTP_ECONNRESET, "close with data", peer, api);
 	utp_destroy(c.ctx);
 }
 
@@ -287,13 +434,21 @@ static void checks(const struct test_peer *peer)
 {
 	check_hard(peer);
 	check_hard_on_ack(peer);
-	check_stale(peer);
+	check_stale_ack(peer);
+	check_hard_after_fin(peer);
+	check_reset_after_fin(peer);
+	check_stale(peer, new_api, "new");
+	check_stale(peer, old_api, "old");
 	check_closed(peer);
 	check_soft(peer);
-	check_too_big(peer, 1420, 1420);
+	check_too_big(peer, 0, 1420, 1420);
+	check_too_big(peer, 1, 1420, 1420);
 	// an IPv6 jumbogram path; ee_info is 32 bits
-	check_too_big(peer, 66816, 0xffff);
+	check_too_big(peer, 0, 66816, 0xffff);
+	check_jumbo_too_big(peer);
+	check_stale_too_big(peer);
 	check_not_utp(peer);
+	check_soft_option(peer);
 	check_old_api(peer);
 }
 

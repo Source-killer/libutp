@@ -569,6 +569,8 @@ struct UTPSocket {
 
 	// Is a FIN packet in the reassembly buffer?
 	bool got_fin:1;
+	// UTP_ICMP_SOFT: take every ICMP error as soft
+	bool icmp_soft:1;
 	// Timeout procedure
 	bool fast_timeout:1;
 
@@ -3200,6 +3202,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->timeout_seq_nr		= 0;
 	conn->last_rcv_win			= 0;
 	conn->got_fin				= false;
+	conn->icmp_soft				= false;
 	conn->fast_timeout			= false;
 	conn->rtt_us				= 0;
 	conn->rtt_var_us			= 0;
@@ -3331,6 +3334,10 @@ int utp_setsockopt(UTPSocket* conn, int opt, int val)
 	case UTP_TARGET_DELAY:
 		conn->target_delay = val;
 		return 0;
+
+	case UTP_ICMP_SOFT:
+		conn->icmp_soft = val ? true : false;
+		return 0;
 	}
 
 	return -1;
@@ -3345,6 +3352,7 @@ int utp_getsockopt(UTPSocket* conn, int opt)
 		case UTP_SNDBUF:		return conn->opt_sndbuf;
 		case UTP_RCVBUF:		return conn->opt_rcvbuf;
 		case UTP_TARGET_DELAY:	return conn->target_delay;
+		case UTP_ICMP_SOFT:		return conn->icmp_soft ? 1 : 0;
 	}
 
 	return -1;
@@ -3711,11 +3719,20 @@ static UTPSocket* parse_icmp_payload(utp_context *ctx, const byte *buffer, size_
 // @tolen: address length
 // @next_hop_mtu: the next hop's MTU as the ICMP or ICMPv6 message reports it: an IP datagram size,
 //                 headers included (sock_extended_err.ee_info on Linux), not a UDP payload size
+static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu);
+
 int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16 next_hop_mtu)
 {
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
-	utp_update_clock(ctx, conn);
+	return icmp_too_big(conn, buffer, next_hop_mtu);
+}
+
+// utp_process_icmp_fragmentation() on the connection `buffer` quotes; an
+// ICMPv6 next-hop MTU has 32 bits
+static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu)
+{
+	utp_update_clock(conn->ctx, conn);
 	++conn->_stats.icmp_too_big;
 	// No packet of ours has started the search yet (utp_initialize_socket()),
 	// so none was too big. Acting on the report would end the search at the
@@ -3732,12 +3749,13 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 
 	bool const ipv6 = conn->addr.get_family() == AF_INET6;
 	// Constrain the next_hop_mtu to sane values.  It might not be initialized or sent properly,
-	// and every IPv6 link carries at least 1280 bytes (RFC 8200)
+	// and every IPv6 link carries at least 1280 bytes (RFC 8200). A jumbo one
+	// at or above the ceiling changes nothing (below).
 	// next_hop_mtu is an IP datagram size; mtu_ceiling is a UDP payload size. Not
 	// get_udp_overhead(): libutp's default adds Teredo's outer headers for IPv6, and
 	// those are not part of an ICMPv6 MTU
-	uint32 const reported = next_hop_mtu - udp_ip_overhead(ipv6);
-	bool const valid = next_hop_mtu >= (ipv6 ? IPV6_MIN_MTU : 576) && next_hop_mtu < 0x2000;
+	bool const valid = next_hop_mtu >= (ipv6 ? IPV6_MIN_MTU : 576u);
+	uint32 const reported = valid ? next_hop_mtu - udp_ip_overhead(ipv6) : 0;
 	// A report quoting the probe means it was lost. mtu_probe_lost() below counts
 	// the one that gives a next hop the probe fits; count the others here
 	if (about_probe && !(valid && conn->mtu_probe_size <= reported)) ++conn->_stats.mtu_probes_lost;
@@ -3789,17 +3807,39 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 	return 1;
 }
 
-// A hard ICMP error on `conn`: an error for the user, unless the user has had
-// one or closed the socket. Resetting a closed socket would keep it from
-// being freed; resetting a reset one would repeat its error.
-static void icmp_reset(UTPSocket *conn)
+// The report quotes a packet the peer has not acked, so it is about the
+// connection as it is now (RFC 5927 4.1): a SYN, DATA or FIN in the send
+// window, or an ACK that still carries the next seq_nr and a recent ack_nr.
+// A receiving connection sends only ACKs, all with the same seq_nr.
+static bool icmp_in_flight(const UTPSocket *conn, const PacketFormatV1 *pf)
+{
+	uint16 const seq = pf->seq_nr;
+	switch (pf->type()) {
+		case ST_SYN:
+		case ST_DATA:
+		case ST_FIN:
+			return uint16(conn->seq_nr - 1 - seq) < conn->cur_window_packets;
+		case ST_STATE:
+			return conn->state != CS_SYN_SENT && uint16(conn->seq_nr - seq) <= conn->cur_window_packets
+				&& uint16(conn->ack_nr - pf->ack_nr) <= 1;
+		default:
+			return false;
+	}
+}
+
+// A hard ICMP error on `conn` about the packet `pf`: an error for the user,
+// unless the packet is acked, or the user has had an error. A socket the
+// user closed goes to CS_DESTROY to be freed, and reports the error as a
+// RESET or a timeout does; resetting a reset one would repeat its error.
+static void icmp_reset(UTPSocket *conn, const PacketFormatV1 *pf)
 {
 	const int err = (conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET;
+
+	if (!icmp_in_flight(conn, pf)) return;
 
 	switch(conn->state) {
 		case CS_IDLE:
 		case CS_RESET:
-		case CS_DESTROY_DELAY:
 		case CS_DESTROY:
 			#if UTP_DEBUG_LOGGING
 			conn->ctx->log(UTP_LOG_DEBUG, NULL, "ICMP from %s in state %s, ignoring", addrfmt(conn->addr, addrbuf), statenames[conn->state]);
@@ -3807,11 +3847,19 @@ static void icmp_reset(UTPSocket *conn)
 			return;
 
 		case CS_FIN_SENT:
+		case CS_DESTROY_DELAY:
 			#if UTP_DEBUG_LOGGING
-			conn->ctx->log(UTP_LOG_DEBUG, NULL, "ICMP from %s in state CS_FIN_SENT, setting state to CS_DESTROY", addrfmt(conn->addr, addrbuf));
+			conn->ctx->log(UTP_LOG_DEBUG, NULL, "ICMP from %s in state %s, setting state to CS_DESTROY and causing error %d", addrfmt(conn->addr, addrbuf), statenames[conn->state], err);
 			#endif
 			conn->state = CS_DESTROY;
-			return;
+			break;
+
+		case CS_GOT_FIN:
+			conn->state = CS_RESET;
+			// as check_timeouts(): with nothing of ours in flight, the
+			// connection was done
+			if (conn->cur_window_packets == 0) return;
+			break;
 
 		default:
 			#if UTP_DEBUG_LOGGING
@@ -3838,7 +3886,7 @@ int utp_process_icmp_error(utp_context *ctx, const byte *buffer, size_t len, con
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
 
-	icmp_reset(conn);
+	icmp_reset(conn, (const PacketFormatV1*)buffer);
 	return 1;
 }
 
@@ -3874,9 +3922,9 @@ static IcmpKind icmp_kind(byte family, uint8 type, uint8 code)
 
 // Should be called for every ICMP or ICMPv6 error report on the UDP socket.
 // libutp decides what it means: "too big" goes to the MTU search; port or
-// protocol unreachable for a packet still in flight ends the connection;
-// other reports change nothing, also while connecting, so that a brief
-// route change cannot fail a connect.
+// protocol unreachable for a packet still in flight ends the connection,
+// unless UTP_ICMP_SOFT is set while connecting; other reports change nothing, also while
+// connecting, so that a brief route change cannot fail a connect.
 // A v4-mapped `to` takes ICMPv4 numbers.
 //
 // Returns 1 if the UDP payload (delivered in the ICMP packet) was recognized as a UTP packet, or 0 if it was not
@@ -3889,16 +3937,25 @@ int utp_process_icmp(utp_context *ctx, const byte *buffer, size_t len, const str
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
 
-	const IcmpKind kind = icmp_kind(conn->addr.get_family(), type, code);
-	if (kind == ICMP_TOO_BIG)
-		return utp_process_icmp_fragmentation(ctx, buffer, len, to, tolen, uint16(std::min<uint32>(next_hop_mtu, 0xffff)));
-
 	// A late report on a packet the peer has acked is soft (RFC 5927 4.1).
-	// Our ACKs carry the next seq_nr, so it counts as in flight.
-	const uint16 seq = ((const PacketFormatV1*)buffer)->seq_nr;
-	const bool in_flight = uint16(conn->seq_nr - seq) <= conn->cur_window_packets;
-	if (kind == ICMP_HARD && in_flight)
-		icmp_reset(conn);
+	// A late "too big" still bounds the path, as for
+	// utp_process_icmp_fragmentation().
+	const PacketFormatV1 *pf = (const PacketFormatV1*)buffer;
+	const IcmpKind kind = icmp_kind(conn->addr.get_family(), type, code);
+	const bool in_flight = icmp_in_flight(conn, pf);
+	// UTP_ICMP_SOFT is for a hole-punch connect: once open, the peer is there
+	const bool soft = conn->icmp_soft && conn->state == CS_SYN_SENT;
+	const char *what = kind == ICMP_TOO_BIG ? "too big"
+		: !in_flight ? "not in flight, ignored"
+		: kind == ICMP_SOFT ? "soft, ignored"
+		: soft ? "hard, ignored (UTP_ICMP_SOFT)"
+		: "hard, ends the connection";
+	conn->log(UTP_LOG_NORMAL, "ICMP %u/%u about seq_nr:%u: %s", type, code, (uint)(uint16)pf->seq_nr, what);
+
+	if (kind == ICMP_TOO_BIG)
+		return icmp_too_big(conn, buffer, next_hop_mtu);
+	if (kind == ICMP_HARD && !soft)
+		icmp_reset(conn, pf);
 	return 1;
 }
 

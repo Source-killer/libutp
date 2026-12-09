@@ -72,7 +72,7 @@ int main(void)
 	check_icmp_lookup(&test_ipv4);
 	check_icmp_lookup(&test_ipv6);
 	check_icmp_lookup(&test_v4_mapped);
-	static const uint16 bogus[] = { 0, 575, 0x2000 };
+	static const uint16 bogus[] = { 0, 575 };
 	for (int i = 0; i < TEST_FAMILIES; i++)
 		for (size_t j = 0; j < sizeof bogus / sizeof bogus[0]; j++)
 			check_icmp_bogus_mtu(test_families[i].peer, test_families[i].floor, bogus[j]);
