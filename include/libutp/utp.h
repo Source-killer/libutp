@@ -102,11 +102,6 @@ enum {
 	UTP_RCVBUF,
 	UTP_TARGET_DELAY,
 
-	// socket option that may only be queried: the smoothed round trip time
-	// in milliseconds, from ACKs of data sent once; 0 before the first one,
-	// and while it is under 1 ms
-	UTP_RTT,
-
 	UTP_ARRAY_SIZE	// must be last
 };
 
@@ -211,6 +206,9 @@ ssize_t			utp_writev						(utp_socket *s, struct utp_iovec *iovec, size_t num_io
 int				utp_getpeername					(utp_socket *s, struct sockaddr *addr, socklen_t *addrlen);
 void			utp_read_drained				(utp_socket *s);
 int				utp_get_delays					(utp_socket *s, uint32 *ours, uint32 *theirs, uint32 *age);
+// The smoothed round trip time in microseconds, from ACKs of packets sent
+// once, in *rtt_us. Returns -1 before the first such ACK.
+int				utp_get_rtt						(utp_socket *s, uint32 *rtt_us);
 utp_socket_stats* utp_get_stats					(utp_socket *s);
 utp_context*	utp_get_context					(utp_socket *s);
 void			utp_close						(utp_socket *s);

@@ -566,15 +566,16 @@ struct UTPSocket {
 
 	void *userdata;
 
-	// Round trip time, in ms: rtt_x8 / 8
+	// Round trip time, in ms: rtt_us rounded
 	uint rtt;
-	// The smoothed round trip time in 1/8 ms. An average of whole ms would
-	// drop the eighth of each change it adds and stop moving within 8 ms of
-	// the samples.
-	uint rtt_x8;
-	// false until the first sample, which a sub-ms rtt of 0 cannot tell
+	// The smoothed round trip time and its variance in us. In whole ms a LAN's
+	// samples read 0 or 1, and an average of them stops moving within a few ms
+	// of the samples.
+	uint64 rtt_us;
+	uint64 rtt_var_us;
+	// false until the first sample
 	bool got_rtt;
-	// Round trip time variance
+	// Round trip time variance, in ms: rtt_var_us rounded
 	uint rtt_var;
 	// Round trip timeout
 	uint rto;
@@ -785,7 +786,7 @@ struct UTPSocket {
 	int ack_packet(uint16 seq);
 	size_t selective_ack_bytes(uint base, const byte* mask, byte len, int64& min_rtt);
 	void selective_ack(uint base, const byte *mask, byte len);
-	void apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt);
+	int apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt);
 	size_t get_packet_size() const;
 };
 
@@ -1772,31 +1773,32 @@ int UTPSocket::ack_packet(uint16 seq)
 
 	// if we never re-sent the packet, update the RTT estimate
 	if (pkt->transmissions == 1) {
-		// Estimate the round trip time.
-		const uint32 ertt = (uint32)((utp_call_get_microseconds(this->ctx, this) - pkt->time_sent) / 1000);
-		if (!got_rtt) {
-			// First round trip time sample
-			got_rtt = true;
-			rtt_x8 = ertt * 8;
-			rtt_var = ertt / 2;
-			// sanity check. rtt should never be more than 6 seconds
-//			assert(rtt < 6000);
-		} else {
-			// Compute new round trip times
-			const int delta = (int)rtt - ertt;
-			rtt_var = rtt_var + (int)(abs(delta) - rtt_var) / 4;
-			rtt_x8 = rtt_x8 - rtt_x8/8 + ertt;
-			// sanity check. rtt should never be more than 6 seconds
-//			assert(rtt < 6000);
-			rtt_hist.add_sample(ertt, ctx->current_ms);
-		}
-		rtt = rtt_x8 / 8;
-		rto = std::max<uint>(rtt + rtt_var * 4U, 1000U);
+		// Estimate the round trip time. A UTP_GET_MICROSECONDS that steps back
+		// gives no sample.
+		const uint64 now = utp_call_get_microseconds(this->ctx, this);
+		if (now >= pkt->time_sent) {
+			const uint64 ertt_us = now - pkt->time_sent;
+			if (!got_rtt) {
+				// First round trip time sample
+				got_rtt = true;
+				rtt_us = ertt_us;
+				rtt_var_us = ertt_us / 2;
+			} else {
+				// Compute new round trip times
+				const uint64 delta = rtt_us > ertt_us ? rtt_us - ertt_us : ertt_us - rtt_us;
+				rtt_var_us = rtt_var_us - rtt_var_us / 4 + delta / 4;
+				rtt_us = rtt_us - rtt_us / 8 + ertt_us / 8;
+			}
+			rtt_hist.add_sample((uint32)(ertt_us / 1000), ctx->current_ms);
+			rtt = (uint)((rtt_us + 500) / 1000);
+			rtt_var = (uint)((rtt_var_us + 500) / 1000);
+			rto = std::max<uint>(rtt + rtt_var * 4U, 1000U);
 
-		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "rtt:%u avg:%u var:%u rto:%u",
-			ertt, rtt, rtt_var, rto);
-		#endif
+			#if UTP_DEBUG_LOGGING
+			log(UTP_LOG_DEBUG, "rtt:%u avg:%u var:%u rto:%u",
+				(uint)(ertt_us / 1000), rtt, rtt_var, rto);
+			#endif
+		}
 
 	}
 	retransmit_timeout = rto;
@@ -2029,7 +2031,8 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
 	duplicate_ack = count;
 }
 
-void UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt)
+// Returns the delay sample for UTP_ON_DELAY_SAMPLE, in ms.
+int UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt)
 {
 	// the delay can never be greater than the rtt. The min_rtt
 	// variable is the RTT in microseconds
@@ -2038,8 +2041,6 @@ void UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 mi
 	int32 our_delay = std::min<uint32>(our_hist.get_value(), uint32(min_rtt));
 	assert(our_delay != INT_MAX);
 	assert(our_delay >= 0);
-
-	utp_call_on_delay_sample(this->ctx, this, our_delay / 1000);
 
 	// This test the connection under heavy load from foreground
 	// traffic. Pretend that our delays are very high to force the
@@ -2148,6 +2149,7 @@ void UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 mi
 			average_delay, clock_drift, clock_drift_raw, penalty / 1000,
 			current_delay_sum, current_delay_samples, average_delay_base,
 			uint64(last_maxed_out_window), int(opt_sndbuf), uint64(ctx->current_ms));
+	return our_delay / 1000;
 }
 
 static void utp_register_recv_packet(UTPSocket *conn, size_t len)
@@ -2548,8 +2550,12 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// only apply the congestion controller on acks
 	// if we don't have a delay measurement, there's
 	// no point in invoking the congestion control
+	// UTP_ON_DELAY_SAMPLE and UTP_ON_CONNECT wait for ack_packet() and
+	// selective_ack(): utp_get_rtt() in them reads this ACK's sample
+	int delay_sample_ms = -1;
+	bool connected = false;
 	if (actual_delay != 0 && acked_bytes >= 1)
-		conn->apply_ccontrol(acked_bytes, actual_delay, min_rtt);
+		delay_sample_ms = conn->apply_ccontrol(acked_bytes, actual_delay, min_rtt);
 
 	// sanity check, the other end should never ack packets
 	// past the point we've sent
@@ -2608,14 +2614,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		// Outgoing connection completion
 		if (pk_flags == ST_STATE && conn->state == CS_SYN_SENT)	{
 			conn->state = CS_CONNECTED;
-		
-			// If the user has defined the ON_CONNECT callback, use that to
-			// notify the user that the socket is now connected.  If ON_CONNECT
-			// has not been defined, notify the user via ON_STATE_CHANGE.
-			if (conn->ctx->callbacks[UTP_ON_CONNECT])
-				utp_call_on_connect(conn->ctx, conn);
-			else
-				utp_call_on_state_change(conn->ctx, conn, UTP_STATE_CONNECT);
+			connected = true;
 
 		// We've sent a fin, and everything was ACKed (including the FIN),
 		// it's safe to destroy the socket. cur_window_packets == acks
@@ -2728,6 +2727,18 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// Process selective acknowledgent
 	if (selack_ptr != NULL) {
 		conn->selective_ack(pk_ack_nr + 2, selack_ptr, selack_ptr[-1]);
+	}
+
+	if (delay_sample_ms >= 0)
+		utp_call_on_delay_sample(conn->ctx, conn, delay_sample_ms);
+	// If the user has defined the ON_CONNECT callback, use that to
+	// notify the user that the socket is now connected.  If ON_CONNECT
+	// has not been defined, notify the user via ON_STATE_CHANGE.
+	if (connected) {
+		if (conn->ctx->callbacks[UTP_ON_CONNECT])
+			utp_call_on_connect(conn->ctx, conn);
+		else
+			utp_call_on_state_change(conn->ctx, conn, UTP_STATE_CONNECT);
 	}
 
 	// this invariant should always be true
@@ -3027,8 +3038,9 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->got_fin				= false;
 	conn->fast_timeout			= false;
 	conn->rtt					= 0;
-	conn->rtt_x8				= 0;
-	conn->got_rtt			= false;
+	conn->rtt_us				= 0;
+	conn->rtt_var_us			= 0;
+	conn->got_rtt				= false;
 	conn->retransmit_timeout	= 0;
 	conn->rto_timeout			= 0;
 	conn->zerowindow_time		= 0;
@@ -3168,7 +3180,6 @@ int utp_getsockopt(UTPSocket* conn, int opt)
 		case UTP_SNDBUF:		return conn->opt_sndbuf;
 		case UTP_RCVBUF:		return conn->opt_rcvbuf;
 		case UTP_TARGET_DELAY:	return conn->target_delay;
-		case UTP_RTT:			return (int)conn->rtt;
 	}
 
 	return -1;
@@ -3820,6 +3831,14 @@ int utp_get_delays(UTPSocket *conn, uint32 *ours, uint32 *theirs, uint32 *age)
 	if (ours)   *ours   = conn->our_hist.get_value();
 	if (theirs) *theirs = conn->their_hist.get_value();
 	if (age)    *age    = (uint32)(conn->ctx->current_ms - conn->last_measured_delay);
+	return 0;
+}
+
+int utp_get_rtt(UTPSocket *conn, uint32 *rtt_us)
+{
+	assert(conn);
+	if (!conn || !conn->got_rtt) return -1;
+	if (rtt_us) *rtt_us = (uint32)std::min<uint64>(conn->rtt_us, std::numeric_limits<uint32>::max());
 	return 0;
 }
 

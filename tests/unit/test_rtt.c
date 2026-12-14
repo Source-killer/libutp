@@ -1,81 +1,94 @@
 /*
- * UTP_RTT: the socket's smoothed round trip time, read with utp_getsockopt().
+ * utp_get_rtt(): the socket's smoothed round trip time, in microseconds.
  */
 #include "utp_test.h"
 
-#include <string.h>
+#include <stdlib.h>
+
+// The RTT utp_get_rtt() gives, or -1 if it gives none.
+static long rtt_of(utp_socket *s)
+{
+	uint32 rtt = 0;
+	return utp_get_rtt(s, &rtt) == 0 ? (long)rtt : -1;
+}
+
+// One packet, ACKed `us` microseconds after it was sent.
+static void round_trip(struct test_conn *c, uint64 us)
+{
+	(void)utp_write(c->s, test_data, 1000);
+	test_now_ms += us / 1000;
+	test_now_extra_us += us % 1000;
+	test_conn_ack(c, test_seq_of(test_sent));
+}
 
 static void check_rtt(void)
 {
 	utp_context *ctx = test_context(1452);
 	utp_socket *s = test_connect(ctx, &test_ipv4);
-	byte syn[20];
-	memcpy(syn, test_sent, sizeof syn);
-
-	test_expect(utp_getsockopt(s, UTP_RTT) == 0, "rtt: 0 before any ACK, got %d",
-		utp_getsockopt(s, UTP_RTT));
+	test_expect(rtt_of(s) == -1, "rtt: none before any ACK, got %ld", rtt_of(s));
+	utp_destroy(ctx);
 
 	// The first sample is taken as it is.
-	test_now_ms += 20;
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
-	test_expect(utp_getsockopt(s, UTP_RTT) == 20, "rtt: first sample 20, got %d",
-		utp_getsockopt(s, UTP_RTT));
+	struct test_conn c = test_connected(&test_ipv4, 1452, 20, 0x1001);
+	test_expect(rtt_of(c.s) == 20000, "rtt: first sample 20000 us, got %ld", rtt_of(c.s));
 
-	// Later ones move it by an eighth of the difference, to 22.5 ms, read in whole ms.
-	(void)utp_write(s, test_data, 1000);
-	test_now_ms += 40;
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
-	test_expect(utp_getsockopt(s, UTP_RTT) == 22, "rtt: smoothed to 22, got %d",
-		utp_getsockopt(s, UTP_RTT));
-
-	// It is read-only, and a socket option only.
-	test_expect(utp_setsockopt(s, UTP_RTT, 5) == -1, "rtt: setsockopt refuses it");
-	test_expect(utp_getsockopt(s, UTP_RTT) == 22, "rtt: unchanged by setsockopt");
-	test_expect(utp_context_get_option(ctx, UTP_RTT) == -1, "rtt: not a context option");
-
-	utp_destroy(ctx);
+	// Later ones move it by an eighth of the difference.
+	round_trip(&c, 40000);
+	test_expect(rtt_of(c.s) == 22500, "rtt: smoothed to 22500 us, got %ld", rtt_of(c.s));
+	utp_destroy(c.ctx);
 }
 
-// One packet, ACKed `ms` milliseconds after it was sent.
-static void round_trip(utp_context *ctx, utp_socket *s, const byte *syn, uint64 ms)
-{
-	(void)utp_write(s, test_data, 1000);
-	test_now_ms += ms;
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
-}
-
-// The average keeps the fractions of a millisecond its eighths add up to.
+// The average follows the samples, also back down, to within the 7 us its
+// truncated eighths can leave.
 static void check_short_rtt(void)
 {
-	utp_context *ctx = test_context(1452);
-	utp_socket *s = test_connect(ctx, &test_ipv4);
-	byte syn[20];
-	memcpy(syn, test_sent, sizeof syn);
-	test_now_ms += 7;
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
-	for (int i = 0; i < 40; i++) round_trip(ctx, s, syn, 3);
-	test_expect(utp_getsockopt(s, UTP_RTT) == 3, "rtt after 3 ms round trips: 3, got %d",
-		utp_getsockopt(s, UTP_RTT));
-	for (int i = 0; i < 40; i++) round_trip(ctx, s, syn, 6);
-	test_expect(utp_getsockopt(s, UTP_RTT) == 6, "rtt after 6 ms round trips: 6, got %d",
-		utp_getsockopt(s, UTP_RTT));
-	utp_destroy(ctx);
+	struct test_conn c = test_connected(&test_ipv4, 1452, 7, 0x1001);
+	for (int i = 0; i < 60; i++) round_trip(&c, 3900);
+	long const up = rtt_of(c.s);
+	test_expect(labs(up - 3900) <= 7, "rtt after 3.9 ms round trips: %ld us", up);
+	for (int i = 0; i < 60; i++) round_trip(&c, 3000);
+	long const down = rtt_of(c.s);
+	test_expect(labs(down - 3000) <= 7, "rtt after 3 ms round trips: %ld us", down);
+	utp_destroy(c.ctx);
 }
 
-// A first sample under 1 ms is still the first: the next one is averaged in.
+// A first sample of 0 is a sample, and a LAN's sub-ms round trips read as such.
 static void check_sub_ms_rtt(void)
 {
-	utp_context *ctx = test_context(1452);
-	utp_socket *s = test_connect(ctx, &test_ipv4);
-	byte syn[20];
-	memcpy(syn, test_sent, sizeof syn);
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
-	test_expect(utp_getsockopt(s, UTP_RTT) == 0, "rtt after a 0 ms round trip: 0, got %d",
-		utp_getsockopt(s, UTP_RTT));
-	round_trip(ctx, s, syn, 8);
-	test_expect(utp_getsockopt(s, UTP_RTT) == 1, "rtt after 0 and 8 ms: 1, got %d",
-		utp_getsockopt(s, UTP_RTT));
-	utp_destroy(ctx);
+	struct test_conn c = test_connected(&test_ipv4, 1452, 0, 0x1001);
+	test_expect(rtt_of(c.s) == 0, "rtt after a 0 us round trip: 0, got %ld", rtt_of(c.s));
+	for (int i = 0; i < 60; i++) round_trip(&c, 900);
+	long const rtt = rtt_of(c.s);
+	test_expect(labs(rtt - 900) <= 7, "rtt after 0.9 ms round trips: %ld us", rtt);
+	utp_destroy(c.ctx);
+}
+
+static long rtt_at_connect;
+static void read_rtt_at_connect(utp_socket *s, int state)
+{
+	if (state == UTP_STATE_CONNECT) rtt_at_connect = rtt_of(s);
+}
+
+// UTP_STATE_CONNECT comes after the SYN-ACK's sample is taken.
+static void check_rtt_at_connect(void)
+{
+	rtt_at_connect = -2;
+	test_on_state = read_rtt_at_connect;
+	struct test_conn c = test_connected(&test_ipv4, 1452, 30, 0x1001);
+	test_on_state = NULL;
+	test_expect(rtt_at_connect == 30000, "rtt at connect: 30000 us, got %ld", rtt_at_connect);
+	utp_destroy(c.ctx);
+}
+
+// A clock that steps back gives no sample.
+static void check_clock_back(void)
+{
+	struct test_conn c = test_connected(&test_ipv4, 1452, 20, 0x1001);
+	(void)utp_write(c.s, test_data, 1000);
+	test_now_ms -= 5;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	test_expect(rtt_of(c.s) == 20000, "rtt after a clock step back: 20000 us, got %ld", rtt_of(c.s));
+	utp_destroy(c.ctx);
 }
 
 int main(void)
@@ -83,5 +96,7 @@ int main(void)
 	check_rtt();
 	check_short_rtt();
 	check_sub_ms_rtt();
+	check_rtt_at_connect();
+	check_clock_back();
 	return test_result();
 }
