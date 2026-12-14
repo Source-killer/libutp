@@ -238,14 +238,21 @@ uint64 callback_on_state_change(utp_callback_arguments *a)
 			stats = utp_get_stats(a->socket);
 			if (stats) {
 				debug("Socket Statistics:\n");
-				debug("    Bytes sent:          %d\n", stats->nbytes_xmit);
-				debug("    Bytes received:      %d\n", stats->nbytes_recv);
-				debug("    Packets received:    %d\n", stats->nrecv);
-				debug("    Packets sent:        %d\n", stats->nxmit);
-				debug("    Duplicate receives:  %d\n", stats->nduprecv);
-				debug("    Retransmits:         %d\n", stats->rexmit);
-				debug("    Fast Retransmits:    %d\n", stats->fastrexmit);
-				debug("    Best guess at MTU:   %d\n", stats->mtu_guess);
+				debug("    Bytes sent:          %llu\n", (unsigned long long)stats->nbytes_xmit);
+				debug("    Bytes received:      %llu\n", (unsigned long long)stats->nbytes_recv);
+				debug("    Packets received:    %u\n", stats->nrecv);
+				debug("    Packets sent:        %u\n", stats->nxmit);
+				debug("    Duplicate receives:  %u\n", stats->nduprecv);
+				debug("    Retransmits:         %u\n", stats->rexmit);
+				debug("    Fast Retransmits:    %u\n", stats->fastrexmit);
+				debug("    MTU floor:           %u\n", stats->mtu_guess);
+				debug("    MTU ceiling:         %u\n", stats->mtu_ceiling);
+				debug("    MTU probes:          %u, %u lost\n", stats->mtu_probes, stats->mtu_probes_lost);
+				debug("    ICMP too-big:        %u\n", stats->icmp_too_big);
+				debug("    Limited, ms:         %u by cwnd, %u by peer window, %u by app\n",
+					stats->cwnd_limited_ms, stats->rwnd_limited_ms, stats->app_limited_ms);
+				debug("    Window cuts:         %u for loss, %llu bytes; %llu bytes for delay\n", stats->loss_cuts,
+					(unsigned long long)stats->loss_cut_bytes, (unsigned long long)stats->delay_cut_bytes);
 			}
 			else {
 				debug("No socket statistics available\n");

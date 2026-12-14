@@ -641,10 +641,16 @@ struct UTPSocket {
 
 	SizableCircularBuffer inbuf, outbuf;
 
-	#ifdef _DEBUG
 	// Public per-socket statistics, returned by utp_get_stats()
 	utp_socket_stats _stats;
-	#endif
+
+	// What holds data back since send_limit_ms, for the *_limited_ms stats.
+	// is_full() sets it each time it decides.
+	enum SendLimit : uint8 { SEND_LIMIT_NONE, SEND_LIMIT_APP, SEND_LIMIT_CWND, SEND_LIMIT_RWND };
+	SendLimit send_limit;
+	uint64 send_limit_ms;
+	// Add the time since send_limit_ms to the stat of send_limit, then switch to `limit`.
+	void set_send_limit(SendLimit limit);
 
 	// true if we're in slow-start (exponential growth) phase
 	bool slow_start;
@@ -707,11 +713,16 @@ struct UTPSocket {
 	void maybe_decay_win(uint64 current_ms)
 	{
 		if (can_decay_win(current_ms)) {
+			size_t const before = max_window;
 			// TCP uses 0.5
 			max_window = (size_t)(max_window * .5);
 			last_rwin_decay = current_ms;
 			if (max_window < MIN_WINDOW_SIZE)
 				max_window = MIN_WINDOW_SIZE;
+			// every setter keeps max_window at MIN_WINDOW_SIZE or more, so
+			// this never grows it
+			++_stats.loss_cuts;
+			_stats.loss_cut_bytes += before - max_window;
 			slow_start = false;
 			ssthresh = max_window;
 		}
@@ -843,10 +854,8 @@ void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 
 
 	last_sent_packet = ctx->current_ms;
 
-	#ifdef _DEBUG
 	_stats.nbytes_xmit += length;
 	++_stats.nxmit;
-	#endif
 
 	if (ctx->callbacks[UTP_ON_OVERHEAD_STATISTICS]) {
 		size_t n;
@@ -1049,6 +1058,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		assert(probe_size <= mtu_ceiling);
 		mtu_probe_seq = pkt_seq_nr;
 		mtu_probe_size = (uint32)probe_size;
+		++_stats.mtu_probes;
 		log(UTP_LOG_MTU, "MTU [PROBE] floor:%d ceiling:%d current:%d"
 			, mtu_floor, mtu_ceiling, mtu_probe_size);
 	}
@@ -1156,6 +1166,7 @@ bool UTPSocket::is_full(int bytes)
 		#endif
 
 		last_maxed_out_window = ctx->current_ms;
+		set_send_limit(SEND_LIMIT_CWND);
 		return true;
 	}
 
@@ -1186,9 +1197,25 @@ bool UTPSocket::is_full(int bytes)
 
 	if (lone_probe_waits || cur_window + bytes + reserve > max_send) {
 		last_maxed_out_window = ctx->current_ms;
+		// a lone probe waits for the MTU search, which is ours
+		set_send_limit(!lone_probe_waits && max_send == max_window_user ? SEND_LIMIT_RWND : SEND_LIMIT_CWND);
 		return true;
 	}
+	set_send_limit(SEND_LIMIT_APP);
 	return false;
+}
+
+void UTPSocket::set_send_limit(SendLimit limit)
+{
+	uint32 const ms = (uint32)(ctx->current_ms - send_limit_ms);
+	switch (send_limit) {
+	case SEND_LIMIT_NONE: break;
+	case SEND_LIMIT_APP: _stats.app_limited_ms += ms; break;
+	case SEND_LIMIT_CWND: _stats.cwnd_limited_ms += ms; break;
+	case SEND_LIMIT_RWND: _stats.rwnd_limited_ms += ms; break;
+	}
+	send_limit = limit;
+	send_limit_ms = ctx->current_ms;
 }
 
 bool UTPSocket::flush_packets()
@@ -1468,6 +1495,10 @@ void UTPSocket::check_timeouts()
 					// sending anything for one time-out period. Now, reset
 					// the congestion window to fit one packet, to start over
 					// again
+					if ((size_t)packet_size < max_window) {
+						++_stats.loss_cuts;
+						_stats.loss_cut_bytes += max_window - packet_size;
+					}
 					max_window = packet_size;
 					slow_start = true;
 				}
@@ -1639,6 +1670,7 @@ void UTPSocket::mtu_probe_mark_lost()
 // the ceiling, which may still be the path's.
 void UTPSocket::mtu_probe_lost()
 {
+	++_stats.mtu_probes_lost;
 	mtu_probe_mark_lost();
 	if (mtu_probe_size == mtu_ceiling && mtu_ceiling - mtu_floor > MTU_SEARCH_DONE_GAP) {
 		mtu_search_update();
@@ -1974,9 +2006,7 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
 		if (!probe_lost_first_time)
 			back_off = true;
 
-		#ifdef _DEBUG
 		++_stats.rexmit;
-		#endif
 
 		send_packet(pkt);
 		fast_resend_seq_nr = (v + 1) & ACK_NR_MASK;
@@ -2067,6 +2097,8 @@ void UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 mi
 
 	size_t ledbat_cwnd = (max_window + scaled_gain < MIN_WINDOW_SIZE) ? MIN_WINDOW_SIZE : (size_t)(max_window + scaled_gain);
 
+	// Only a negative gain, a delay over the target, makes the window smaller here.
+	size_t const before = max_window;
 	if (slow_start) {
 		size_t ss_cwnd = (size_t)(max_window + window_factor*get_packet_size());
 		if (ss_cwnd > ssthresh) {
@@ -2082,6 +2114,7 @@ void UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 mi
 	} else {
 		max_window = ledbat_cwnd;
 	}
+	if (max_window < before) _stats.delay_cut_bytes += before - max_window;
 
 
 	// make sure that the congestion window is below max
@@ -2111,10 +2144,8 @@ void UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 mi
 
 static void utp_register_recv_packet(UTPSocket *conn, size_t len)
 {
-	#ifdef _DEBUG
 	++conn->_stats.nrecv;
 	conn->_stats.nbytes_recv += len;
-	#endif
 
 	if (len <= PACKET_SIZE_MID) {
 		if (len <= PACKET_SIZE_EMPTY) {
@@ -2677,9 +2708,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 					conn->log(UTP_LOG_DEBUG, "Packet %u fast timeout-retry.", conn->seq_nr - conn->cur_window_packets);
 					#endif
 
-					#ifdef _DEBUG
 					++conn->_stats.fastrexmit;
-					#endif
 
 					conn->fast_resend_seq_nr++;
 					conn->send_packet(pkt);
@@ -2849,9 +2878,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		// Has this packet already been received? (i.e. a duplicate)
 		// If that is the case, just discard it.
 		if (conn->inbuf.get(pk_seq_nr) != NULL) {
-			#ifdef _DEBUG
 			++conn->_stats.nduprecv;
-			#endif
 
 			return 0;
 		}
@@ -3006,6 +3033,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->mtu_ceiling_probed	= false;
 	conn->mtu_last				= 0;
 	conn->mtu_floor				= 0;
+	conn->mtu_ceiling			= 0;
 	conn->current_delay_sum		= 0;
 	conn->average_delay_base	= 0;
 	conn->retransmit_count		= 0;
@@ -3037,9 +3065,9 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 
 	memset(conn->extensions, 0, sizeof(conn->extensions));
 
-	#ifdef _DEBUG
 	memset(&conn->_stats, 0, sizeof(utp_socket_stats));
-	#endif
+	conn->send_limit			= UTPSocket::SEND_LIMIT_NONE;
+	conn->send_limit_ms			= 0;
 
 	return conn;
 }
@@ -3486,6 +3514,7 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 {
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
+	++conn->_stats.icmp_too_big;
 	// No packet of ours has started the search yet (utp_initialize_socket()),
 	// so none was too big. Acting on the report would end the search at the
 	// family's floor, for 30 minutes
@@ -3507,6 +3536,9 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 	// those are not part of an ICMPv6 MTU
 	uint32 const reported = next_hop_mtu - udp_ip_overhead(ipv6);
 	bool const valid = next_hop_mtu >= (ipv6 ? IPV6_MIN_MTU : 576) && next_hop_mtu < 0x2000;
+	// A report quoting the probe means it was lost. mtu_probe_lost() below counts
+	// the one that gives a next hop the probe fits; count the others here
+	if (about_probe && !(valid && conn->mtu_probe_size <= reported)) ++conn->_stats.mtu_probes_lost;
 	if (valid && about_probe && conn->mtu_probe_size <= reported) {
 		// The probe was too big, yet no bigger than the report says fits: the
 		// report is wrong for this path (a later hop, a tunnel's headers).
@@ -3874,13 +3906,10 @@ inline bool struct_utp_context::would_log(int level)
 
 utp_socket_stats* utp_get_stats(utp_socket *socket)
 {
-	#ifdef _DEBUG
-		assert(socket);
-		if (!socket) return NULL;
-		socket->_stats.mtu_guess = socket->mtu_floor;
-		return &socket->_stats;
-	#else
-		(void)socket;
-		return NULL;
-	#endif
+	assert(socket);
+	if (!socket) return NULL;
+	socket->_stats.mtu_guess = socket->mtu_floor;
+	socket->_stats.mtu_ceiling = socket->mtu_ceiling;
+	socket->set_send_limit(socket->send_limit);
+	return &socket->_stats;
 }
