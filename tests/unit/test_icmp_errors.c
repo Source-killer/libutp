@@ -168,8 +168,12 @@ static void check_hard_after_fin(const struct test_peer *peer)
 	struct test_conn c = fin_acked(peer);
 	byte ack[TEST_HEADER];
 	memcpy(ack, test_sent, sizeof ack);
-	new_api(c.ctx, peer, ack);
+	test_expect(new_api(c.ctx, peer, ack) == 1, "hard after FIN %s: recognised", peer->name);
 	test_expect(test_error == -1, "hard after FIN %s: error %d, want none", peer->name, test_error);
+	// ended: a RESET finds nothing left to end (check_reset_after_fin())
+	struct test_pkt const rst = test_conn_pkt(&c, TEST_ST_RESET, c.peer_seq);
+	test_receive_pkt(c.ctx, peer, &rst);
+	test_expect(test_error == -1, "hard after FIN %s: a RESET then reports %d, want none", peer->name, test_error);
 	utp_destroy(c.ctx);
 }
 

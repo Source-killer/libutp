@@ -836,6 +836,7 @@ struct UTPSocket {
 	void check_invariant();
 	#endif
 
+	void abort_connection(int err);
 	void check_timeouts();
 	int ack_packet(uint16 seq, uint64 now);
 	size_t selective_ack_bytes(uint base, const byte* mask, byte len, int64& min_rtt, uint64 now);
@@ -1475,6 +1476,43 @@ void UTPSocket::check_invariant()
 }
 #endif
 
+// End the connection on a RESET, an ICMP error or a timeout, and report
+// `err`. A socket the user closed goes to CS_DESTROY to be freed. A socket
+// already ended is left alone, so that its error is not repeated.
+void UTPSocket::abort_connection(int err)
+{
+	switch(state) {
+		case CS_UNINITIALIZED:
+		case CS_IDLE:
+		case CS_RESET:
+		case CS_DESTROY:
+			#if UTP_DEBUG_LOGGING
+			log(UTP_LOG_DEBUG, "abort in state %s, ignoring", statenames[state]);
+			#endif
+			return;
+
+		case CS_DESTROY_DELAY:
+			state = CS_DESTROY;
+			// as at the end of the close delay: with nothing of ours in
+			// flight, the connection was done
+			if (cur_window_packets == 0) return;
+			break;
+
+		case CS_FIN_SENT:
+			state = CS_DESTROY;
+			break;
+
+		default:
+			state = CS_RESET;
+			break;
+	}
+
+	#if UTP_DEBUG_LOGGING
+	log(UTP_LOG_DEBUG, "abort, state %s, error %d", statenames[state], err);
+	#endif
+	utp_call_on_error(ctx, this, err);
+}
+
 void UTPSocket::check_timeouts()
 {
 	#ifdef _DEBUG
@@ -1535,11 +1573,7 @@ void UTPSocket::check_timeouts()
 				// 4 consecutive transmissions have timed out. Kill it. If we
 				// haven't even connected yet, give up after only 2 consecutive
 				// failed transmissions.
-				if (state == CS_FIN_SENT)
-					state = CS_DESTROY;
-				else
-					state = CS_RESET;
-				utp_call_on_error(ctx, this, UTP_ETIMEDOUT);
+				abort_connection(UTP_ETIMEDOUT);
 				return;
 			}
 
@@ -3506,15 +3540,8 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 			ctx->log(UTP_LOG_DEBUG, NULL, "recv RST for existing connection");
 			#endif
 
-			const int err = (conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET;
-
-			if (conn->state == CS_FIN_SENT)
-				conn->state = CS_DESTROY;
-			else
-				conn->state = CS_RESET;
-
 			utp_call_on_overhead_statistics(conn->ctx, conn, false, len + conn->get_udp_overhead(), close_overhead);
-			utp_call_on_error(conn->ctx, conn, err);
+			conn->abort_connection((conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET);
 		}
 		else {
 			#if UTP_DEBUG_LOGGING
@@ -3827,49 +3854,18 @@ static bool icmp_in_flight(const UTPSocket *conn, const PacketFormatV1 *pf)
 	}
 }
 
-// A hard ICMP error on `conn` about the packet `pf`: an error for the user,
-// unless the packet is acked, or the user has had an error. A socket the
-// user closed goes to CS_DESTROY to be freed, and reports the error as a
-// RESET or a timeout does; resetting a reset one would repeat its error.
+// A hard ICMP error on `conn` about the packet `pf` ends the connection,
+// unless the peer has acked the packet.
 static void icmp_reset(UTPSocket *conn, const PacketFormatV1 *pf)
 {
-	const int err = (conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET;
-
 	if (!icmp_in_flight(conn, pf)) return;
-
-	switch(conn->state) {
-		case CS_IDLE:
-		case CS_RESET:
-		case CS_DESTROY:
-			#if UTP_DEBUG_LOGGING
-			conn->ctx->log(UTP_LOG_DEBUG, NULL, "ICMP from %s in state %s, ignoring", addrfmt(conn->addr, addrbuf), statenames[conn->state]);
-			#endif
-			return;
-
-		case CS_FIN_SENT:
-		case CS_DESTROY_DELAY:
-			#if UTP_DEBUG_LOGGING
-			conn->ctx->log(UTP_LOG_DEBUG, NULL, "ICMP from %s in state %s, setting state to CS_DESTROY and causing error %d", addrfmt(conn->addr, addrbuf), statenames[conn->state], err);
-			#endif
-			conn->state = CS_DESTROY;
-			break;
-
-		case CS_GOT_FIN:
-			conn->state = CS_RESET;
-			// as check_timeouts(): with nothing of ours in flight, the
-			// connection was done
-			if (conn->cur_window_packets == 0) return;
-			break;
-
-		default:
-			#if UTP_DEBUG_LOGGING
-			conn->ctx->log(UTP_LOG_DEBUG, NULL, "ICMP from %s, setting state to CS_RESET and causing error %d", addrfmt(conn->addr, addrbuf), err);
-			#endif
-			conn->state = CS_RESET;
-			break;
+	// The peer closed, and nothing of ours is in flight: the report is on
+	// our last ACK. End as at the close delay, without an error.
+	if (conn->state == CS_GOT_FIN && conn->cur_window_packets == 0) {
+		conn->state = CS_RESET;
+		return;
 	}
-
-	utp_call_on_error(conn->ctx, conn, err);
+	conn->abort_connection((conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET);
 }
 
 // Should be called when an ICMP message is received that should tear down the connection.
