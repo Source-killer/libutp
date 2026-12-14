@@ -37,17 +37,31 @@ static void check_loss(const struct test_peer *peer)
 }
 
 // A timeout with data in flight: one cut, to one packet's payload.
-static void check_timeout(const struct test_peer *peer)
+// The first timeout sends a tail loss probe; the second fires the RTO.
+// `spurious`: then an ACK of the original first packet shows it was a delay
+// spike: the window comes back, and the cut is not counted.
+static void check_timeout(const struct test_peer *peer, int spurious)
 {
 	uint16 first;
 	long before;
 	struct test_conn c = full_window(peer, &first, &before);
+	uint64 const sent_ms = test_now_ms;
 	test_now_ms += 5000;
 	utp_check_timeouts(c.ctx);
+	test_now_ms += 5000;
+	utp_check_timeouts(c.ctx);
+	if (spurious) {
+		test_now_ms += 1;
+		struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+		ack.ack_nr = first;
+		ack.reply_micro = (uint32)((test_now_ms - sent_ms) * 1000);
+		test_receive_pkt(c.ctx, c.peer, &ack);
+	}
 	utp_socket_stats const *st = utp_get_stats(c.s);
-	test_expect(st->loss_cuts == 1 && st->loss_cut_bytes == (uint64)(before - PAYLOAD),
-		"timeout %s: %u cuts, %llu bytes (want 1, %ld)", peer->name, st->loss_cuts,
-		(unsigned long long)st->loss_cut_bytes, before - PAYLOAD);
+	long const cut = spurious ? 0 : before - PAYLOAD;
+	test_expect(st->loss_cuts == (uint32)(cut != 0) && st->loss_cut_bytes == (uint64)cut,
+		"timeout %s%s: %u cuts, %llu bytes (want %d, %ld)", spurious ? "undone " : "", peer->name,
+		st->loss_cuts, (unsigned long long)st->loss_cut_bytes, cut != 0, cut);
 	utp_destroy(c.ctx);
 }
 
@@ -78,7 +92,8 @@ static void check_delay(const struct test_peer *peer)
 static void check_all(const struct test_peer *peer)
 {
 	check_loss(peer);
-	check_timeout(peer);
+	check_timeout(peer, 0);
+	check_timeout(peer, 1);
 	check_delay(peer);
 }
 

@@ -243,8 +243,9 @@ struct test_pkt test_pkt(int type, uint16 conn_id, uint16 seq_nr, uint16 ack_nr)
 	p.type = type;
 	p.conn_id = conn_id;
 	// the peer's clock, and a reply_micro of 1 ms: libutp grows the window
-	// only on a non-zero delay sample
-	p.tv_usec = (uint32)(test_now_ms * 1000);
+	// only on a non-zero delay sample. The clock is 1 ms ahead, so the ACK
+	// echoes a copy sent now: the last one, as a real peer's ACK does
+	p.tv_usec = (uint32)((test_now_ms + 1) * 1000);
 	p.reply_micro = 1000;
 	p.window = test_peer_window;
 	p.seq_nr = seq_nr;

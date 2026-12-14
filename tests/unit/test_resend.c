@@ -39,8 +39,9 @@ static void sack_three_after_first(struct flight *f)
 	test_conn_sack(&f->c, ack_nr, sack);
 }
 
-// Let the flight time out: the timeout resends its first packet.
-static void time_out(const struct flight *f, uint16 seq)
+// Check timeouts each second until a packet goes out: it must be the
+// flight's first.
+static void next_resend(const struct flight *f, uint16 seq, const char *by)
 {
 	const size_t before = test_sent_count;
 	for (int i = 0; i < 10 && test_sent_count == before; i++) {
@@ -48,9 +49,17 @@ static void time_out(const struct flight *f, uint16 seq)
 		utp_check_timeouts(f->c.ctx);
 	}
 	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == f->first,
-		"SYN %u: timeout resends packet %u, got %zu sends, last %u",
-		(unsigned)seq, (unsigned)f->first, test_sent_count - before,
+		"SYN %u: %s resends packet %u, got %zu sends, last %u",
+		(unsigned)seq, by, (unsigned)f->first, test_sent_count - before,
 		(unsigned)test_seq_of(test_sent));
+}
+
+// Let the flight time out: first the tail loss probe, then the RTO resends
+// its first packet.
+static void time_out(const struct flight *f, uint16 seq)
+{
+	next_resend(f, seq, "tail loss probe");
+	next_resend(f, seq, "timeout");
 }
 
 // A selective ACK of three packets after a lost one resends the lost one
@@ -92,17 +101,22 @@ static void check_timeout_resend(uint16 seq)
 	utp_destroy(f.c.ctx);
 }
 
-// A selective ACK the peer sent before the timeout's resend reached it does
-// not resend the oldest packet a second time.
-static void check_timeout_sack(uint16 seq)
+// A selective ACK the peer sent before the resend by the tail loss probe
+// (`timeout` 0) or the timeout reached it does not resend the oldest packet
+// a second time.
+static void check_timeout_sack(uint16 seq, int timeout)
 {
 	struct flight f = send_flight(seq);
-	time_out(&f, seq);
+	if (timeout)
+		time_out(&f, seq);
+	else
+		next_resend(&f, seq, "tail loss probe");
 	const size_t before = test_sent_count;
 	sack_three_after_first(&f);
 	test_expect(test_sent_count == before,
-		"SYN %u: SACK sent before the resend arrived resends nothing, got %zu sends, last %u",
-		(unsigned)seq, test_sent_count - before, (unsigned)test_seq_of(test_sent));
+		"SYN %u: SACK sent before the %s resend arrived resends nothing, got %zu sends, last %u",
+		(unsigned)seq, timeout ? "timeout" : "probe", test_sent_count - before,
+		(unsigned)test_seq_of(test_sent));
 	utp_destroy(f.c.ctx);
 }
 
@@ -112,8 +126,10 @@ int main(void)
 	check_sack_resend(40000); // more than half the seq_nr space from 1
 	check_timeout_resend(100);
 	check_timeout_resend(40000);
-	check_timeout_sack(100);
-	check_timeout_sack(40000);
+	check_timeout_sack(100, 0);
+	check_timeout_sack(100, 1);
+	check_timeout_sack(40000, 0);
+	check_timeout_sack(40000, 1);
 
 	// The flight's seq_nrs wrap to zero.
 	struct flight f = send_flight(65525);
@@ -122,6 +138,7 @@ int main(void)
 	utp_destroy(f.c.ctx);
 	check_sack_resend(65525);
 	check_timeout_resend(65525);
-	check_timeout_sack(65525);
+	check_timeout_sack(65525, 0);
+	check_timeout_sack(65525, 1);
 	return test_result();
 }
