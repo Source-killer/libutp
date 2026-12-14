@@ -180,6 +180,48 @@ static void check_host_mtu(const struct test_peer *peer, uint64 udp_mtu)
 	utp_destroy(c.ctx);
 }
 
+// Early in a search the probe can be more than twice the floor. When the
+// window holds two packets at the floor but not the probe, the probe cannot go
+// out, and new packets must not wait for it as a lone probe: two packets go
+// out a round, not one.
+static void check_window_below_probe(const struct test_peer *peer)
+{
+	// An ICMP report narrows the 8952-byte ceiling to 4000, and the probe
+	// of the new ceiling is lost: the next probe is 2274, with the floor at
+	// 576.
+	struct test_conn c = test_connected(peer, 8952, 10, 1000);
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	(void)utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
+		(const struct sockaddr *)&peer->ss, peer->len, 4000);
+	uint16 const probe = test_write_until_probe(&c, sizeof test_data, 1);
+	uint16 const last = test_seq_of(test_sent);
+	test_expect((uint16)(last - probe) >= 4, "window below probe %s: 4 packets after the probe", peer->name);
+	test_conn_sack_lost(&c, probe);
+	// Queuing delay over the 100 ms target ends slow start. A delay of 0 is
+	// no sample, the delay counts for no more than the round trip, and it is
+	// the least of the last 3 samples (CUR_DELAY_SIZE).
+	test_now_ms += 300;
+	for (int i = 4; i >= 0; i--) {
+		c.peer_ack = (uint16)(last - i);
+		struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+		ack.reply_micro = i == 4 ? 1000 : 200 * 1000;
+		test_receive_pkt(c.ctx, c.peer, &ack);
+	}
+	// Each idle timeout takes the window to 2/3: 6 take it from about
+	// 14.7 kB to 1.3 kB, two packets at the floor.
+	for (int i = 0; i < 6; i++) {
+		test_now_ms += 60 * 1000;
+		utp_check_timeouts(c.ctx);
+	}
+	test_expect(test_last_mtu("PROBE-RESEND").current == 2274, "window below probe %s: the next probe is 2274",
+		peer->name);
+	size_t const sent = test_sent_count;
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	test_expect(test_sent_count - sent == 2, "window below probe %s: 2 packets go out (%zu)", peer->name,
+		test_sent_count - sent);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	for (const struct test_family *f = test_families; f < test_families + TEST_FAMILIES; f++) {
@@ -189,6 +231,8 @@ int main(void)
 		check_probe_loss_keeps_window(f->peer, f->floor);
 		check_close_with_probe_out(f->peer, f->floor);
 		check_zero_window(f->peer, f->floor);
+		// IPv6's 1232-byte floor is over half the probe
+		if (f->peer != &test_ipv6) check_window_below_probe(f->peer);
 		check_host_mtu(f->peer, 100);
 		check_host_mtu(f->peer, 1232);
 		check_host_mtu(f->peer, 9000);
