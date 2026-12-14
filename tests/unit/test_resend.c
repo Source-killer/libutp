@@ -116,12 +116,12 @@ int main(void)
 	check_timeout_sack(40000);
 
 	// The flight's seq_nrs wrap to zero.
-	struct flight f = send_flight(65530);
-	test_expect(f.first > f.last, "SYN 65530: flight %u..%u wraps",
+	struct flight f = send_flight(65525);
+	test_expect(f.first > f.last, "SYN 65525: flight %u..%u wraps",
 		(unsigned)f.first, (unsigned)f.last);
 	utp_destroy(f.c.ctx);
-	check_sack_resend(65530);
-	check_timeout_resend(65530);
-	check_timeout_sack(65530);
+	check_sack_resend(65525);
+	check_timeout_resend(65525);
+	check_timeout_sack(65525);
 	return test_result();
 }
