@@ -7,7 +7,7 @@
 
 #include <string.h>
 
-enum { HEADER_SIZE = 20, UDP_MTU = 1452, DATA_SIZE = UDP_MTU - HEADER_SIZE, RTT_MS = 20, FLIGHT = 6 };
+enum { HEADER_SIZE = 20, UDP_MTU = 576, DATA_SIZE = UDP_MTU - HEADER_SIZE, RTT_MS = 20, FLIGHT = 6 };
 
 // DATA sends per seq_nr, low byte
 static unsigned data_sends[256];
@@ -16,6 +16,12 @@ static uint64 on_sendto(utp_callback_arguments *a)
 {
 	if ((a->buf[0] >> 4) == 0) data_sends[test_seq_of(a->buf) & 0xff]++;
 	return test_on_sendto(a);
+}
+
+static void receive_ack(utp_context *ctx, const byte *syn, uint16 ack_nr)
+{
+	struct test_pkt const ack = test_pkt(TEST_ST_STATE, test_conn_id_of(syn), 100, ack_nr);
+	test_receive_pkt(ctx, &test_ipv4, &ack);
 }
 
 // `seq`: the SYN's seq_nr
@@ -28,7 +34,7 @@ static void check_flight_resent_once(uint16 seq)
 	byte syn[HEADER_SIZE];
 	memcpy(syn, test_sent, sizeof syn);
 	test_now_ms += RTT_MS;
-	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
+	receive_ack(ctx, syn, test_seq_of(syn));
 
 	// grow the window to FLIGHT packets, one round trip at a time
 	uint16 first = 0;
@@ -40,7 +46,7 @@ static void check_flight_resent_once(uint16 seq)
 		first = (uint16)(test_seq_of(test_sent) - n + 1);
 		if (n >= FLIGHT) break;
 		test_now_ms += RTT_MS;
-		test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(test_sent));
+		receive_ack(ctx, syn, test_seq_of(test_sent));
 	}
 	test_expect(n >= FLIGHT, "%zu packets in flight", n);
 
@@ -53,7 +59,7 @@ static void check_flight_resent_once(uint16 seq)
 	// a duplicate ACK of the packet before the flight acknowledges nothing
 	size_t const before = test_sent_count;
 	test_now_ms += RTT_MS;
-	test_receive_ack(ctx, &test_ipv4, syn, (uint16)(first - 1));
+	receive_ack(ctx, syn, (uint16)(first - 1));
 	test_expect(test_sent_count == before, "SYN %u: duplicate ACK resends nothing, got %zu sends", (unsigned)seq,
 		test_sent_count - before);
 
@@ -61,7 +67,7 @@ static void check_flight_resent_once(uint16 seq)
 	// turns writable, so flush_packets() resends part of the flight ahead of the ACKs
 	for (size_t i = 0; i < n; i++) {
 		test_now_ms += RTT_MS;
-		test_receive_ack(ctx, &test_ipv4, syn, (uint16)(first + i));
+		receive_ack(ctx, syn, (uint16)(first + i));
 		utp_check_timeouts(ctx);
 		(void)utp_write(s, test_data, DATA_SIZE);
 	}

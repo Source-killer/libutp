@@ -1531,6 +1531,10 @@ void UTPSocket::check_timeouts()
 
 				// Re-send the packet.
 				send_packet(pkt);
+				// a SACK the peer sent before this resend arrived must not resend it again
+				const uint16 next = (seq_nr - cur_window_packets + 1) & ACK_NR_MASK;
+				if (wrapping_compare_less(fast_resend_seq_nr, next, ACK_NR_MASK))
+					fast_resend_seq_nr = next;
 			}
 		}
 
@@ -2687,8 +2691,10 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			}
 		}
 
-		// Fast timeout-retry
-		if (conn->fast_timeout) {
+		// Fast timeout-retry. Only an ACK of a packet of the timed-out flight moves it on. A
+		// duplicate ACK changes nothing here; let through, it would end the mode whenever
+		// fast_resend_seq_nr has moved past the oldest packet.
+		if (conn->fast_timeout && acks > 0) {
 
 			#if UTP_DEBUG_LOGGING
 			conn->log(UTP_LOG_DEBUG, "Fast timeout %u,%u,%u?", (uint)conn->cur_window, conn->seq_nr - conn->timeout_seq_nr, conn->timeout_seq_nr);
@@ -2978,6 +2984,14 @@ void utp_initialize_socket(	utp_socket *conn,
 	conn->conn_id_recv			= conn_id_recv;
 	conn->conn_id_send			= conn_id_send;
 	conn->addr					= psaddr;
+
+	// BEP 29 starts an outgoing connection at seq_nr 1. if you need compatibility with 1.8.1,
+	// draw 1 here when connecting, so the two cursors below start there too. it increases
+	// attackability though.
+	conn->seq_nr				= utp_call_get_random(conn->ctx, conn);
+	conn->fast_resend_seq_nr	= conn->seq_nr;
+	conn->flush_from			= conn->seq_nr;
+
 	conn->ctx->current_ms		= utp_call_get_milliseconds(conn->ctx, NULL);
 	conn->last_got_packet		= conn->ctx->current_ms;
 	conn->last_sent_packet		= conn->ctx->current_ms;
@@ -3203,11 +3217,6 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
 	conn->last_rcv_win = conn->get_rcv_window();
 
-	// if you need compatibiltiy with 1.8.1, use this. it increases attackability though.
-	//conn->seq_nr = 1;
-	conn->seq_nr = utp_call_get_random(conn->ctx, conn);
-	conn->flush_from = conn->seq_nr;
-
 	// Create the connect packet.
 	const size_t header_size = sizeof(PacketFormatV1);
 
@@ -3426,9 +3435,6 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 		UTPSocket *conn = utp_create_socket(ctx);
 		utp_initialize_socket(conn, to, tolen, false, id, id+1, id);
 		conn->ack_nr = seq_nr;
-		conn->seq_nr = utp_call_get_random(ctx, NULL);
-		conn->flush_from = conn->seq_nr;
-		conn->fast_resend_seq_nr = conn->seq_nr;
 		conn->window_seq_nr = seq_nr;
 		conn->window_ack_nr = (conn->seq_nr - 1) & ACK_NR_MASK;
 		conn->window_usec = pf1->tv_usec;
