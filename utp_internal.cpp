@@ -1063,6 +1063,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 			, mtu_floor, mtu_ceiling, mtu_probe_size);
 	}
 
+	if (pkt->transmissions > 0) ++_stats.rexmit;
 	pkt->transmissions++;
 	bandwidth_type_t const type = (state == CS_SYN_SENT) ? connect_overhead
 		: (pkt->transmissions == 1) ? payload_bandwidth
@@ -2006,8 +2007,6 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
 		if (!probe_lost_first_time)
 			back_off = true;
 
-		++_stats.rexmit;
-
 		send_packet(pkt);
 		fast_resend_seq_nr = (v + 1) & ACK_NR_MASK;
 
@@ -2300,6 +2299,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// Getting an invalid sequence number?
 	if (seqnr >= REORDER_BUFFER_MAX_SIZE) {
 		if (seqnr >= (SEQ_NR_MASK + 1) - REORDER_BUFFER_MAX_SIZE && pk_flags != ST_STATE) {
+			++conn->_stats.nduprecv;
 			conn->schedule_ack();
 		}
 

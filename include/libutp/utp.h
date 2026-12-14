@@ -141,11 +141,11 @@ typedef struct {
 typedef struct {
 	uint64 nbytes_recv;	// total bytes received
 	uint64 nbytes_xmit;	// total bytes transmitted
-	uint32 rexmit;		// retransmit counter
+	uint32 rexmit;		// packets resent, for any reason
 	uint32 fastrexmit;	// fast retransmit counter
 	uint32 nxmit;		// transmit counter
 	uint32 nrecv;		// receive counter (total)
-	uint32 nduprecv;	// duplicate receive counter
+	uint32 nduprecv;	// copies of a packet already received
 	uint32 mtu_guess;	// the MTU search's floor: the largest UDP payload known to get through,
 				// and the size of every packet but a probe
 	uint32 mtu_ceiling;	// the MTU search's ceiling: the largest UDP payload it may probe
