@@ -225,7 +225,8 @@ static const cstr statenames[] = {
 struct OutgoingPacket {
 	size_t length;
 	size_t payload;
-	size_t padding; // an MTU probe's, while cur_window counts it
+	size_t in_window; // the bytes cur_window counts for it: 0 until sent and
+	                  // while need_resend, else payload and an MTU probe's padding
 	uint64 time_sent; // microseconds
 	uint transmissions:30;
 	bool need_resend:1;
@@ -1016,13 +1017,9 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 
 	uint64 const cur_time = utp_call_get_milliseconds(this->ctx, this);
 
-	if (pkt->transmissions == 0 || pkt->need_resend) {
-		cur_window += pkt->payload;
-	} else {
-		// a fast resend of the probe goes out without the padding
-		cur_window -= pkt->padding;
-	}
-	pkt->padding = 0;
+	// a resend of a probe goes out without the padding
+	cur_window = cur_window - pkt->in_window + pkt->payload;
+	pkt->in_window = pkt->payload;
 
 	pkt->need_resend = false;
 
@@ -1081,15 +1078,16 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// data packets are probes (mtu_probe_size_for())
 	assert(((PacketFormatV1*)probe)->ext == 0);
 	((PacketFormatV1*)probe)->ext = UTP_EXT_BITS;
-	pkt->padding = mtu_probe_size - pkt->length;
-	cur_window += pkt->padding;
-	byte *p = write_padding(probe + header_size, pkt->padding);
+	size_t const padding = mtu_probe_size - pkt->length;
+	pkt->in_window += padding;
+	cur_window += padding;
+	byte *p = write_padding(probe + header_size, padding);
 	memcpy(p, pkt->data + header_size, pkt->length - header_size);
 	send_data(probe, mtu_probe_size, type, UTP_UDP_DONTFRAG);
 	free(probe);
 	// send_data() counts the header as a payload packet's overhead
 	if (type == payload_bandwidth && ctx->callbacks[UTP_ON_OVERHEAD_STATISTICS])
-		utp_call_on_overhead_statistics(ctx, this, true, pkt->padding, header_overhead);
+		utp_call_on_overhead_statistics(ctx, this, true, padding, header_overhead);
 }
 
 // The size to probe with `pkt`, a packet about to be sent, or 0 for none.
@@ -1112,7 +1110,7 @@ size_t UTPSocket::mtu_probe_size_for(const OutgoingPacket *pkt) const
 		return 0;
 	bool const oldest = pkt_seq_nr == ((seq_nr - cur_window_packets) & ACK_NR_MASK);
 	size_t const probe_size = mtu_probe_size_wanted(pkt->length, oldest);
-	// the padding counts against the window too (pkt->padding); is_full()
+	// the padding counts against the window too (pkt->in_window); is_full()
 	// keeps room for it
 	if (probe_size == 0 || cur_window + (probe_size - pkt->length) > max_send()) return 0;
 	return probe_size;
@@ -1311,7 +1309,7 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 			added = payload;
 			pkt = alloc_packet(ctx, header_size + added);
 			pkt->payload = 0;
-			pkt->padding = 0;
+			pkt->in_window = 0;
 			pkt->transmissions = 0;
 			pkt->need_resend = false;
 			pkt->lost_for_size = false;
@@ -1386,8 +1384,8 @@ void UTPSocket::check_invariant()
 	size_t outstanding_bytes = 0;
 	for (int i = 0; i < cur_window_packets; ++i) {
 		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
-		if (pkt == 0 || pkt->transmissions == 0 || pkt->need_resend) continue;
-		outstanding_bytes += pkt->payload + pkt->padding;
+		if (pkt == 0) continue;
+		outstanding_bytes += pkt->in_window;
 	}
 	assert(outstanding_bytes == cur_window);
 
@@ -1510,9 +1508,9 @@ void UTPSocket::check_timeouts()
 				OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
 				if (pkt == 0 || pkt->transmissions == 0 || pkt->need_resend) continue;
 				pkt->need_resend = true;
-				assert(cur_window >= pkt->payload + pkt->padding);
-				cur_window -= pkt->payload + pkt->padding;
-				pkt->padding = 0;
+				assert(cur_window >= pkt->in_window);
+				cur_window -= pkt->in_window;
+				pkt->in_window = 0;
 			}
 
 			if (cur_window_packets > 0) {
@@ -1793,13 +1791,8 @@ int UTPSocket::ack_packet(uint16 seq)
 	}
 	retransmit_timeout = rto;
 	rto_timeout = ctx->current_ms + rto;
-	// if need_resend is set, this packet has already
-	// been considered timed-out, and is not included in
-	// the cur_window anymore
-	if (!pkt->need_resend) {
-		assert(cur_window >= pkt->payload + pkt->padding);
-		cur_window -= pkt->payload + pkt->padding;
-	}
+	assert(cur_window >= pkt->in_window);
+	cur_window -= pkt->in_window;
 	free_packet(ctx, pkt);
 	retransmit_count = 0;
 	return 0;
@@ -3221,7 +3214,7 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	pkt->lost_for_size = false;
 	pkt->length = header_size;
 	pkt->payload = 0;
-	pkt->padding = 0;
+	pkt->in_window = 0;
 
 	/*
 	#if UTP_DEBUG_LOGGING
