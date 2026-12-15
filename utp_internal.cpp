@@ -566,8 +566,6 @@ struct UTPSocket {
 
 	void *userdata;
 
-	// Round trip time, in ms: rtt_us rounded
-	uint rtt;
 	// The smoothed round trip time and its variance in us. In whole ms a LAN's
 	// samples read 0 or 1, and an average of them stops moving within a few ms
 	// of the samples.
@@ -575,8 +573,6 @@ struct UTPSocket {
 	uint64 rtt_var_us;
 	// false until the first sample
 	bool got_rtt;
-	// Round trip time variance, in ms: rtt_var_us rounded
-	uint rtt_var;
 	// Round trip timeout
 	uint rto;
 	DelayHist rtt_hist;
@@ -775,6 +771,8 @@ struct UTPSocket {
 	// the most bytes in flight: the congestion window, the peer's receive
 	// window and opt_sndbuf
 	size_t max_send() const { return std::min({ max_window, opt_sndbuf, max_window_user }); }
+	// The smoothed round trip time in ms, rounded, for the RTO and the logs
+	uint rtt_ms() const { return (uint)((rtt_us + 500) / 1000); }
 	bool flush_packets();
 	void write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs);
 
@@ -1790,13 +1788,12 @@ int UTPSocket::ack_packet(uint16 seq)
 				rtt_us = rtt_us - rtt_us / 8 + ertt_us / 8;
 			}
 			rtt_hist.add_sample((uint32)(ertt_us / 1000), ctx->current_ms);
-			rtt = (uint)((rtt_us + 500) / 1000);
-			rtt_var = (uint)((rtt_var_us + 500) / 1000);
-			rto = std::max<uint>(rtt + rtt_var * 4U, 1000U);
+			const uint rtt_var_ms = (uint)((rtt_var_us + 500) / 1000);
+			rto = std::max<uint>(rtt_ms() + rtt_var_ms * 4U, 1000U);
 
 			#if UTP_DEBUG_LOGGING
 			log(UTP_LOG_DEBUG, "rtt:%u avg:%u var:%u rto:%u",
-				(uint)(ertt_us / 1000), rtt, rtt_var, rto);
+				(uint)(ertt_us / 1000), rtt_ms(), rtt_var_ms, rto);
 			#endif
 		}
 
@@ -2143,7 +2140,7 @@ int UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min
 			actual_delay, our_delay / 1000, their_hist.get_value() / 1000,
 			int(off_target / 1000), uint(max_window), uint32(our_hist.delay_base),
 			int((our_delay + their_hist.get_value()) / 1000), int(target / 1000), uint(bytes_acked),
-			(uint)(cur_window - bytes_acked), (float)(scaled_gain), rtt,
+			(uint)(cur_window - bytes_acked), (float)(scaled_gain), rtt_ms(),
 			(uint)(max_window * 1000 / (rtt_hist.delay_base?rtt_hist.delay_base:50)),
 			(uint)max_window_user, rto, (int)(rto_timeout - ctx->current_ms),
 			utp_call_get_microseconds(this->ctx, this), cur_window_packets, (uint)get_packet_size(),
@@ -2405,7 +2402,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	#if UTP_DEBUG_LOGGING
 	conn->log(UTP_LOG_DEBUG, "acks:%d acked_bytes:%u seq_nr:%d cur_window:%u cur_window_packets:%u relative_seqnr:%u max_window:%u min_rtt:%u rtt:%u",
 		acks, (uint)acked_bytes, conn->seq_nr, (uint)conn->cur_window, conn->cur_window_packets,
-		seqnr, (uint)conn->max_window, (uint)(min_rtt / 1000), conn->rtt);
+		seqnr, (uint)conn->max_window, (uint)(min_rtt / 1000), conn->rtt_ms());
 	#endif
 
 	uint64 p = pf1->tv_usec;
@@ -3039,7 +3036,6 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->last_rcv_win			= 0;
 	conn->got_fin				= false;
 	conn->fast_timeout			= false;
-	conn->rtt					= 0;
 	conn->rtt_us				= 0;
 	conn->rtt_var_us			= 0;
 	conn->got_rtt				= false;
@@ -3062,7 +3058,6 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->average_delay_base	= 0;
 	conn->retransmit_count		= 0;
 	conn->rto					= 3000;
-	conn->rtt_var				= 800;
 	conn->seq_nr				= 1;
 	conn->ack_nr				= 0;
 	conn->max_window_user		= 255 * PACKET_SIZE;
