@@ -2031,7 +2031,8 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
 	duplicate_ack = count;
 }
 
-// Returns the delay sample for UTP_ON_DELAY_SAMPLE, in ms.
+// Returns the delay sample for UTP_ON_DELAY_SAMPLE, in ms: our delay before
+// the clock drift penalty.
 int UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt)
 {
 	// the delay can never be greater than the rtt. The min_rtt
@@ -2041,6 +2042,7 @@ int UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min
 	int32 our_delay = std::min<uint32>(our_hist.get_value(), uint32(min_rtt));
 	assert(our_delay != INT_MAX);
 	assert(our_delay >= 0);
+	const int delay_sample_ms = our_delay / 1000;
 
 	// This test the connection under heavy load from foreground
 	// traffic. Pretend that our delays are very high to force the
@@ -2149,7 +2151,7 @@ int UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min
 			average_delay, clock_drift, clock_drift_raw, penalty / 1000,
 			current_delay_sum, current_delay_samples, average_delay_base,
 			uint64(last_maxed_out_window), int(opt_sndbuf), uint64(ctx->current_ms));
-	return our_delay / 1000;
+	return delay_sample_ms;
 }
 
 static void utp_register_recv_packet(UTPSocket *conn, size_t len)
