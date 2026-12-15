@@ -27,6 +27,55 @@ static void check_dupack_blames_probe(const struct test_peer *peer, int floor)
 	utp_destroy(c.ctx);
 }
 
+// Duplicate ACKs of the packet before the probe, whose selective ACK says the
+// packet after the probe is lost too: a burst, so congestion, not the probe's
+// size (RFC 4821, section 7.6). No blame on the probe.
+static void check_dupack_with_next_lost(const struct test_peer *peer)
+{
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	test_expect((uint16)(test_seq_of(test_sent) - c.probe) >= 3, "dupack, next lost %s: 3 packets after the probe",
+		peer->name);
+	uint16 const before = (uint16)(c.probe - 1);
+	// two packets in the selective ACK: selective_ack() sets the duplicate
+	// count to 2, and the next STATE is the third duplicate
+	uint32 const sack = test_sack_bit(before, (uint16)(c.probe + 2)) | test_sack_bit(before, (uint16)(c.probe + 3));
+	for (int i = 0; i < 3; i++) test_conn_sack(&c, before, sack);
+	test_expect(!test_last_mtu("DUPACK").seen && test_last_mtu("PROBE-CONGESTION").seen,
+		"dupack, next lost %s: no blame on the probe, a burst", peer->name);
+	utp_destroy(c.ctx);
+}
+
+// A selective ACK of length 0 says nothing about the packet after the probe.
+// The third duplicate ACK carries one, last in the packet: the probe is
+// blamed, and no byte past the packet is read (the 0 after it would read as
+// "the packet after the probe is missing").
+static void check_dupack_empty_sack(const struct test_peer *peer)
+{
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	uint16 const before = (uint16)(c.probe - 1);
+	// test_probe_out() left the peer's ACK at `before`: two duplicates
+	for (int i = 0; i < 2; i++) test_conn_ack(&c, before);
+	test_expect(!test_last_mtu("DUPACK").seen, "dupack, empty sack %s: two duplicates blame nothing", peer->name);
+	byte pkt[TEST_HEADER + 3];
+	memset(pkt, 0, sizeof pkt);
+	pkt[0] = (byte)(TEST_ST_STATE << 4 | 1);
+	pkt[1] = 1; // a selective ACK
+	pkt[2] = (byte)(c.conn_id >> 8);
+	pkt[3] = (byte)c.conn_id;
+	pkt[12] = (byte)(test_peer_window >> 24);
+	pkt[13] = (byte)(test_peer_window >> 16);
+	pkt[14] = (byte)(test_peer_window >> 8);
+	pkt[15] = (byte)test_peer_window;
+	pkt[16] = (byte)(c.peer_seq >> 8);
+	pkt[17] = (byte)c.peer_seq;
+	pkt[18] = (byte)(before >> 8);
+	pkt[19] = (byte)before;
+	// pkt[20], pkt[21]: no further extension, length 0
+	test_receive(c.ctx, peer, pkt, TEST_HEADER + 2);
+	test_expect(test_last_mtu("DUPACK").seen, "dupack, empty sack %s: the probe is blamed", peer->name);
+	utp_destroy(c.ctx);
+}
+
 enum loss { NO_LOSS, PROBE_SILENT, PROBE_REPORTED, TWO_REPORTED, AFTER_PROBE };
 
 // A selective ACK of three packets after the lost one resends it. The lost
@@ -202,6 +251,8 @@ int main(void)
 	for (const struct test_family *f = test_families; f < test_families + TEST_FAMILIES; f++) {
 		check_dupack_blames_probe(f->peer, f->floor);
 		check_dupack_before_probe(f->peer);
+		check_dupack_with_next_lost(f->peer);
+		check_dupack_empty_sack(f->peer);
 		check_icmp_after_ack(f->peer, f->floor);
 		check_probe_loss_keeps_window(f->peer, f->floor);
 		check_close_with_probe_out(f->peer, f->floor);

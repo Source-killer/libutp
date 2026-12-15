@@ -154,6 +154,23 @@ static void check_burst_with_probe(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// The probe and the packet after it time out, the two after them were
+// selectively acked, too few to resend either: a burst, congestion, not the
+// probe's size (RFC 4821, section 7.6). The probe is not blamed.
+static void check_probe_and_next_timed_out(const struct test_peer *peer)
+{
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	test_expect((uint16)(test_seq_of(test_sent) - c.probe) >= 3, "probe and next timed out %s: 3 packets after the probe",
+		peer->name);
+	uint16 const before = (uint16)(c.probe - 1);
+	test_conn_sack(&c, before, test_sack_bit(before, (uint16)(c.probe + 2)) | test_sack_bit(before, (uint16)(c.probe + 3)));
+	test_now_ms += 10 * 1000;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_last_mtu("TIMEOUT").seen && !test_last_mtu("PROBE-TIMEOUT").seen,
+		"probe and next timed out %s: a timeout, the ceiling left alone", peer->name);
+	utp_destroy(c.ctx);
+}
+
 // A selective ACK of three packets after the probe resends it unpadded, and
 // the ACK of that resend does not raise the floor. One loss keeps the
 // ceiling: the size gets MTU_PROBE_TRIES.
@@ -171,6 +188,102 @@ static void check_probe_resent(const struct test_peer *peer, int floor)
 		"probe resent %s: as seq %u, %zu bytes, no extension", peer->name, test_seq_of(test_sent), test_sent_len);
 	test_conn_ack(&c, (uint16)(probe + 3));
 	test_expect(!test_last_mtu("ACK").seen, "probe resent %s: its ACK does not raise the floor", peer->name);
+	utp_destroy(c.ctx);
+}
+
+// The probe and the packet after it are lost together, a burst: that is
+// congestion, not the probe's size (RFC 4821, section 7.6). The loss is not
+// counted, and the next probe is the same size.
+static void check_probe_lost_with_next(const struct test_peer *peer, int floor)
+{
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	uint16 const probe = c.probe;
+	int const size = test_first_probe(floor);
+	test_expect((uint16)(test_seq_of(test_sent) - probe) >= 4, "probe lost with next %s: 4 packets after it",
+		peer->name);
+	uint16 const before = (uint16)(probe - 1);
+	test_conn_sack(&c, before, test_sack_bit(before, (uint16)(probe + 2)) | test_sack_bit(before, (uint16)(probe + 3))
+		| test_sack_bit(before, (uint16)(probe + 4)));
+	// test_probe_out() lost the ceiling's tries by selective ACKs: those
+	// PROBE-RESEND lines are older
+	struct test_mtu const congested = test_last_mtu("PROBE-CONGESTION");
+	test_expect(congested.seen && congested.ceiling == 1452, "probe lost with next %s: not counted, ceiling %d",
+		peer->name, congested.ceiling);
+	test_now_ms += 10;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	test_expect((int)test_dontfrag_len == size, "probe lost with next %s: the next probe is %d bytes again (%zu)",
+		peer->name, size, test_dontfrag_len);
+	utp_destroy(c.ctx);
+}
+
+// The probe and the packet two before it are lost in one burst, the packet
+// between them arrives. The packet before the gap gets its three selective
+// ACKs first, and its resend goes out before the probe is found lost. That is
+// still congestion: the loss is not counted.
+static void check_probe_lost_with_gap(const struct test_peer *peer)
+{
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	uint16 const last = test_seq_of(test_sent);
+	test_expect((uint16)(last - c.probe) >= 2, "probe lost with gap %s: 2 packets after the first probe",
+		peer->name);
+	// ack the first probe, and leave the two packets after it out: the
+	// next write's probe goes out after them
+	uint16 const ack = (uint16)(last - 2);
+	test_conn_ack(&c, ack);
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	uint16 const probe = test_seq_of(test_dontfrag);
+	test_expect(probe == (uint16)(last + 1) && (uint16)(test_seq_of(test_sent) - probe) >= 3,
+		"probe lost with gap %s: the next probe is %u, after %u, with 3 packets after it", peer->name, probe, last);
+	uint32 const sack = test_sack_bit(ack, (uint16)(probe - 1)) | test_sack_bit(ack, (uint16)(probe + 1))
+		| test_sack_bit(ack, (uint16)(probe + 2));
+	test_conn_sack(&c, ack, sack);
+	test_expect(test_seq_of(test_sent) == (uint16)(probe - 2), "probe lost with gap %s: %u resent first",
+		peer->name, (uint16)(probe - 2));
+	test_conn_sack(&c, ack, sack | test_sack_bit(ack, (uint16)(probe + 3)));
+	struct test_mtu const congested = test_last_mtu("PROBE-CONGESTION");
+	test_expect(congested.seen && congested.ceiling == 1452, "probe lost with gap %s: not counted, ceiling %d",
+		peer->name, congested.ceiling);
+	test_expect(test_seq_of(test_sent) == probe, "probe lost with gap %s: the probe is resent", peer->name);
+	utp_destroy(c.ctx);
+}
+
+// An ICMP report quotes the probe P, the last packet sent, and the next new
+// packet Q = P + 1 is the probe at the reported size. A later hop drops Q
+// too, with no report. P and Q are lost next to each other, but each for its
+// size: no burst. Q's loss counts, with no congestion response, whether the
+// peer acks the three packets after Q in one STATE or in one each.
+static void check_icmp_then_next_probe_lost(const struct test_peer *peer, int batched)
+{
+	int const overhead = peer == &test_ipv6 ? 48 : 28;
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	test_now_ms += 10;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	size_t const packet = (size_t)utp_get_stats(c.s)->mtu_guess - TEST_HEADER;
+	(void)utp_write(c.s, test_data, packet);
+	uint16 const p = test_seq_of(test_sent);
+	test_expect(test_dontfrag_len != 0 && test_seq_of(test_dontfrag) == p, "icmp then next probe lost %s: P is a probe",
+		peer->name);
+	// 4 bytes below P: a size the search has not lost yet
+	int const reported = (int)test_dontfrag_len - 4;
+	(void)utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
+		(const struct sockaddr *)&peer->ss, peer->len, (uint16)(reported + overhead));
+	(void)utp_write(c.s, test_data, 4 * packet);
+	uint16 const q = test_seq_of(test_dontfrag);
+	test_expect(q == (uint16)(p + 1) && (int)test_dontfrag_len == reported && test_seq_of(test_sent) == (uint16)(q + 3),
+		"icmp then next probe lost %s: Q = P + 1 is a %d-byte probe (%zu)", peer->name, reported, test_dontfrag_len);
+	uint32 const lost = utp_get_stats(c.s)->mtu_probes_lost, cuts = utp_get_stats(c.s)->loss_cuts;
+	test_now_ms += 10;
+	uint16 const before = (uint16)(p - 1);
+	uint32 sack = 0;
+	for (uint16 seq = (uint16)(q + 1); seq != (uint16)(q + 4); seq++) {
+		sack |= test_sack_bit(before, seq);
+		if (!batched || seq == (uint16)(q + 3)) test_conn_sack(&c, before, sack);
+	}
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(!test_last_mtu("PROBE-CONGESTION").seen && st->mtu_probes_lost == lost + 1 && st->loss_cuts == cuts,
+		"icmp then next probe lost %s, %s: Q counted lost (%u), no window cut (%u)", peer->name,
+		batched ? "one STATE" : "a STATE each", st->mtu_probes_lost - lost, st->loss_cuts - cuts);
 	utp_destroy(c.ctx);
 }
 
@@ -751,7 +864,12 @@ int main(void)
 		check_probe(peer, floor);
 		check_all_timed_out(peer);
 		check_burst_with_probe(peer);
+		check_probe_and_next_timed_out(peer);
 		check_probe_resent(peer, floor);
+		check_probe_lost_with_next(peer, floor);
+		check_probe_lost_with_gap(peer);
+		check_icmp_then_next_probe_lost(peer, 1);
+		check_icmp_then_next_probe_lost(peer, 0);
 		check_probe_sacked(peer, floor);
 		check_icmp_below_floor(peer, floor);
 		check_icmp_too_wide(peer, floor);

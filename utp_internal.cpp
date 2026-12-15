@@ -743,6 +743,7 @@ struct UTPSocket {
 	// called every time mtu_floor or mtu_ceiling are adjusted
 	void mtu_search_update();
 	void mtu_probe_lost();
+	void mtu_probe_congested();
 	void mtu_probe_mark_lost();
 	bool mtu_timeout();
 	void mtu_reset();
@@ -1715,21 +1716,21 @@ void UTPSocket::mtu_search_update()
 bool UTPSocket::mtu_timeout()
 {
 	// The oldest packet not acked is the probe, and it was the only
-	// packet sent or a packet after it was selectively acked:
-	// everything else arrived, so it was most likely dropped for its
-	// size. If every packet sent timed out, that says nothing about
-	// its size.
+	// packet sent or the packet after it was selectively acked: it
+	// was most likely dropped for its size. If the packet after it
+	// timed out too, that is a burst, congestion (RFC 4821, section
+	// 7.6), and says nothing about its size.
 	uint16 const oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
 	// `unacked`: a packet after the oldest was sent and not acked,
 	// so it timed out too
-	bool acked = false, unacked = false;
+	bool unacked = false;
 	for (int i = 1; i < cur_window_packets; ++i) {
 		OutgoingPacket const *p = (OutgoingPacket*)outbuf.get(oldest + i);
-		if (p == NULL) acked = true;
-		else if (p->transmissions > 0) unacked = true;
+		if (p != NULL && p->transmissions > 0) unacked = true;
 	}
+	OutgoingPacket const *next = cur_window_packets > 1 ? (OutgoingPacket*)outbuf.get(oldest + 1) : NULL;
 	bool const probe_lost = mtu_probe_seq != 0 && oldest == mtu_probe_seq
-		&& (acked || !unacked);
+		&& (next == NULL || next->transmissions == 0);
 	if (probe_lost) {
 		mtu_probe_lost();
 		log(UTP_LOG_MTU, "MTU [PROBE-TIMEOUT] floor:%d ceiling:%d current:%d"
@@ -1755,6 +1756,16 @@ void UTPSocket::mtu_probe_mark_lost()
 	// acked and gone, the probe needs no mark
 	if (OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(mtu_probe_seq))
 		pkt->lost_for_size = true;
+}
+
+// The probe was lost with a packet sent next to it: congestion, not its size
+// (RFC 4821, section 7.6). Probe the same size again; the resend gets the
+// congestion response.
+void UTPSocket::mtu_probe_congested()
+{
+	mtu_probe_seq = mtu_probe_size = 0;
+	log(UTP_LOG_MTU, "MTU [PROBE-CONGESTION] floor:%d ceiling:%d current:%d"
+		, mtu_floor, mtu_ceiling, mtu_last);
 }
 
 // The probe was lost: probe its size again, or lower the ceiling below it
@@ -2139,6 +2150,34 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len, uint64 now)
 		#endif
 	}
 
+	// The probe lost with a packet sent next to it: send_packet() would
+	// count its resend as lost for its size (mtu_probe_congested())
+	if (mtu_probe_seq != 0) {
+		bool probe = false, next_to = false;
+		for (int k = 0; k < nr; ++k) {
+			uint16 const r = resends[k] & ACK_NR_MASK;
+			if (r == mtu_probe_seq) probe = true;
+			else if (r == ((mtu_probe_seq - 1) & ACK_NR_MASK) || r == ((mtu_probe_seq + 1) & ACK_NR_MASK)) {
+				// an earlier probe lost for its own size is no sign of
+				// congestion; the loss of its unpadded resend is
+				OutgoingPacket const *pkt = (OutgoingPacket*)outbuf.get(r);
+				if (pkt != NULL && !(pkt->lost_for_size && pkt->transmissions == 1)) next_to = true;
+			}
+		}
+		// The same burst with one packet delivered in between: the packet two
+		// before the probe is still unacked, so it is lost too. It has one
+		// more selective ACK after it than the probe, so an earlier call may
+		// have resent it already. Two, not more: further back, a loss is less
+		// likely the probe's burst, and a too-big probe taken for congestion
+		// costs a probe more. Not an earlier probe lost for its size. Below
+		// the window, its slot can hold a packet of a full window's end.
+		uint16 const gap_seq = (mtu_probe_seq - 2) & ACK_NR_MASK;
+		OutgoingPacket const *gap = ((seq_nr - gap_seq - 1) & ACK_NR_MASK) < cur_window_packets
+			? (OutgoingPacket*)outbuf.get(gap_seq) : NULL;
+		if (gap != NULL && !(gap->lost_for_size && gap->transmissions == 1)) next_to = true;
+		if (probe && next_to) mtu_probe_congested();
+	}
+
 	bool back_off = false;
 	int i = 0;
 	while (nr > 0) {
@@ -2500,9 +2539,17 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			// probe: its own ACK, duplicate ACKs or timeout settle it
 			if (conn->duplicate_ack == DUPLICATE_ACKS_BEFORE_RESEND && conn->mtu_probe_seq
 				&& pk_ack_nr == ((conn->mtu_probe_seq - 1) & ACK_NR_MASK)) {
-				conn->mtu_probe_lost();
-				conn->log(UTP_LOG_MTU, "MTU [DUPACK] floor:%d ceiling:%d current:%d"
-					, conn->mtu_floor, conn->mtu_ceiling, conn->mtu_last);
+				// The selective ACK's first bit is the packet after the probe. The
+				// parser lets a selective ACK of length 0 through
+				OutgoingPacket const *next = (OutgoingPacket*)conn->outbuf.get(conn->mtu_probe_seq + 1);
+				if (selack_ptr != NULL && selack_ptr[-1] > 0 && !(selack_ptr[0] & 1)
+					&& next != NULL && next->transmissions > 0) {
+					conn->mtu_probe_congested();
+				} else {
+					conn->mtu_probe_lost();
+					conn->log(UTP_LOG_MTU, "MTU [DUPACK] floor:%d ceiling:%d current:%d"
+						, conn->mtu_floor, conn->mtu_ceiling, conn->mtu_last);
+				}
 			}
 		} else {
 			conn->duplicate_ack = 0;
