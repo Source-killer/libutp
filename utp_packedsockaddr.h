@@ -60,7 +60,7 @@ struct PACKED_ATTRIBUTE PackedSockAddr {
 	PackedSockAddr(void);
 
 	// Writes the address to *out; returns its length.
-	socklen_t to_sockaddr(PeerSockAddr *out) const;
+	[[nodiscard]] socklen_t to_sockaddr(PeerSockAddr *out) const;
 	cstr fmt(str s, size_t len) const;
 
 	uint32 compute_hash() const;

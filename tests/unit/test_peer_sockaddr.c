@@ -38,6 +38,8 @@ static uint64 on_overhead(utp_callback_arguments *a)
 	return 0;
 }
 
+static uint64 on_overhead_statistics(utp_callback_arguments *a) { (void)a; return 0; }
+
 static void check_peer(const struct test_peer *peer, const struct test_peer *normalized)
 {
 	enum { UDP_MTU = 1452 };
@@ -48,6 +50,8 @@ static void check_peer(const struct test_peer *peer, const struct test_peer *nor
 	utp_set_callback(ctx, UTP_SENDTO, on_send);
 	utp_set_callback(ctx, UTP_GET_UDP_MTU, on_mtu);
 	utp_set_callback(ctx, UTP_GET_UDP_OVERHEAD, on_overhead);
+	// send_data() asks for the overhead only when this callback is set
+	utp_set_callback(ctx, UTP_ON_OVERHEAD_STATISTICS, on_overhead_statistics);
 	// test_connected() would make its own context: build the connection on this one
 	struct test_conn c = { .ctx = ctx, .s = test_connect(ctx, peer), .peer = peer, .peer_seq = 100 };
 	utp_socket *s = c.s;
