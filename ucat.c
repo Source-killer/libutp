@@ -56,6 +56,16 @@ int o_numeric;
 utp_context *ctx;
 utp_socket *s;
 
+int s_closed;
+
+// utp_close() `s` once: libutp may report an error on a closed socket
+void close_socket(void)
+{
+	if (s && !s_closed)
+		utp_close(s);
+	s_closed = 1;
+}
+
 int fd;
 int buf_len = 0;
 unsigned char *buf, *p;
@@ -118,8 +128,7 @@ void handler(int number)
 	(void)number;
 
 	debug("caught signal\n");
-	if (s)
-		utp_close(s);
+	close_socket();
 	quit_flag = 1;
 	exit_code++;
 }
@@ -153,7 +162,7 @@ out:
 	if (buf_len == 0 && eof_flag) {
 		if (s) {
 			debug("Buffer empty, and previously found EOF.  Closing socket\n");
-			utp_close(s);
+			close_socket();
 		}
 		else {
 			quit_flag = 1;
@@ -209,7 +218,7 @@ uint64 callback_on_accept(utp_callback_arguments *a)
 uint64 callback_on_error(utp_callback_arguments *a)
 {
 	fprintf(stderr, "Error: %s\n", utp_error_code_names[a->error_code]);
-	utp_close(s);
+	close_socket();
 	s = NULL;
 	quit_flag = 1;
 	exit_code++;
@@ -229,7 +238,7 @@ uint64 callback_on_state_change(utp_callback_arguments *a)
 
 		case UTP_STATE_EOF:
 			debug("Received EOF from socket; closing\n");
-			utp_close(a->socket);
+			close_socket();
 			break;
 
 		case UTP_STATE_DESTROYING:
