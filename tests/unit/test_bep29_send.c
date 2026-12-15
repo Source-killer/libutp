@@ -166,10 +166,10 @@ static void check_timeout_window(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// The packets in flight run from 0xfffx past 0: acks and resends wrap too.
+// The packets in flight run from 0xffex past 0: acks and resends wrap too.
 static void check_wrap(const struct test_peer *peer)
 {
-	struct test_conn c = test_connected(peer, MTU, 0, 0xffe8);
+	struct test_conn c = test_connected(peer, MTU, 0, 0xffd8);
 	test_conn_grow(&c, 3);
 	uint16 first;
 	size_t const n = test_conn_fill(&c, &first);

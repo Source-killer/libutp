@@ -59,14 +59,16 @@ static void check_reset_keeps_floor(const struct test_peer *peer)
 static void check_probe_across_reset(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	// write and ACK until a probe goes out, and leave it unacked
-	uint16 const probe = test_write_until_probe(&c, 500, 1);
+	// Write and ACK until a probe goes out, and leave it unacked. Each write is three IPv4 floor
+	// packets (576 - 20 bytes of header): the window still has room after the probe, for the
+	// write that resets.
+	uint16 const probe = test_write_until_probe(&c, 3 * (576 - 20), 1);
 	test_expect(test_dontfrag_len != 0, "probe %s: %zu bytes", peer->name, test_dontfrag_len);
 
 	uint64 const narrower = test_dontfrag_len - 1;
 	test_udp_mtu = narrower;
 	test_now_ms += 31 * 60 * 1000;
-	(void)utp_write(c.s, test_data, sizeof test_data);
+	test_expect(utp_write(c.s, test_data, sizeof test_data) > 0, "probe %s: the write after it sends", peer->name);
 	test_expect_mtu("reset with a probe out", peer, "RESET", -1, (int)narrower, -1);
 
 	test_conn_ack(&c, probe);

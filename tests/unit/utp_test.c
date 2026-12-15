@@ -298,13 +298,17 @@ size_t test_data_offset(const byte *pkt, size_t len)
 
 uint16 test_write_until_probe(struct test_conn *c, size_t len, int acks)
 {
-	test_dontfrag_len = 0;
+	// An ACK since the last call may have flushed a queued packet as the new probe
+	if (test_dontfrag_len == 0 || test_seq_of(test_dontfrag) == c->probe
+		|| (uint16)(test_seq_of(test_dontfrag) - c->peer_ack - 1) >= 0x8000)
+		test_dontfrag_len = 0;
 	for (int round = 0; round < 50; round++) {
 		(void)utp_write(c->s, test_data, len);
 		if (test_dontfrag_len != 0) break;
 		for (int i = 0; i < acks; i++) {
 			test_now_ms += 10;
 			test_conn_ack(c, test_seq_of(test_sent));
+			if (test_dontfrag_len != 0) break;
 		}
 	}
 	c->probe = test_seq_of(test_dontfrag);

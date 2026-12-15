@@ -76,7 +76,7 @@ static size_t window_after_loss(const struct test_peer *peer, int floor, enum lo
 // whether ICMP reported it or not. Any other loss is congestion's and
 // halves it (maybe_decay_win()). The windows differ by a few packets of
 // growth, as the acked bytes do, so the test draws the line at 85% of the
-// window after no loss: a halved window ends at 75% or less.
+// window after no loss: a halved window ends near half.
 static void check_probe_loss_keeps_window(const struct test_peer *peer, int floor)
 {
 	size_t const none = window_after_loss(peer, floor, NO_LOSS);

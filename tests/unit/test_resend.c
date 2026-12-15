@@ -77,7 +77,7 @@ static void check_sack_resend(uint16 seq)
 }
 
 // After a timeout, each ACK inside the timed-out flight resends the next
-// packet of it (fast timeout-retry).
+// packet of it (fast timeout-retry). Slow start may send more after it.
 static void check_timeout_resend(uint16 seq)
 {
 	struct flight f = send_flight(seq);
@@ -93,17 +93,18 @@ static void check_timeout_resend(uint16 seq)
 	before = test_sent_count;
 	test_now_ms += 10;
 	test_conn_ack(&f.c, f.first);
-	test_expect(test_sent_count == before + 1 &&
-		test_seq_of(test_sent) == (uint16)(f.first + 1),
-		"SYN %u: ACK of %u resends packet %u, got %zu sends, last %u",
+	test_expect(test_sent_count > before &&
+		test_seq_of(test_sent_nth(before)->head) == (uint16)(f.first + 1),
+		"SYN %u: ACK of %u resends packet %u first, got %zu sends, first %u",
 		(unsigned)seq, (unsigned)f.first, (unsigned)(uint16)(f.first + 1),
-		test_sent_count - before, (unsigned)test_seq_of(test_sent));
+		test_sent_count - before, (unsigned)test_seq_of(test_sent_nth(before)->head));
 	utp_destroy(f.c.ctx);
 }
 
 // A selective ACK the peer sent before the resend by the tail loss probe
 // (`timeout` 0) or the timeout reached it does not resend the oldest packet
-// a second time.
+// a second time. After the timeout, the window it opens resends the rest of
+// the flight.
 static void check_timeout_sack(uint16 seq, int timeout)
 {
 	struct flight f = send_flight(seq);
@@ -113,9 +114,12 @@ static void check_timeout_sack(uint16 seq, int timeout)
 		next_resend(&f, seq, "tail loss probe");
 	const size_t before = test_sent_count;
 	sack_three_after_first(&f);
-	test_expect(test_sent_count == before,
-		"SYN %u: SACK sent before the %s resend arrived resends nothing, got %zu sends, last %u",
-		(unsigned)seq, timeout ? "timeout" : "probe", test_sent_count - before,
+	int oldest_again = 0;
+	for (size_t i = before; i < test_sent_count; i++)
+		oldest_again |= test_seq_of(test_sent_nth(i)->head) == f.first;
+	test_expect(!oldest_again && (timeout || test_sent_count == before),
+		"SYN %u: SACK sent before the %s resend arrived does not resend %u, got %zu sends, last %u",
+		(unsigned)seq, timeout ? "timeout" : "probe", (unsigned)f.first, test_sent_count - before,
 		(unsigned)test_seq_of(test_sent));
 	utp_destroy(f.c.ctx);
 }

@@ -49,7 +49,9 @@ static void check_above_target(const struct test_peer *peer)
 }
 
 // A delay of 50 ms grows the window under the default target of 100 ms, and
-// shrinks it under a UTP_TARGET_DELAY of 20 ms.
+// shrinks it under a UTP_TARGET_DELAY of 20 ms. libutp's delay is the lowest of
+// its last 3 samples, so the window is compared from the third 50 ms round trip
+// on: before that, slow start still doubles it.
 static void check_target_option(const struct test_peer *peer)
 {
 	for (int lower = 0; lower < 2; lower++) {
@@ -57,6 +59,7 @@ static void check_target_option(const struct test_peer *peer)
 		if (lower) utp_setsockopt(c.s, UTP_TARGET_DELAY, 20000);
 		long w = 0;
 		for (int i = 0; i < 5; i++) w = test_conn_round_trip(&c, 10, 1000);
+		for (int i = 0; i < 3; i++) w = test_conn_round_trip(&c, 100, 51000);
 		long const before = w;
 		for (int i = 0; i < 6; i++) w = test_conn_round_trip(&c, 100, 51000);
 		test_expect(lower ? w < before : w > before, "target %s: 50 ms delay, %s target: window %ld to %ld",
@@ -104,20 +107,19 @@ static void check_zero_window(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// A packet lost (three selectively acked past it) halves the window; the
-// next ACK grows it by at most 3000 bytes.
+// A packet lost (three selectively acked past it) halves the window. The
+// ACK that shows the loss grows it after the cut, by at most 3000 bytes: slow
+// start ends at the loss and does not double it first.
 static void check_loss(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	test_conn_grow(&c, 8);
 	uint16 first;
 	(void)test_conn_fill(&c, &first);
+	long const before = test_max_window;
 	test_now_ms += 10;
 	test_conn_sack(&c, (uint16)(first - 1), 0x7);
-	long const before = test_max_window;
 	test_expect(test_seq_of(test_sent) == first, "loss %s: %u is resent", peer->name, first);
-	test_now_ms += 10;
-	test_conn_ack(&c, (uint16)(c.peer_ack + 1));
 	test_expect(test_max_window <= before / 2 + 3000, "loss %s: window %ld to %ld (at most %ld)", peer->name,
 		before, test_max_window, before / 2 + 3000);
 	utp_destroy(c.ctx);
