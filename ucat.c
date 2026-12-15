@@ -515,7 +515,9 @@ void handle_icmp(void)
 				hexdump(vec_buf, len);
 
 			debug("ICMP type %d, code %d, info %u\n", e->ee_type, e->ee_code, e->ee_info);
-			utp_process_icmp(ctx, vec_buf, len, (struct sockaddr *)&remote, msg.msg_namelen, e->ee_type, e->ee_code, e->ee_info);
+			utp_icmp_report const report = { vec_buf, (size_t)len, (struct sockaddr *)&remote, msg.msg_namelen,
+				0, e->ee_type, e->ee_code, e->ee_info };	// IPv4 only: ee_origin is SO_EE_ORIGIN_ICMP
+			utp_process_icmp(ctx, &report);
 		}
 	}
 }

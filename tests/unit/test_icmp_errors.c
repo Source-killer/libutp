@@ -20,11 +20,21 @@ static int is_v4(const struct test_peer *peer)
 	return memcmp(&((const struct sockaddr_in6 *)&peer->ss)->sin6_addr, mapped, sizeof mapped) == 0;
 }
 
+// The report a host makes of ICMP `r` quoting `len` bytes of `pkt`; a
+// v4-mapped peer is reached over IPv4, so ICMPv4 reports on it.
+static utp_icmp_report make_report(const struct test_peer *peer, const byte *pkt, size_t len,
+	struct icmp_report r, uint32 mtu)
+{
+	utp_icmp_report const report = { pkt, len, (const struct sockaddr *)&peer->ss, peer->len,
+		is_v4(peer) ? 0u : UTP_ICMP_V6, r.type, r.code, mtu };
+	return report;
+}
+
 static int report(utp_context *ctx, const struct test_peer *peer, const byte *pkt,
 	struct icmp_report r, uint32 mtu)
 {
-	return utp_process_icmp(ctx, pkt, TEST_HEADER, (const struct sockaddr *)&peer->ss,
-		peer->len, r.type, r.code, mtu);
+	utp_icmp_report const report = make_report(peer, pkt, TEST_HEADER, r, mtu);
+	return utp_process_icmp(ctx, &report);
 }
 
 // A hard report through either entry point.
@@ -298,9 +308,8 @@ static void check_not_utp(const struct test_peer *peer)
 {
 	byte pkt[TEST_HEADER];
 	utp_context *ctx = connecting(peer, pkt);
-	const struct sockaddr *to = (const struct sockaddr *)&peer->ss;
-	struct icmp_report const r = port_unreachable(peer);
-	test_expect(utp_process_icmp(ctx, pkt, TEST_HEADER - 1, to, peer->len, r.type, r.code, 0) == 0,
+	utp_icmp_report const short_report = make_report(peer, pkt, TEST_HEADER - 1, port_unreachable(peer), 0);
+	test_expect(utp_process_icmp(ctx, &short_report) == 0,
 		"not uTP %s: a 19-byte payload is ignored", peer->name);
 	pkt[2] ^= 0x55;
 	test_expect(new_api(ctx, peer, pkt) == 0, "not uTP %s: an unknown connection id is ignored",

@@ -3902,9 +3902,9 @@ enum IcmpKind { ICMP_SOFT, ICMP_HARD, ICMP_TOO_BIG };
 // Only a report that nothing listens on the peer's port (or for UDP at all)
 // ends a connection, as for TCP (RFC 1122 4.2.3.9). Other reports, such as
 // host unreachable during a route change, are left to the timeouts.
-static IcmpKind icmp_kind(byte family, uint8 type, uint8 code)
+static IcmpKind icmp_kind(bool v6, uint8 type, uint8 code)
 {
-	if (family == AF_INET) {
+	if (!v6) {
 		if (type != UTP_ICMP4_DEST_UNREACH) return ICMP_SOFT;
 		if (code == UTP_ICMP4_FRAG_NEEDED) return ICMP_TOO_BIG;
 		if (code == UTP_ICMP4_PORT_UNREACH || code == UTP_ICMP4_PROT_UNREACH) return ICMP_HARD;
@@ -3921,23 +3921,18 @@ static IcmpKind icmp_kind(byte family, uint8 type, uint8 code)
 // protocol unreachable for a packet still in flight ends the connection,
 // unless UTP_ICMP_SOFT is set while connecting; other reports change nothing, also while
 // connecting, so that a brief route change cannot fail a connect.
-// A v4-mapped `to` takes ICMPv4 numbers.
 //
 // Returns 1 if the UDP payload (delivered in the ICMP packet) was recognized as a UTP packet, or 0 if it was not
-//
-// @buf, @len, @to, @tolen: as for utp_process_icmp_error()
-// @type, @code: the report's ICMP or ICMPv6 type and code
-// @next_hop_mtu: as for utp_process_icmp_fragmentation(), but 32 bits as ICMPv6 has it; used for "too big" only
-int utp_process_icmp(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint8 type, uint8 code, uint32 next_hop_mtu)
+int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 {
-	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
+	UTPSocket* conn = parse_icmp_payload(ctx, r->buffer, r->len, r->to, r->tolen);
 	if (!conn) return 0;
 
 	// A late report on a packet the peer has acked is soft (RFC 5927 4.1).
 	// A late "too big" still bounds the path, as for
 	// utp_process_icmp_fragmentation().
-	const PacketFormatV1 *pf = (const PacketFormatV1*)buffer;
-	const IcmpKind kind = icmp_kind(conn->addr.get_family(), type, code);
+	const PacketFormatV1 *pf = (const PacketFormatV1*)r->buffer;
+	const IcmpKind kind = icmp_kind((r->flags & UTP_ICMP_V6) != 0, r->type, r->code);
 	const bool in_flight = icmp_in_flight(conn, pf);
 	// UTP_ICMP_SOFT is for a hole-punch connect: once open, the peer is there
 	const bool soft = conn->icmp_soft && conn->state == CS_SYN_SENT;
@@ -3946,10 +3941,11 @@ int utp_process_icmp(utp_context *ctx, const byte *buffer, size_t len, const str
 		: kind == ICMP_SOFT ? "soft, ignored"
 		: soft ? "hard, ignored (UTP_ICMP_SOFT)"
 		: "hard, ends the connection";
-	conn->log(UTP_LOG_NORMAL, "ICMP %u/%u about seq_nr:%u: %s", type, code, (uint)(uint16)pf->seq_nr, what);
+	conn->log(UTP_LOG_NORMAL, "ICMP %s%u/%u about seq_nr:%u: %s", (r->flags & UTP_ICMP_V6) ? "v6 " : "", r->type,
+		r->code, (uint)(uint16)pf->seq_nr, what);
 
 	if (kind == ICMP_TOO_BIG)
-		return icmp_too_big(conn, buffer, next_hop_mtu);
+		return icmp_too_big(conn, r->buffer, r->next_hop_mtu);
 	if (kind == ICMP_HARD && !soft)
 		icmp_reset(conn, pf);
 	return 1;

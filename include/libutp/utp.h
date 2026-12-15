@@ -189,6 +189,23 @@ struct utp_iovec {
 	size_t iov_len;
 };
 
+// utp_icmp_report.flags
+enum {
+	UTP_ICMP_V6 = 1 << 0,	// type and code are ICMPv6 numbers, else ICMPv4
+};
+
+// An ICMP or ICMPv6 error report on the UDP socket, as the host reads it
+// (on Linux, from the socket's error queue), for utp_process_icmp()
+typedef struct {
+	const byte *buffer;			// our packet's UDP payload, as the report quotes it
+	size_t len;
+	const struct sockaddr *to;	// our packet's destination
+	socklen_t tolen;
+	uint32 flags;				// UTP_ICMP_*
+	uint8 type, code;
+	uint32 next_hop_mtu;		// "too big": the next-hop MTU, an IP size; 32 bits, as ICMPv6 has it
+} utp_icmp_report;
+
 // Public Functions
 utp_context*	utp_init						(int version);
 void			utp_destroy						(utp_context *ctx);
@@ -214,7 +231,7 @@ int				utp_process_udp_received		(utp_context *ctx, const byte *buf, size_t len,
 int				utp_process_icmp_error			(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen);
 // next_hop_mtu: the MTU an ICMP "fragmentation needed" or ICMPv6 "packet too big" reports, an IP size
 int				utp_process_icmp_fragmentation	(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16 next_hop_mtu);
-int				utp_process_icmp				(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint8 type, uint8 code, uint32 next_hop_mtu);
+int				utp_process_icmp				(utp_context *ctx, const utp_icmp_report *report);
 void			utp_check_timeouts				(utp_context *ctx);
 void			utp_issue_deferred_acks			(utp_context *ctx);
 // Until utp_context_clear_time(), libutp takes now_ms and now_us as the current time instead of
