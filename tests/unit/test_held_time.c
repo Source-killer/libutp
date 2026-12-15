@@ -146,12 +146,31 @@ static void check_rtt(void)
 	utp_destroy(c.ctx);
 }
 
+// A replaced clock is read as it is: neither a held time nor the floor of
+// a set time carries over from the old one.
+static void check_clock_replaced(void)
+{
+	struct test_conn c = connected();
+	uint32 const now_us = (uint32)(test_now_ms * 1000);
+	(void)utp_context_set_time(c.ctx, test_now_ms + 1500, now_us + 1500000);
+	utp_context_clear_time(c.ctx);
+	utp_set_callback(c.ctx, UTP_GET_MICROSECONDS, on_us);
+	check_ack(data_acked(&c, now_us), now_us, 0, "replaced clock behind a set time");
+
+	(void)utp_context_hold_time(c.ctx);
+	us_offset = 300000;
+	utp_set_callback(c.ctx, UTP_GET_MICROSECONDS, on_us);
+	check_ack(data_acked(&c, now_us), now_us + 300000, 300000, "replaced clock while the time is held");
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	check_arrival_and_hold();
 	check_set_time();
 	check_set_in_callback();
 	check_floor();
+	check_clock_replaced();
 	check_rtt();
 	return test_result();
 }
