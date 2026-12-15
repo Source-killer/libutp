@@ -2495,18 +2495,14 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			&& conn->cur_window_packets > 0
 			&& pk_flags == ST_STATE) {
 			++conn->duplicate_ack;
-			if (conn->duplicate_ack == DUPLICATE_ACKS_BEFORE_RESEND && conn->mtu_probe_seq) {
-				// It's likely that the probe was rejected due to its size, but we haven't got an
-				// ICMP report back yet
-				if (pk_ack_nr == ((conn->mtu_probe_seq - 1) & ACK_NR_MASK)) {
-					conn->mtu_probe_lost();
-					conn->log(UTP_LOG_MTU, "MTU [DUPACK] floor:%d ceiling:%d current:%d"
-						, conn->mtu_floor, conn->mtu_ceiling, conn->mtu_last);
-				} else {
-					// A non-probe was blocked before our probe.
-					// Can't conclude much, send a new probe
-					conn->mtu_probe_seq = conn->mtu_probe_size = 0;
-				}
+			// It's likely that the probe was rejected due to its size, but we haven't got an
+			// ICMP report back yet. Duplicate ACKs of an older packet say nothing about the
+			// probe: its own ACK, duplicate ACKs or timeout settle it
+			if (conn->duplicate_ack == DUPLICATE_ACKS_BEFORE_RESEND && conn->mtu_probe_seq
+				&& pk_ack_nr == ((conn->mtu_probe_seq - 1) & ACK_NR_MASK)) {
+				conn->mtu_probe_lost();
+				conn->log(UTP_LOG_MTU, "MTU [DUPACK] floor:%d ceiling:%d current:%d"
+					, conn->mtu_floor, conn->mtu_ceiling, conn->mtu_last);
 			}
 		} else {
 			conn->duplicate_ack = 0;

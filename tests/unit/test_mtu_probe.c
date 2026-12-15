@@ -334,6 +334,40 @@ static void check_icmp_grid(const struct test_peer *peer, int floor)
 	utp_destroy(c.ctx);
 }
 
+// An ICMP report quotes the probe P and lowers the ceiling, and the next
+// probe Q goes out. The peer still misses P and sends duplicate ACKs of the
+// packet before it: they are about P, already counted lost, not about Q. Q
+// stays the probe, and its ACK raises the floor.
+static void check_icmp_then_dupack(const struct test_peer *peer, int floor, uint16 syn_seq)
+{
+	struct test_conn c = test_probe_out(peer, 1452, syn_seq);
+	uint16 const lost = c.probe;
+	int const size = test_first_probe(floor);
+	int const reported = (floor + size) / 2;
+	int const overhead = peer == &test_ipv6 ? 48 : 28;
+	utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
+		(const struct sockaddr *)&peer->ss, peer->len, (uint16)(reported + overhead));
+	test_expect_mtu("icmp then dupack", peer, "ICMP", floor, reported, reported);
+	// The peer acks the two packets after P, one STATE each, the way it
+	// does as they arrive: each STATE is a duplicate ACK of P - 1, and the
+	// selective ACK sets the count to the packets it acks (selective_ack()).
+	// The window has room for Q after the first.
+	uint16 const before = (uint16)(lost - 1);
+	uint32 const sack = test_sack_bit(before, (uint16)(lost + 1)) | test_sack_bit(before, (uint16)(lost + 2));
+	test_conn_sack(&c, before, sack);
+	size_t const probes = test_dontfrag_count;
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	test_expect(test_dontfrag_count == probes + 1 && test_dontfrag_len == (size_t)reported,
+		"icmp then dupack %s seq %u: the next probe is %d bytes (%zu)", peer->name, syn_seq, reported, test_dontfrag_len);
+	uint16 const probe = test_seq_of(test_dontfrag);
+	// the third duplicate ACK
+	test_conn_sack(&c, before, sack);
+	test_expect(test_dontfrag_count == probes + 1, "icmp then dupack %s seq %u: one probe in flight", peer->name, syn_seq);
+	test_conn_ack(&c, probe);
+	test_expect_mtu("icmp then dupack, probe acked", peer, "ACK", reported, -1, -1);
+	utp_destroy(c.ctx);
+}
+
 // A report quotes the probe but gives a next-hop MTU the code rejects (575,
 // or 1279 for IPv6): the probe was too big, by how much is unknown. Halve
 // between the floor and the probe, not the ceiling.
@@ -727,6 +761,8 @@ int main(void)
 		check_icmp_grid(peer, floor);
 		check_jumbo(peer);
 		check_icmp_invalid_about_probe(peer, floor);
+		check_icmp_then_dupack(peer, floor, 1000);
+		check_icmp_then_dupack(peer, floor, 65530);
 		check_small_gap(peer, floor);
 		check_cutoff(peer, floor);
 		check_grid(peer, floor);
