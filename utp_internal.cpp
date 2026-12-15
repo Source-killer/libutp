@@ -2652,6 +2652,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 				utp_call_on_connect(conn->ctx, conn);
 			else
 				utp_call_on_state_change(conn->ctx, conn, UTP_STATE_CONNECT);
+			// the ACK of the SYN below flushes what the callback wrote
+			utp_update_clock(conn->ctx, conn);
 
 		// We've sent a fin, and everything was ACKed (including the FIN),
 		// it's safe to destroy the socket. cur_window_packets == acks
@@ -3788,9 +3790,9 @@ void utp_read_drained(utp_socket *conn)
 	const size_t rcvwin = conn->get_rcv_window();
 
 	if (rcvwin > conn->last_rcv_win) {
-		utp_update_clock(conn->ctx, conn);
 		// If last window was 0 send ACK immediately, otherwise should set timer
 		if (conn->last_rcv_win == 0) {
+			utp_update_clock(conn->ctx, conn);
 			conn->send_ack();
 		} else {
 			conn->schedule_ack();
