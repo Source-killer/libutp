@@ -1073,7 +1073,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		: (pkt->transmissions == 1) ? payload_bandwidth
 		: retransmit_overhead;
 	if (probe_size == 0) {
-		send_data((byte*)pkt->data, pkt->length, type, 0);
+		send_data((byte*)pkt->data, pkt->length, type, UTP_UDP_STABLE_BUFFER);
 		return;
 	}
 
