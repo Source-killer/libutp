@@ -234,7 +234,10 @@ int				utp_process_udp					(utp_context *ctx, const byte *buf, size_t len, const
 // current time.
 // received_us 0 means the arrival time is unknown, as with utp_process_udp().
 int				utp_process_udp_received		(utp_context *ctx, const byte *buf, size_t len, const struct sockaddr *to, socklen_t tolen, uint64 received_us);
+// Deprecated: utp_process_icmp() takes every ICMP and ICMPv6 report, and
+// decides itself what each one means
 int				utp_process_icmp_error			(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen);
+// Deprecated, as utp_process_icmp_error().
 // next_hop_mtu: the MTU an ICMP "fragmentation needed" or ICMPv6 "packet too big" reports, an IP size
 int				utp_process_icmp_fragmentation	(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16 next_hop_mtu);
 int				utp_process_icmp				(utp_context *ctx, const utp_icmp_report *report);
