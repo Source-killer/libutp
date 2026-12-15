@@ -50,7 +50,7 @@ enum {
 	// - before it calls utp_process_udp(), utp_check_timeouts() or utp_destroy();
 	// - before it returns from a callback in which it called utp_write(), utp_writev() or
 	//   utp_close(), because libutp processes the rest of the incoming packet after the callback;
-	// - in the UTP_STATE_DESTROYING callback.
+	// - in the UTP_STATE_DESTROYING callback (set UTP_ON_STATE_CHANGE to get it).
 	// If libutp sends the packet again before then, it rewrites the header in place, and
 	// both sends carry the newer header.
 	// Without this flag, buf is valid only during the callback. The address is valid only
