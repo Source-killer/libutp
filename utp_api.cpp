@@ -52,6 +52,8 @@ const char * utp_error_code_names[] = {
 	"UTP_ECONNREFUSED",
 	"UTP_ECONNRESET",
 	"UTP_ETIMEDOUT",
+	"UTP_EHOSTUNREACH",
+	"UTP_ENETUNREACH",
 };
 
 const char *utp_state_names[] = {

@@ -80,7 +80,10 @@ extern const char *utp_state_names[];
 enum {
 	UTP_ECONNREFUSED = 0,
 	UTP_ECONNRESET,
-	UTP_ETIMEDOUT
+	UTP_ETIMEDOUT,
+	// a timeout after an ICMP report that the host or its net is unreachable
+	UTP_EHOSTUNREACH,
+	UTP_ENETUNREACH
 };
 
 extern const char *utp_error_code_names[];

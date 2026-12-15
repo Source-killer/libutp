@@ -275,22 +275,14 @@ static void check_too_big(const struct test_peer *peer, int soft, uint32 mtu, ui
 		want.current, (unsigned)want_mtu);
 }
 
-// "Too big" quoting the acked SYN is late, yet still bounds the path:
-// utp_process_icmp() acts on it as utp_process_icmp_fragmentation() does.
+// "Too big" quoting the acked SYN is late (RFC 5927 4.1): the MTU search
+// does not act on it.
 static void check_stale_too_big(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
 	test_expect(report(c.ctx, peer, c.syn, too_big(peer), 1300) == 1, "late too big %s: recognised", peer->name);
-	struct test_mtu const got = test_last_mtu("ICMP");
+	test_expect(!test_last_mtu("ICMP").seen, "late too big %s: no MTU change", peer->name);
 	utp_destroy(c.ctx);
-
-	c = test_connected(peer, 1452, 0, 1000);
-	utp_process_icmp_fragmentation(c.ctx, c.syn, TEST_HEADER, (const struct sockaddr *)&peer->ss, peer->len, 1300);
-	struct test_mtu const want = test_last_mtu("ICMP");
-	utp_destroy(c.ctx);
-	test_expect(want.seen && got.seen == want.seen && got.floor == want.floor && got.ceiling == want.ceiling
-		&& got.current == want.current, "late too big %s: MTU [ICMP] %d/%d/%d, want %d/%d/%d", peer->name,
-		got.floor, got.ceiling, got.current, want.floor, want.ceiling, want.current);
 }
 
 // A jumbo next-hop MTU, above the ceiling, leaves the ceiling as it is.
@@ -366,9 +358,9 @@ static void check_soft_option(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// Port unreachable on an open connection, sent by `offender`: the peer's
-// own address with port 0, or with `other` set, a router on the path.
-static void check_offender_is(const struct test_peer *peer, int other)
+// The sender of a report: the peer's own address with port 0, or with
+// `other` set, a router on the path.
+static struct sockaddr_storage offender_of(const struct test_peer *peer, int other)
 {
 	struct sockaddr_storage offender = peer->ss;
 	if (offender.ss_family == AF_INET) {
@@ -380,16 +372,29 @@ static void check_offender_is(const struct test_peer *peer, int other)
 		sin6->sin6_port = 0;
 		if (other) sin6->sin6_addr.s6_addr[15] ^= 1;
 	}
-	const char *const name = other ? "router" : "peer";
+	return offender;
+}
 
-	struct test_conn c = test_connected(peer, 1452, 0, 1000);
-	byte pkt[TEST_HEADER];
-	in_flight(&c, pkt);
+// Port unreachable quoting `pkt`, sent by the peer or, with `other`, a router.
+static int port_unreachable_from(utp_context *ctx, const struct test_peer *peer, const byte *pkt, int other)
+{
+	struct sockaddr_storage const offender = offender_of(peer, other);
 	utp_icmp_report report = make_report(peer, pkt, TEST_HEADER, port_unreachable(peer), 0);
 	report.offender = (const struct sockaddr *)&offender;
 	report.offenderlen = peer->len;
 	report.flags |= UTP_ICMP_OFFENDER;
-	test_expect(utp_process_icmp(c.ctx, &report) == 1, "offender %s %s: recognised", name, peer->name);
+	return utp_process_icmp(ctx, &report);
+}
+
+// Port unreachable on an open connection, from the peer or a router.
+static void check_offender_is(const struct test_peer *peer, int other)
+{
+	const char *const name = other ? "router" : "peer";
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	byte pkt[TEST_HEADER];
+	in_flight(&c, pkt);
+	test_expect(port_unreachable_from(c.ctx, peer, pkt, other) == 1, "offender %s %s: recognised", name,
+		peer->name);
 	if (other) {
 		test_expect(test_error == -1 && still_reads(&c), "offender %s %s: error %d, want none and still open",
 			name, peer->name, test_error);
@@ -406,6 +411,88 @@ static void check_offender(const struct test_peer *peer)
 {
 	check_offender_is(peer, 0);
 	check_offender_is(peer, 1);
+}
+
+static struct icmp_report host_unreachable(const struct test_peer *peer)
+{
+	struct icmp_report const v4 = { 3, 1 }, v6 = { 1, 3 };
+	return is_v4(peer) ? v4 : v6;
+}
+
+static struct icmp_report net_unreachable(const struct test_peer *peer)
+{
+	struct icmp_report const v4 = { 3, 0 }, v6 = { 1, 0 };
+	return is_v4(peer) ? v4 : v6;
+}
+
+// Run the timeouts until the connection ends.
+static void time_out(utp_context *ctx)
+{
+	for (int i = 0; i < 20 && test_error == -1; i++) {
+		test_now_ms += 10 * 1000;
+		utp_check_timeouts(ctx);
+	}
+}
+
+// A report that leaves the connect alone, then the connect times out: the
+// error says why, `want`.
+static void check_connect_timeout(const struct test_peer *peer, const char *what, struct icmp_report r,
+	int soft_option, int want)
+{
+	byte syn[TEST_HEADER];
+	utp_context *ctx = test_context(1452);
+	test_track(ctx);
+	utp_socket *s = test_connect(ctx, peer);
+	memcpy(syn, test_sent, sizeof syn);
+	utp_setsockopt(s, UTP_ICMP_SOFT, soft_option);
+	report(ctx, peer, syn, r, 0);
+	test_expect(test_error == -1, "%s then timeout %s: error %d at the report, want none", what, peer->name,
+		test_error);
+	time_out(ctx);
+	test_expect(test_error == want, "%s then timeout %s: error %d, want %d", what, peer->name, test_error, want);
+	utp_destroy(ctx);
+}
+
+// Port unreachable from a router while connecting: the peer never refused,
+// so the timeout gives UTP_EHOSTUNREACH.
+static void check_router_timeout(const struct test_peer *peer)
+{
+	byte syn[TEST_HEADER];
+	utp_context *ctx = connecting(peer, syn);
+	port_unreachable_from(ctx, peer, syn, 1);
+	time_out(ctx);
+	test_expect(test_error == UTP_EHOSTUNREACH, "router then timeout %s: error %d, want UTP_EHOSTUNREACH",
+		peer->name, test_error);
+	utp_destroy(ctx);
+}
+
+// On an open connection: host unreachable, then, with `peer_sends`, a
+// packet from the peer, which shows it is there; then the timeout.
+static void check_open_timeout(const struct test_peer *peer, int peer_sends)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	byte pkt[TEST_HEADER];
+	in_flight(&c, pkt);
+	report(c.ctx, peer, pkt, host_unreachable(peer), 0);
+	if (peer_sends) {
+		test_expect(still_reads(&c), "open timeout %s: the peer's packet is read", peer->name);
+		in_flight(&c, pkt);
+	}
+	time_out(c.ctx);
+	int const want = peer_sends ? UTP_ETIMEDOUT : UTP_EHOSTUNREACH;
+	test_expect(test_error == want, "open timeout %s, peer sends %d: error %d, want %d", peer->name, peer_sends,
+		test_error, want);
+	utp_destroy(c.ctx);
+}
+
+static void check_soft_error(const struct test_peer *peer)
+{
+	check_connect_timeout(peer, "host unreachable", host_unreachable(peer), 0, UTP_EHOSTUNREACH);
+	check_connect_timeout(peer, "net unreachable", net_unreachable(peer), 0, UTP_ENETUNREACH);
+	check_connect_timeout(peer, "port unreachable, UTP_ICMP_SOFT", port_unreachable(peer), 1, UTP_ECONNREFUSED);
+	check_router_timeout(peer);
+	check_open_timeout(peer, 0);
+	check_open_timeout(peer, 1);
 }
 
 // utp_process_icmp_error() resets on any report about a packet in flight.
@@ -505,6 +592,7 @@ static void checks(const struct test_peer *peer)
 	check_not_utp(peer);
 	check_soft_option(peer);
 	check_offender(peer);
+	check_soft_error(peer);
 	check_old_api(peer);
 }
 

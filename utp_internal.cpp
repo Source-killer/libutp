@@ -573,6 +573,9 @@ struct UTPSocket {
 	bool icmp_soft:1;
 	// Timeout procedure
 	bool fast_timeout:1;
+	// The UTP_ON_ERROR code of the last ICMP report that left the connection
+	// open, given when a timeout ends it; -1: none since the peer's last packet
+	int8 icmp_error;
 
 	// max receive window for other end, in bytes
 	size_t max_window_user;
@@ -1573,7 +1576,7 @@ void UTPSocket::check_timeouts()
 				// 4 consecutive transmissions have timed out. Kill it. If we
 				// haven't even connected yet, give up after only 2 consecutive
 				// failed transmissions.
-				abort_connection(UTP_ETIMEDOUT);
+				abort_connection(icmp_error >= 0 ? icmp_error : (int)UTP_ETIMEDOUT);
 				return;
 			}
 
@@ -2482,6 +2485,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	}
 
 	conn->last_got_packet = conn->ctx->current_ms;
+	conn->icmp_error = -1;
 
 	if (syn) {
 		return 0;
@@ -3237,6 +3241,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->last_rcv_win			= 0;
 	conn->got_fin				= false;
 	conn->icmp_soft				= false;
+	conn->icmp_error			= -1;
 	conn->fast_timeout			= false;
 	conn->rtt_us				= 0;
 	conn->rtt_var_us			= 0;
@@ -3888,10 +3893,15 @@ int utp_process_icmp_error(utp_context *ctx, const byte *buffer, size_t len, con
 
 // ICMPv4 (RFC 792) and ICMPv6 (RFC 4443) numbers utp_process_icmp() acts on
 static const uint8 UTP_ICMP4_DEST_UNREACH = 3;
+static const uint8 UTP_ICMP4_NET_UNREACH = 0;	// code of UTP_ICMP4_DEST_UNREACH
+static const uint8 UTP_ICMP4_NET_UNKNOWN = 6;	// code of UTP_ICMP4_DEST_UNREACH
+static const uint8 UTP_ICMP4_NET_PROHIBITED = 9;	// code of UTP_ICMP4_DEST_UNREACH
+static const uint8 UTP_ICMP4_NET_TOS = 11;	// code of UTP_ICMP4_DEST_UNREACH
 static const uint8 UTP_ICMP4_PROT_UNREACH = 2;	// code of UTP_ICMP4_DEST_UNREACH
 static const uint8 UTP_ICMP4_PORT_UNREACH = 3;	// code of UTP_ICMP4_DEST_UNREACH
 static const uint8 UTP_ICMP4_FRAG_NEEDED = 4;	// code of UTP_ICMP4_DEST_UNREACH
 static const uint8 UTP_ICMP6_DEST_UNREACH = 1;
+static const uint8 UTP_ICMP6_NO_ROUTE = 0;	// code of UTP_ICMP6_DEST_UNREACH
 static const uint8 UTP_ICMP6_PORT_UNREACH = 4;	// code of UTP_ICMP6_DEST_UNREACH
 static const uint8 UTP_ICMP6_TOO_BIG = 2;
 static const uint8 UTP_ICMP6_PARAM_PROB = 4;
@@ -3914,6 +3924,26 @@ static IcmpKind icmp_kind(bool v6, uint8 type, uint8 code)
 	if (type == UTP_ICMP6_DEST_UNREACH && code == UTP_ICMP6_PORT_UNREACH) return ICMP_HARD;
 	if (type == UTP_ICMP6_PARAM_PROB && code == UTP_ICMP6_UNKNOWN_NEXT) return ICMP_HARD;
 	return ICMP_SOFT;
+}
+
+// The UTP_ON_ERROR code for a report that leaves the connection open, for a
+// timeout to give: the peer's port closed (`refused`, a hard report from the
+// peer), no route to the peer's net, or any other reason the peer cannot be
+// reached.
+static int icmp_error_code(bool v6, uint8 type, uint8 code, bool refused)
+{
+	if (refused) return UTP_ECONNREFUSED;
+	if (v6) return (type == UTP_ICMP6_DEST_UNREACH && code == UTP_ICMP6_NO_ROUTE) ? UTP_ENETUNREACH : UTP_EHOSTUNREACH;
+	if (type != UTP_ICMP4_DEST_UNREACH) return UTP_EHOSTUNREACH;
+	switch (code) {
+		case UTP_ICMP4_NET_UNREACH:
+		case UTP_ICMP4_NET_UNKNOWN:
+		case UTP_ICMP4_NET_PROHIBITED:
+		case UTP_ICMP4_NET_TOS:
+			return UTP_ENETUNREACH;
+		default:
+			return UTP_EHOSTUNREACH;
+	}
 }
 
 // Port or protocol unreachable comes from the peer's host, or from the NAT
@@ -3940,16 +3970,16 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 	if (!conn) return 0;
 
 	// A late report on a packet the peer has acked is soft (RFC 5927 4.1).
-	// A late "too big" still bounds the path, as for
-	// utp_process_icmp_fragmentation().
+	// So is a late "too big", which would otherwise lower the MTU ceiling
+	// on a stale or forged report (RFC 8899 4.6.1).
 	const PacketFormatV1 *pf = (const PacketFormatV1*)r->buffer;
 	const IcmpKind kind = icmp_kind((r->flags & UTP_ICMP_V6) != 0, r->type, r->code);
 	const bool in_flight = icmp_in_flight(conn, pf);
 	const bool from_peer = icmp_from_peer(conn, r);
 	// UTP_ICMP_SOFT is for a hole-punch connect: once open, the peer is there
 	const bool soft = !from_peer || (conn->icmp_soft && conn->state == CS_SYN_SENT);
-	const char *what = kind == ICMP_TOO_BIG ? "too big"
-		: !in_flight ? "not in flight, ignored"
+	const char *what = !in_flight ? "not in flight, ignored"
+		: kind == ICMP_TOO_BIG ? "too big"
 		: kind == ICMP_SOFT ? "soft, ignored"
 		: !from_peer ? "hard, not from the peer, ignored"
 		: soft ? "hard, ignored (UTP_ICMP_SOFT)"
@@ -3957,10 +3987,14 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 	conn->log(UTP_LOG_NORMAL, "ICMP %s%u/%u about seq_nr:%u: %s", (r->flags & UTP_ICMP_V6) ? "v6 " : "", r->type,
 		r->code, (uint)(uint16)pf->seq_nr, what);
 
+	if (!in_flight) return 1;
 	if (kind == ICMP_TOO_BIG)
 		return icmp_too_big(conn, r->buffer, r->next_hop_mtu);
 	if (kind == ICMP_HARD && !soft)
 		icmp_reset(conn, pf);
+	else
+		conn->icmp_error = icmp_error_code((r->flags & UTP_ICMP_V6) != 0, r->type, r->code,
+			kind == ICMP_HARD && from_peer);
 	return 1;
 }
 
