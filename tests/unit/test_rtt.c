@@ -16,8 +16,9 @@ static long rtt_of(utp_socket *s)
 static void round_trip(struct test_conn *c, uint64 us)
 {
 	(void)utp_write(c->s, test_data, 1000);
-	test_now_ms += us / 1000;
-	test_now_extra_us += us % 1000;
+	test_now_extra_us += us;
+	test_now_ms += test_now_extra_us / 1000;
+	test_now_extra_us %= 1000;
 	test_conn_ack(c, test_seq_of(test_sent));
 }
 
