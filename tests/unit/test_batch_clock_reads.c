@@ -5,13 +5,12 @@
 
 enum { HEADER = 20, UDP_MTU = 576, DATA_SIZE = UDP_MTU - HEADER, SEND_PAUSE_MS = 2 };
 
-static unsigned us_reads, packets;
-static int capture_burst, timestamps_match;
-static uint32 first_timestamp;
+static unsigned us_reads;
+static int pause_next_send;
 
 static uint32 packet_timestamp(const byte *p)
 {
-	return (uint32)p[4] << 24 | (uint32)p[5] << 16 | (uint32)p[6] << 8 | p[7];
+	return test_be32(p + 4);
 }
 
 static uint64 on_ms(utp_callback_arguments *a)
@@ -56,25 +55,19 @@ static uint64 on_slow_eof(utp_callback_arguments *a)
 
 static uint64 on_send(utp_callback_arguments *a)
 {
-	++test_sent_count;
-	test_sent_len = a->len < sizeof test_sent ? a->len : sizeof test_sent;
-	memcpy(test_sent, a->buf, test_sent_len);
-	if (!capture_burst)
-		return 0;
-
-	uint32 const timestamp = packet_timestamp(a->buf);
-	if (++packets == 1) {
-		first_timestamp = timestamp;
+	test_on_sendto(a);
+	if (pause_next_send) {
+		pause_next_send = 0;
 		// Let the native clock advance during the first send. The next
 		// packet still uses the timestamp sampled before the write.
 		pause_send();
 	}
-	timestamps_match &= timestamp == first_timestamp;
 	return 0;
 }
 
-// A connection on a context with the native microsecond clock.
-static struct test_conn default_clock_conn(void)
+// A connection on a context with the native microsecond clock. on_connect,
+// if not NULL, is its UTP_ON_CONNECT callback.
+static struct test_conn default_clock_conn(utp_callback_t *on_connect)
 {
 	// Initialize the peer and payload fixtures, then keep a native microsecond clock.
 	utp_destroy(test_context(UDP_MTU));
@@ -82,6 +75,8 @@ static struct test_conn default_clock_conn(void)
 	utp_set_callback(ctx, UTP_GET_MILLISECONDS, on_ms);
 	utp_set_callback(ctx, UTP_GET_UDP_MTU, on_mtu);
 	utp_set_callback(ctx, UTP_SENDTO, on_send);
+	if (on_connect)
+		utp_set_callback(ctx, UTP_ON_CONNECT, on_connect);
 	// test_connected() would make its own context: build the connection on this one
 	struct test_conn c = { .ctx = ctx, .s = test_connect(ctx, &test_ipv4), .peer = &test_ipv4, .peer_seq = 100 };
 	memcpy(c.syn, test_sent, sizeof c.syn);
@@ -92,19 +87,38 @@ static struct test_conn default_clock_conn(void)
 
 static void check_default_clock(void)
 {
-	struct test_conn c = default_clock_conn();
+	struct test_conn c = default_clock_conn(NULL);
 	utp_context *ctx = c.ctx;
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE, "send RTT sample");
 	test_now_ms += 20;
 	test_conn_ack(&c, test_seq_of(test_sent));
 
-	timestamps_match = 1;
-	capture_burst = 1;
-	test_expect(utp_write(c.s, test_data, 2 * DATA_SIZE) == 2 * DATA_SIZE && packets == 2,
+	size_t const before = test_sent_count;
+	pause_next_send = 1;
+	test_expect(utp_write(c.s, test_data, 2 * DATA_SIZE) == 2 * DATA_SIZE && test_sent_count == before + 2,
 		"one write emits two packets");
-	capture_burst = 0;
-	test_expect(timestamps_match, "the two packets share the default clock sample");
+	test_expect(packet_timestamp(test_sent_nth(before)->head) == packet_timestamp(test_sent_nth(before + 1)->head),
+		"the two packets share the default clock sample");
 	utp_destroy(ctx);
+}
+
+static uint64 on_slow_connect(utp_callback_arguments *a)
+{
+	test_expect(utp_write(a->socket, test_data, 10) == 10, "write from the connect callback");
+	pause_send();
+	return 0;
+}
+
+// A write from UTP_ON_CONNECT waits for the ACK of the SYN, which the same
+// call flushes after the callback: it carries the time after the callback.
+static void check_connect_then_send(void)
+{
+	struct test_conn c = default_clock_conn(on_slow_connect);
+	uint32 const syn_at = packet_timestamp(c.syn);
+	uint32 const flushed_at = packet_timestamp(test_sent);
+	test_expect(test_type_of(test_sent) == TEST_ST_DATA && flushed_at - syn_at >= SEND_PAUSE_MS * 1000,
+		"the write from a slow connect callback is stamped after it (%u us later)", (unsigned)(flushed_at - syn_at));
+	utp_destroy(c.ctx);
 }
 
 // A packet sent after a slow callback in the same call carries the time
@@ -112,7 +126,7 @@ static void check_default_clock(void)
 // of a FIN after UTP_STATE_EOF.
 static void check_callback_then_send(void)
 {
-	struct test_conn c = default_clock_conn();
+	struct test_conn c = default_clock_conn(NULL);
 	utp_set_callback(c.ctx, UTP_ON_DELAY_SAMPLE, on_slow_delay_sample);
 	utp_set_callback(c.ctx, UTP_ON_STATE_CHANGE, on_slow_eof);
 	uint32 const pause_us = SEND_PAUSE_MS * 1000;
@@ -244,6 +258,7 @@ int main(void)
 {
 	check_default_clock();
 	check_callback_then_send();
+	check_connect_then_send();
 	check_socket_clock();
 	check_custom_clock_reads();
 	return test_result();
