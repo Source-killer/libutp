@@ -487,9 +487,13 @@ struct UTPSocket {
 	~UTPSocket();
 
 	PackedSockAddr addr;
+	// addr as the sockaddr handed to the sendto, MTU and overhead callbacks, converted once when
+	// addr is set rather than for every packet.
+	PeerSockAddr peer_sockaddr;
 	utp_context *ctx;
 
 	int ida; //for ack socket list
+	socklen_t peer_sockaddr_len; // here rather than beside peer_sockaddr: fills the hole before cur_window
 
 	uint16 retransmit_count;
 
@@ -735,16 +739,12 @@ struct UTPSocket {
 
 	size_t get_udp_mtu()
 	{
-		socklen_t len;
-		SOCKADDR_STORAGE sa = addr.get_sockaddr_storage(&len);
-		return utp_call_get_udp_mtu(this->ctx, this, (const struct sockaddr *)&sa, len);
+		return utp_call_get_udp_mtu(this->ctx, this, &peer_sockaddr.sa, peer_sockaddr_len);
 	}
 
 	size_t get_udp_overhead()
 	{
-		socklen_t len;
-		SOCKADDR_STORAGE sa = addr.get_sockaddr_storage(&len);
-		return utp_call_get_udp_overhead(this->ctx, this, (const struct sockaddr *)&sa, len);
+		return utp_call_get_udp_overhead(this->ctx, this, &peer_sockaddr.sa, peer_sockaddr_len);
 	}
 
 	size_t get_overhead()
@@ -818,12 +818,17 @@ static void utp_register_sent_packet(utp_context *ctx, size_t length)
 	}
 }
 
-void send_to_addr(utp_context *ctx, const byte *p, size_t len, const PackedSockAddr &addr, int flags = 0)
+static void send_to_sockaddr(utp_context *ctx, const byte *p, size_t len, const PeerSockAddr &to, socklen_t tolen, uint32 flags)
 {
-	socklen_t tolen;
-	SOCKADDR_STORAGE to = addr.get_sockaddr_storage(&tolen);
 	utp_register_sent_packet(ctx, len);
-	utp_call_sendto(ctx, NULL, p, len, (const struct sockaddr *)&to, tolen, flags);
+	utp_call_sendto(ctx, NULL, p, len, &to.sa, tolen, flags);
+}
+
+void send_to_addr(utp_context *ctx, const byte *p, size_t len, const PackedSockAddr &addr, uint32 flags = 0)
+{
+	PeerSockAddr to;
+	const socklen_t tolen = addr.to_sockaddr(&to);
+	send_to_sockaddr(ctx, p, len, to, tolen, flags);
 }
 
 void UTPSocket::schedule_ack()
@@ -877,7 +882,7 @@ void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 
 		addrfmt(addr, addrbuf), (uint)length, conn_id_send, time, reply_micro, flagnames[flags2],
 		seq_nr, ack_nr);
 #endif
-	send_to_addr(ctx, b, length, addr, flags);
+	send_to_sockaddr(ctx, b, length, peer_sockaddr, peer_sockaddr_len, flags);
 	removeSocketFromAckList(this);
 }
 
@@ -2985,6 +2990,7 @@ void utp_initialize_socket(	utp_socket *conn,
 	conn->conn_seed				= conn_seed;
 	conn->conn_id_recv			= conn_id_recv;
 	conn->conn_id_send			= conn_id_send;
+	conn->peer_sockaddr_len		= psaddr.to_sockaddr(&conn->peer_sockaddr);
 	conn->addr					= psaddr;
 
 	// BEP 29 starts an outgoing connection at seq_nr 1. if you need compatibility with 1.8.1,
@@ -3816,10 +3822,8 @@ int utp_getpeername(utp_socket *conn, struct sockaddr *addr, socklen_t *addrlen)
 	assert(conn->state != CS_UNINITIALIZED);
 	if (conn->state == CS_UNINITIALIZED) return -1;
 
-	socklen_t len;
-	const SOCKADDR_STORAGE sa = conn->addr.get_sockaddr_storage(&len);
-	*addrlen = std::min(len, *addrlen);
-	memcpy(addr, &sa, *addrlen);
+	*addrlen = std::min(conn->peer_sockaddr_len, *addrlen);
+	memcpy(addr, &conn->peer_sockaddr, *addrlen);
 	return 0;
 }
 

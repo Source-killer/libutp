@@ -25,6 +25,14 @@
 
 #include "utp_types.h"
 
+// An address as the sendto, MTU and overhead callbacks take it: room for a
+// sockaddr_in6, not the 128 bytes of a SOCKADDR_STORAGE.
+union PeerSockAddr {
+	sockaddr sa;
+	sockaddr_in sin;
+	sockaddr_in6 sin6;
+};
+
 struct PACKED_ATTRIBUTE PackedSockAddr {
 	// The values are always stored here in network byte order
 	union {
@@ -51,7 +59,8 @@ struct PACKED_ATTRIBUTE PackedSockAddr {
 	PackedSockAddr(const SOCKADDR_STORAGE* sa, socklen_t len);
 	PackedSockAddr(void);
 
-	SOCKADDR_STORAGE get_sockaddr_storage(socklen_t *len) const;
+	// Writes the address to *out; returns its length.
+	[[nodiscard]] socklen_t to_sockaddr(PeerSockAddr *out) const;
 	cstr fmt(str s, size_t len) const;
 
 	uint32 compute_hash() const;
