@@ -3469,7 +3469,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 			ctx->log(UTP_LOG_DEBUG, NULL, "recv repeated SYN, resend connect ACK");
 			#endif
 
-			const size_t read = utp_process_incoming(conn, buffer, len, true);
+			const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
 			utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead);
 			++conn->retransmit_count;
 			conn->send_ack(true);
