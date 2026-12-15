@@ -117,6 +117,13 @@ static void check_repeated_syn(const struct test_peer *peer)
 	test_expect(test_sent_count == sent, "repeated syn %s: the SYN after DATA is not answered", peer->name);
 	test_expect(test_accept_count == 1, "repeated syn %s: one connection", peer->name);
 	utp_destroy(c.ctx);
+
+	// utp_close() leaves the socket in the hash, ack_nr unchanged, until utp_check_timeouts()
+	c = test_accept(peer, 0x2000, 300);
+	utp_close(c.s);
+	test_receive_pkt(c.ctx, peer, &syn);
+	test_expect(test_sent_count == 1, "repeated syn %s: a closed socket's SYN is not answered", peer->name);
+	utp_destroy(c.ctx);
 }
 
 // A resent SYN is answered at most 4 times, also after UTP_ON_ACCEPT is

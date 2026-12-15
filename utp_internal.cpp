@@ -3401,7 +3401,7 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 		return 1;
 	}
 
-	if (auto* conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id + 1 }); conn != nullptr) {
+	if (auto* const conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id + 1 }); conn != nullptr) {
 		// The SYN we accepted, resent: our SYN-ACK was lost. The accept below
 		// set ack_nr to its seq_nr, and only the peer's DATA, which moves us
 		// to CS_CONNECTED, advances it. Answer it at most 4 times, the limit
