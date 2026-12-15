@@ -25,7 +25,7 @@ static int is_v4(const struct test_peer *peer)
 static utp_icmp_report make_report(const struct test_peer *peer, const byte *pkt, size_t len,
 	struct icmp_report r, uint32 mtu)
 {
-	utp_icmp_report const report = { pkt, len, (const struct sockaddr *)&peer->ss, peer->len,
+	utp_icmp_report const report = { pkt, len, (const struct sockaddr *)&peer->ss, peer->len, NULL, 0,
 		is_v4(peer) ? 0u : UTP_ICMP_V6, r.type, r.code, mtu };
 	return report;
 }
@@ -366,6 +366,48 @@ static void check_soft_option(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// Port unreachable on an open connection, sent by `offender`: the peer's
+// own address with port 0, or with `other` set, a router on the path.
+static void check_offender_is(const struct test_peer *peer, int other)
+{
+	struct sockaddr_storage offender = peer->ss;
+	if (offender.ss_family == AF_INET) {
+		struct sockaddr_in *sin = (struct sockaddr_in *)&offender;
+		sin->sin_port = 0;
+		if (other) sin->sin_addr.s_addr ^= htonl(1);
+	} else {
+		struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&offender;
+		sin6->sin6_port = 0;
+		if (other) sin6->sin6_addr.s6_addr[15] ^= 1;
+	}
+	const char *const name = other ? "router" : "peer";
+
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	byte pkt[TEST_HEADER];
+	in_flight(&c, pkt);
+	utp_icmp_report report = make_report(peer, pkt, TEST_HEADER, port_unreachable(peer), 0);
+	report.offender = (const struct sockaddr *)&offender;
+	report.offenderlen = peer->len;
+	report.flags |= UTP_ICMP_OFFENDER;
+	test_expect(utp_process_icmp(c.ctx, &report) == 1, "offender %s %s: recognised", name, peer->name);
+	if (other) {
+		test_expect(test_error == -1 && still_reads(&c), "offender %s %s: error %d, want none and still open",
+			name, peer->name, test_error);
+		test_expect(logged(": hard, not from the peer, ignored"), "offender %s %s: logged \"%s\"", name,
+			peer->name, test_last_icmp());
+	} else {
+		test_expect(test_error == UTP_ECONNRESET, "offender %s %s: error %d, want ECONNRESET", name, peer->name,
+			test_error);
+	}
+	utp_destroy(c.ctx);
+}
+
+static void check_offender(const struct test_peer *peer)
+{
+	check_offender_is(peer, 0);
+	check_offender_is(peer, 1);
+}
+
 // utp_process_icmp_error() resets on any report about a packet in flight.
 static void check_old_api(const struct test_peer *peer)
 {
@@ -462,6 +504,7 @@ static void checks(const struct test_peer *peer)
 	check_stale_too_big(peer);
 	check_not_utp(peer);
 	check_soft_option(peer);
+	check_offender(peer);
 	check_old_api(peer);
 }
 

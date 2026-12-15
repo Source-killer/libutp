@@ -3916,10 +3916,21 @@ static IcmpKind icmp_kind(bool v6, uint8 type, uint8 code)
 	return ICMP_SOFT;
 }
 
+// Port or protocol unreachable comes from the peer's host, or from the NAT
+// in front of it, which has the peer's address. From another node, it is
+// not about the peer.
+static bool icmp_from_peer(const UTPSocket *conn, const utp_icmp_report *r)
+{
+	if (!(r->flags & UTP_ICMP_OFFENDER)) return true;
+	const PackedSockAddr offender((const SOCKADDR_STORAGE*)r->offender, r->offenderlen);
+	return memcmp(&offender._in, &conn->addr._in, sizeof offender._in) == 0;
+}
+
 // Should be called for every ICMP or ICMPv6 error report on the UDP socket.
 // libutp decides what it means: "too big" goes to the MTU search; port or
 // protocol unreachable for a packet still in flight ends the connection,
-// unless UTP_ICMP_SOFT is set while connecting; other reports change nothing, also while
+// unless it comes from another node than the peer, or UTP_ICMP_SOFT is
+// set while connecting; other reports change nothing, also while
 // connecting, so that a brief route change cannot fail a connect.
 //
 // Returns 1 if the UDP payload (delivered in the ICMP packet) was recognized as a UTP packet, or 0 if it was not
@@ -3934,11 +3945,13 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 	const PacketFormatV1 *pf = (const PacketFormatV1*)r->buffer;
 	const IcmpKind kind = icmp_kind((r->flags & UTP_ICMP_V6) != 0, r->type, r->code);
 	const bool in_flight = icmp_in_flight(conn, pf);
+	const bool from_peer = icmp_from_peer(conn, r);
 	// UTP_ICMP_SOFT is for a hole-punch connect: once open, the peer is there
-	const bool soft = conn->icmp_soft && conn->state == CS_SYN_SENT;
+	const bool soft = !from_peer || (conn->icmp_soft && conn->state == CS_SYN_SENT);
 	const char *what = kind == ICMP_TOO_BIG ? "too big"
 		: !in_flight ? "not in flight, ignored"
 		: kind == ICMP_SOFT ? "soft, ignored"
+		: !from_peer ? "hard, not from the peer, ignored"
 		: soft ? "hard, ignored (UTP_ICMP_SOFT)"
 		: "hard, ends the connection";
 	conn->log(UTP_LOG_NORMAL, "ICMP %s%u/%u about seq_nr:%u: %s", (r->flags & UTP_ICMP_V6) ? "v6 " : "", r->type,
