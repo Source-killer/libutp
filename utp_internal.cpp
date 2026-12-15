@@ -2599,6 +2599,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		// Incoming connection completion
 		if (pk_flags == ST_DATA && conn->state == CS_SYN_RECV) {
 			conn->state = CS_CONNECTED;
+			// it counted the SYN-ACKs resent
+			conn->retransmit_count = 0;
 		}
 
 		// Outgoing connection completion
@@ -3399,20 +3401,36 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 		return 1;
 	}
 
+	if (auto* const conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id + 1 }); conn != nullptr) {
+		// The SYN we accepted, resent: our SYN-ACK was lost. The accept below
+		// set ack_nr to its seq_nr, and only the peer's DATA, which moves us
+		// to CS_CONNECTED, advances it. Answer it at most 4 times, the limit
+		// check_timeouts() puts on consecutive sends of a packet.
+		if (conn->state == CS_SYN_RECV && conn->ack_nr == seq_nr && conn->retransmit_count < 4) {
+
+			#if UTP_DEBUG_LOGGING
+			ctx->log(UTP_LOG_DEBUG, NULL, "recv repeated SYN, resend connect ACK");
+			#endif
+
+			const size_t read = utp_process_incoming(conn, buffer, len, true);
+			utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead);
+			++conn->retransmit_count;
+			conn->send_ack(true);
+			return 1;
+		}
+
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, connection already exists");
+		#endif
+
+		return 1;
+	}
+
 	if (ctx->callbacks[UTP_ON_ACCEPT]) {
 
 		#if UTP_DEBUG_LOGGING
 		ctx->log(UTP_LOG_DEBUG, NULL, "Incoming connection from %s", addrfmt(addr, addrbuf));
 		#endif
-
-		if (ctx->utp_sockets.contains(UTPSocketKey{ addr, id + 1 })) {
-
-			#if UTP_DEBUG_LOGGING
-			ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, connection already exists");
-			#endif
-
-			return 1;
-		}
 
 		if (ctx->utp_sockets.size() > 3000) {
 
