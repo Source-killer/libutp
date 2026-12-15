@@ -92,12 +92,44 @@ static void check_clock_back(void)
 	utp_destroy(c.ctx);
 }
 
+static int max_delay_sample;
+static uint64 on_delay_sample(utp_callback_arguments *a)
+{
+	if (a->sample_ms > max_delay_sample) max_delay_sample = a->sample_ms;
+	return 0;
+}
+
+// UTP_ON_DELAY_SAMPLE reports our delay before the clock drift penalty. The
+// peer's reported delay falls 10 ms per 100 ms round trip, a drift of -500 ms
+// per 5 s, well past the -200 ms where the penalty starts. Our own delay
+// stays 0 once the delay bases settle; the drift average passes -200 ms
+// within 30 s, so 100 s on the penalty applies.
+static void check_delay_sample_drift(void)
+{
+	struct test_conn c = test_connected(&test_ipv4, 1452, 0, 0x1001);
+	utp_set_callback(c.ctx, UTP_ON_DELAY_SAMPLE, on_delay_sample);
+	uint32 reply_micro = 100000000;
+	for (int i = 0; i < 3000; i++) {
+		if (i == 1000) max_delay_sample = 0;
+		(void)utp_write(c.s, test_data, 1000);
+		test_now_ms += 100;
+		c.peer_ack = test_seq_of(test_sent);
+		struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+		ack.reply_micro = reply_micro;
+		reply_micro -= 10000;
+		test_receive_pkt(c.ctx, c.peer, &ack);
+	}
+	test_expect(max_delay_sample == 0, "delay sample under clock drift: 0 ms, got %d", max_delay_sample);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	check_rtt();
 	check_short_rtt();
 	check_sub_ms_rtt();
 	check_rtt_at_connect();
+	check_delay_sample_drift();
 	check_clock_back();
 	return test_result();
 }
