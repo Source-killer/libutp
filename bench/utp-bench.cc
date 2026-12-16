@@ -1327,17 +1327,17 @@ public:
         if (rcvbuf > 0)
         {
             setsockopt(e.fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
-            // Linux caps the request at net.core.rmem_max without an error, and books twice what it grants
-            int got = 0;
-            socklen_t got_len = sizeof(got);
-            if (peer.side == 1 && getsockopt(e.fd, SOL_SOCKET, SO_RCVBUF, &got, &got_len) == 0)
+        }
+        // Linux caps the request at net.core.rmem_max without an error, and books twice what it grants
+        int got = 0;
+        socklen_t got_len = sizeof(got);
+        if (peer.side == 1 && getsockopt(e.fd, SOL_SOCKET, SO_RCVBUF, &got, &got_len) == 0)
+        {
+            rcvbuf_kib_ = got >> 11; // with --rcvbuf-kib 0, half of net.core.rmem_default
+            if (got / 2 < rcvbuf)
             {
-                rcvbuf_kib_ = got >> 11;
-                if (got / 2 < rcvbuf)
-                {
-                    std::fprintf(stderr, "SO_RCVBUF: net.core.rmem_max caps the %d KiB asked for at %d KiB\n",
-                                 rcvbuf >> 10, got >> 11);
-                }
+                std::fprintf(stderr, "SO_RCVBUF: net.core.rmem_max caps the %d KiB asked for at %d KiB\n",
+                             rcvbuf >> 10, rcvbuf_kib_);
             }
         }
         setsockopt(e.fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
