@@ -113,6 +113,35 @@
 
 #define DIV_ROUND_UP(num, denom) ((num + denom - 1) / denom)
 
+// Cache the default clock for the whole API call. Custom clocks can be
+// socket-specific, so read them at the original socket call sites.
+static void utp_update_clock(utp_context *ctx, utp_socket *socket)
+{
+	if (ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds) {
+		ctx->current_us = utp_call_get_microseconds(ctx, socket);
+#ifndef WIN32
+		// The POSIX defaults use one clock. Windows has a separate millisecond clock.
+		if (ctx->callbacks[UTP_GET_MILLISECONDS] == &utp_default_get_milliseconds) {
+			ctx->current_ms = ctx->current_us / 1000;
+			return;
+		}
+#endif
+	}
+	ctx->current_ms = utp_call_get_milliseconds(ctx, socket);
+}
+
+static uint64 utp_socket_microseconds(utp_context *ctx, utp_socket *socket)
+{
+	return ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds
+		? ctx->current_us : utp_call_get_microseconds(ctx, socket);
+}
+
+static uint64 utp_socket_milliseconds(utp_context *ctx, utp_socket *socket)
+{
+	return ctx->callbacks[UTP_GET_MILLISECONDS] == &utp_default_get_milliseconds
+		? ctx->current_ms : utp_call_get_milliseconds(ctx, socket);
+}
+
 // The totals are derived from the following data:
 //  45: IPv6 address including embedded IPv4 address
 //  11: Scope Id
@@ -487,9 +516,13 @@ struct UTPSocket {
 	~UTPSocket();
 
 	PackedSockAddr addr;
+	// addr as the sockaddr handed to the sendto, MTU and overhead callbacks, converted once when
+	// addr is set rather than for every packet.
+	PeerSockAddr peer_sockaddr;
 	utp_context *ctx;
 
 	int ida; //for ack socket list
+	socklen_t peer_sockaddr_len; // here rather than beside peer_sockaddr: fills the hole before cur_window
 
 	uint16 retransmit_count;
 
@@ -738,16 +771,12 @@ struct UTPSocket {
 
 	size_t get_udp_mtu()
 	{
-		socklen_t len;
-		SOCKADDR_STORAGE sa = addr.get_sockaddr_storage(&len);
-		return utp_call_get_udp_mtu(this->ctx, this, (const struct sockaddr *)&sa, len);
+		return utp_call_get_udp_mtu(this->ctx, this, &peer_sockaddr.sa, peer_sockaddr_len);
 	}
 
 	size_t get_udp_overhead()
 	{
-		socklen_t len;
-		SOCKADDR_STORAGE sa = addr.get_sockaddr_storage(&len);
-		return utp_call_get_udp_overhead(this->ctx, this, (const struct sockaddr *)&sa, len);
+		return utp_call_get_udp_overhead(this->ctx, this, &peer_sockaddr.sa, peer_sockaddr_len);
 	}
 
 	size_t get_overhead()
@@ -823,12 +852,17 @@ static void utp_register_sent_packet(utp_context *ctx, size_t length)
 	}
 }
 
-void send_to_addr(utp_context *ctx, const byte *p, size_t len, const PackedSockAddr &addr, int flags = 0)
+static void send_to_sockaddr(utp_context *ctx, const byte *p, size_t len, const PeerSockAddr &to, socklen_t tolen, uint32 flags)
 {
-	socklen_t tolen;
-	SOCKADDR_STORAGE to = addr.get_sockaddr_storage(&tolen);
 	utp_register_sent_packet(ctx, len);
-	utp_call_sendto(ctx, NULL, p, len, (const struct sockaddr *)&to, tolen, flags);
+	utp_call_sendto(ctx, NULL, p, len, &to.sa, tolen, flags);
+}
+
+void send_to_addr(utp_context *ctx, const byte *p, size_t len, const PackedSockAddr &addr, uint32 flags = 0)
+{
+	PeerSockAddr to;
+	const socklen_t tolen = addr.to_sockaddr(&to);
+	send_to_sockaddr(ctx, p, len, to, tolen, flags);
 }
 
 void UTPSocket::schedule_ack()
@@ -851,7 +885,7 @@ void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 
 	// time stamp this packet with local time, the stamp goes into
 	// the header of every packet at the 8th byte for 8 bytes :
 	// two integers, check packet.h for more
-	uint64 time = utp_call_get_microseconds(ctx, this);
+	uint64 time = utp_socket_microseconds(ctx, this);
 
 	PacketFormatV1* b1 = (PacketFormatV1*)b;
 	b1->tv_usec = (uint32)time;
@@ -882,7 +916,7 @@ void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 
 		addrfmt(addr, addrbuf), (uint)length, conn_id_send, time, reply_micro, flagnames[flags2],
 		seq_nr, ack_nr);
 #endif
-	send_to_addr(ctx, b, length, addr, flags);
+	send_to_sockaddr(ctx, b, length, peer_sockaddr, peer_sockaddr_len, flags);
 	removeSocketFromAckList(this);
 }
 
@@ -1019,7 +1053,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// a socket. Only enforce the quota when we're sending
 	// at slow rates (max window < packet size)
 
-	uint64 const cur_time = utp_call_get_milliseconds(this->ctx, this);
+	uint64 const cur_time = utp_socket_milliseconds(ctx, this);
 
 	if (pkt->transmissions == 0 || pkt->need_resend) {
 		cur_window += pkt->payload;
@@ -1038,7 +1072,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// send more than our buffer has room for.
 	last_rcv_win = get_rcv_window();
 	p1->windowsize = (uint32)last_rcv_win;
-	pkt->time_sent = utp_call_get_microseconds(this->ctx, this);
+	pkt->time_sent = utp_socket_microseconds(ctx, this);
 
 	//socklen_t salen;
 	//SOCKADDR_STORAGE sa = addr.get_sockaddr_storage(&salen);
@@ -1073,7 +1107,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		: (pkt->transmissions == 1) ? payload_bandwidth
 		: retransmit_overhead;
 	if (probe_size == 0) {
-		send_data((byte*)pkt->data, pkt->length, type, 0);
+		send_data((byte*)pkt->data, pkt->length, type, UTP_UDP_STABLE_BUFFER);
 		return;
 	}
 
@@ -1536,6 +1570,10 @@ void UTPSocket::check_timeouts()
 
 				// Re-send the packet.
 				send_packet(pkt);
+				// a SACK the peer sent before this resend arrived must not resend it again
+				const uint16 next = (seq_nr - cur_window_packets + 1) & ACK_NR_MASK;
+				if (wrapping_compare_less(fast_resend_seq_nr, next, ACK_NR_MASK))
+					fast_resend_seq_nr = next;
 			}
 		}
 
@@ -1613,7 +1651,7 @@ void UTPSocket::mtu_search_update()
 		mtu_ceiling = mtu_floor;
 		assert(mtu_floor <= mtu_ceiling);
 		// Do another search in 30 minutes
-		mtu_discover_time = utp_call_get_milliseconds(this->ctx, this) + 30 * 60 * 1000;
+		mtu_discover_time = utp_socket_milliseconds(ctx, this) + 30 * 60 * 1000;
 	}
 }
 
@@ -1721,7 +1759,7 @@ void UTPSocket::mtu_reset()
 	log(UTP_LOG_MTU, "MTU [RESET] floor:%d ceiling:%d current:%d"
 		, mtu_floor, mtu_ceiling, mtu_last);
 	assert(mtu_floor <= mtu_ceiling);
-	mtu_discover_time = utp_call_get_milliseconds(this->ctx, this) + 30 * 60 * 1000;
+	mtu_discover_time = utp_socket_milliseconds(ctx, this) + 30 * 60 * 1000;
 }
 
 // returns:
@@ -1773,7 +1811,7 @@ int UTPSocket::ack_packet(uint16 seq)
 	if (pkt->transmissions == 1) {
 		// Estimate the round trip time. A UTP_GET_MICROSECONDS that steps back
 		// gives no sample.
-		const uint64 now = utp_call_get_microseconds(this->ctx, this);
+		const uint64 now = utp_socket_microseconds(ctx, this);
 		if (now >= pkt->time_sent) {
 			const uint64 ertt_us = now - pkt->time_sent;
 			if (!got_rtt) {
@@ -1819,7 +1857,7 @@ size_t UTPSocket::selective_ack_bytes(uint base, const byte* mask, byte len, int
 
 	size_t acked_bytes = 0;
 	int bits = len * 8;
-	uint64 now = utp_call_get_microseconds(this->ctx, this);
+	uint64 now = utp_socket_microseconds(ctx, this);
 
 	do {
 		uint v = base + bits;
@@ -2143,7 +2181,7 @@ int UTPSocket::apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min
 			(uint)(cur_window - bytes_acked), (float)(scaled_gain), rtt_ms(),
 			(uint)(max_window * 1000 / (rtt_hist.delay_base?rtt_hist.delay_base:50)),
 			(uint)max_window_user, rto, (int)(rto_timeout - ctx->current_ms),
-			utp_call_get_microseconds(this->ctx, this), cur_window_packets, (uint)get_packet_size(),
+			utp_socket_microseconds(ctx, this), cur_window_packets, (uint)get_packet_size(),
 			their_hist.delay_base, their_hist.delay_base + their_hist.get_value(),
 			average_delay, clock_drift, clock_drift_raw, penalty / 1000,
 			current_delay_sum, current_delay_samples, average_delay_base,
@@ -2185,7 +2223,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 {
 	utp_register_recv_packet(conn, len);
 
-	conn->ctx->current_ms = utp_call_get_milliseconds(conn->ctx, conn);
+	utp_update_clock(conn->ctx, conn);
 
 	const PacketFormatV1 *pf1 = (PacketFormatV1*)packet;
 	const byte *packet_end = packet + len;
@@ -2203,7 +2241,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	#endif
 
 	// mark receipt time
-	uint64 time = utp_call_get_microseconds(conn->ctx, conn);
+	uint64 time = utp_socket_microseconds(conn->ctx, conn);
 
 	// window packets size is used to calculate a minimum
 	// permissible range for received acks. connections with acks falling
@@ -2377,7 +2415,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// this is done in apply_ledbat_ccontrol()
 	int64 min_rtt = std::numeric_limits<int64_t>::max();
 
-	uint64 now = utp_call_get_microseconds(conn->ctx, conn);
+	uint64 now = utp_socket_microseconds(conn->ctx, conn);
 
 	for (int i = 0; i < acks; ++i) {
 		uint32 seq = (conn->seq_nr - conn->cur_window_packets + i) & ACK_NR_MASK;
@@ -2608,6 +2646,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		// Incoming connection completion
 		if (pk_flags == ST_DATA && conn->state == CS_SYN_RECV) {
 			conn->state = CS_CONNECTED;
+			// it counted the SYN-ACKs resent
+			conn->retransmit_count = 0;
 		}
 
 		// Outgoing connection completion
@@ -2693,25 +2733,30 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			}
 		}
 
-		// Fast timeout-retry
-		if (conn->fast_timeout) {
+		// Fast timeout-retry. Only an ACK of a packet of the timed-out flight moves it on. A
+		// duplicate ACK changes nothing here; let through, it would end the mode whenever
+		// fast_resend_seq_nr has moved past the oldest packet.
+		if (conn->fast_timeout && acks > 0) {
 
 			#if UTP_DEBUG_LOGGING
 			conn->log(UTP_LOG_DEBUG, "Fast timeout %u,%u,%u?", (uint)conn->cur_window, conn->seq_nr - conn->timeout_seq_nr, conn->timeout_seq_nr);
 			#endif
 
-			// if the fast_resend_seq_nr is not pointing to the oldest outstanding packet, it suggests that we've already
-			// resent the packet that timed out, and we should leave the fast-timeout mode.
-			if (((conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK) != conn->fast_resend_seq_nr) {
-				conn->fast_timeout = false;
-			} else {
-				// resend the oldest packet and increment fast_resend_seq_nr
-				// to not allow another fast resend on it again
-				OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
-				if (pkt && pkt->transmissions > 0) {
+			const uint16 oldest = (conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK;
+			// Resend the oldest packet while it is the next one this mode resends.
+			if (oldest == conn->fast_resend_seq_nr) {
+				// Resend the oldest packet if the timeout marked it and nothing has resent it
+				// since: the timeout itself resent the oldest, and flush_packets() resends the
+				// rest of the flight as the window opens. A resend clears need_resend.
+				// Only check_timeouts() marks packets, so new data sent after the timeout is
+				// never resent here.
+				// fast_resend_seq_nr moves past only a packet resent here, so selective_ack()
+				// can still resend one whose resend by flush_packets() was lost.
+				OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(oldest);
+				if (pkt && pkt->transmissions > 0 && pkt->need_resend) {
 
 					#if UTP_DEBUG_LOGGING
-					conn->log(UTP_LOG_DEBUG, "Packet %u fast timeout-retry.", conn->seq_nr - conn->cur_window_packets);
+					conn->log(UTP_LOG_DEBUG, "Packet %u fast timeout-retry.", oldest);
 					#endif
 
 					++conn->_stats.fastrexmit;
@@ -2719,6 +2764,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 					conn->fast_resend_seq_nr++;
 					conn->send_packet(pkt);
 				}
+			} else {
+				conn->fast_timeout = false;
 			}
 		}
 	}
@@ -2821,7 +2868,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 					utp_call_on_state_change(conn->ctx, conn, UTP_STATE_EOF);
 				}
 
-				// if the other end wants to close, ack
+				// if the other end wants to close, ack, at the time after
+				// the callbacks above (delay sample, read, EOF)
+				utp_update_clock(conn->ctx, conn);
 				conn->send_ack();
 
 				// reorder_count is not necessarily 0 at this point.
@@ -2990,8 +3039,17 @@ void utp_initialize_socket(	utp_socket *conn,
 	conn->conn_seed				= conn_seed;
 	conn->conn_id_recv			= conn_id_recv;
 	conn->conn_id_send			= conn_id_send;
+	conn->peer_sockaddr_len		= psaddr.to_sockaddr(&conn->peer_sockaddr);
 	conn->addr					= psaddr;
-	conn->ctx->current_ms		= utp_call_get_milliseconds(conn->ctx, NULL);
+
+	// BEP 29 starts an outgoing connection at seq_nr 1. if you need compatibility with 1.8.1,
+	// draw 1 here when connecting, so the two cursors below start there too. it increases
+	// attackability though.
+	conn->seq_nr				= utp_call_get_random(conn->ctx, conn);
+	conn->fast_resend_seq_nr	= conn->seq_nr;
+	conn->flush_from			= conn->seq_nr;
+
+	utp_update_clock(conn->ctx, NULL);
 	conn->last_got_packet		= conn->ctx->current_ms;
 	conn->last_sent_packet		= conn->ctx->current_ms;
 	conn->last_measured_delay	= conn->ctx->current_ms + 0x70000000;
@@ -3201,7 +3259,6 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	assert(sizeof(PacketFormatV1) == 20);
 
 	conn->state = CS_SYN_SENT;
-	conn->ctx->current_ms = utp_call_get_milliseconds(conn->ctx, conn);
 
 	// Create and send a connect message
 
@@ -3214,13 +3271,9 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 
 	// Setup initial timeout timer.
 	conn->retransmit_timeout = 3000;
+	conn->ctx->current_ms = utp_socket_milliseconds(conn->ctx, conn);
 	conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
 	conn->last_rcv_win = conn->get_rcv_window();
-
-	// if you need compatibiltiy with 1.8.1, use this. it increases attackability though.
-	//conn->seq_nr = 1;
-	conn->seq_nr = utp_call_get_random(conn->ctx, conn);
-	conn->flush_from = conn->seq_nr;
 
 	// Create the connect packet.
 	const size_t header_size = sizeof(PacketFormatV1);
@@ -3330,13 +3383,14 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 			ctx->log(UTP_LOG_DEBUG, NULL, "recv RST for existing connection");
 			#endif
 
+			const int err = (conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET;
+
 			if (conn->state == CS_FIN_SENT)
 				conn->state = CS_DESTROY;
 			else
 				conn->state = CS_RESET;
 
 			utp_call_on_overhead_statistics(conn->ctx, conn, false, len + conn->get_udp_overhead(), close_overhead);
-			const int err = (conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET;
 			utp_call_on_error(conn->ctx, conn, err);
 		}
 		else {
@@ -3370,7 +3424,7 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 	// We have not found a matching utp_socket, and this isn't a SYN.  Reject it.
 	const uint32 seq_nr = pf1->seq_nr;
 	if (flags != ST_SYN) {
-		ctx->current_ms = utp_call_get_milliseconds(ctx, NULL);
+		utp_update_clock(ctx, NULL);
 
 		for (auto& info : ctx->rst_info) {
 			if ((info.connid == id) && (info.addr == addr) && (info.ack_nr == seq_nr)) {
@@ -3403,20 +3457,36 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 		return 1;
 	}
 
+	if (auto* const conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id + 1 }); conn != nullptr) {
+		// The SYN we accepted, resent: our SYN-ACK was lost. The accept below
+		// set ack_nr to its seq_nr, and only the peer's DATA, which moves us
+		// to CS_CONNECTED, advances it. Answer it at most 4 times, the limit
+		// check_timeouts() puts on consecutive sends of a packet.
+		if (conn->state == CS_SYN_RECV && conn->ack_nr == seq_nr && conn->retransmit_count < 4) {
+
+			#if UTP_DEBUG_LOGGING
+			ctx->log(UTP_LOG_DEBUG, NULL, "recv repeated SYN, resend connect ACK");
+			#endif
+
+			const size_t read = utp_process_incoming(conn, buffer, len, true);
+			utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead);
+			++conn->retransmit_count;
+			conn->send_ack(true);
+			return 1;
+		}
+
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, connection already exists");
+		#endif
+
+		return 1;
+	}
+
 	if (ctx->callbacks[UTP_ON_ACCEPT]) {
 
 		#if UTP_DEBUG_LOGGING
 		ctx->log(UTP_LOG_DEBUG, NULL, "Incoming connection from %s", addrfmt(addr, addrbuf));
 		#endif
-
-		if (ctx->utp_sockets.contains(UTPSocketKey{ addr, id + 1 })) {
-
-			#if UTP_DEBUG_LOGGING
-			ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, connection already exists");
-			#endif
-
-			return 1;
-		}
 
 		if (ctx->utp_sockets.size() > 3000) {
 
@@ -3440,9 +3510,6 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 		UTPSocket *conn = utp_create_socket(ctx);
 		utp_initialize_socket(conn, to, tolen, false, id, id+1, id);
 		conn->ack_nr = seq_nr;
-		conn->seq_nr = utp_call_get_random(ctx, NULL);
-		conn->flush_from = conn->seq_nr;
-		conn->fast_resend_seq_nr = conn->seq_nr;
 		conn->window_seq_nr = seq_nr;
 		conn->window_ack_nr = (conn->seq_nr - 1) & ACK_NR_MASK;
 		conn->window_usec = pf1->tv_usec;
@@ -3533,6 +3600,7 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 {
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
+	utp_update_clock(ctx, conn);
 	++conn->_stats.icmp_too_big;
 	// No packet of ours has started the search yet (utp_initialize_socket()),
 	// so none was too big. Acting on the report would end the search at the
@@ -3677,7 +3745,7 @@ ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_i
 		return 0;
 	}
 
-	conn->ctx->current_ms = utp_call_get_milliseconds(conn->ctx, conn);
+	utp_update_clock(conn->ctx, conn);
 
 	// don't send unless it will all fit in the window
 	size_t packet_size = conn->get_packet_size();
@@ -3737,9 +3805,9 @@ void utp_read_drained(utp_socket *conn)
 	if (rcvwin > conn->last_rcv_win) {
 		// If last window was 0 send ACK immediately, otherwise should set timer
 		if (conn->last_rcv_win == 0) {
+			utp_update_clock(conn->ctx, conn);
 			conn->send_ack();
 		} else {
-			conn->ctx->current_ms = utp_call_get_milliseconds(conn->ctx, conn);
 			conn->schedule_ack();
 		}
 	}
@@ -3751,6 +3819,9 @@ void utp_issue_deferred_acks(utp_context *ctx)
 	assert(ctx);
 	if (!ctx) return;
 
+	// One default clock sample stamps the batch. A custom clock is read per send.
+	if (!ctx->ack_sockets.empty() && ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds)
+		utp_update_clock(ctx, NULL);
 	for (size_t i = 0; i < ctx->ack_sockets.size(); i++) {
 		UTPSocket *conn = ctx->ack_sockets[i];
 		conn->send_ack();
@@ -3764,7 +3835,7 @@ void utp_check_timeouts(utp_context *ctx)
 	assert(ctx);
 	if (!ctx) return;
 
-	ctx->current_ms = utp_call_get_milliseconds(ctx, NULL);
+	utp_update_clock(ctx, NULL);
 
 	if (ctx->current_ms - ctx->last_check < TIMEOUT_CHECK_INTERVAL)
 		return;
@@ -3805,10 +3876,8 @@ int utp_getpeername(utp_socket *conn, struct sockaddr *addr, socklen_t *addrlen)
 	assert(conn->state != CS_UNINITIALIZED);
 	if (conn->state == CS_UNINITIALIZED) return -1;
 
-	socklen_t len;
-	const SOCKADDR_STORAGE sa = conn->addr.get_sockaddr_storage(&len);
-	*addrlen = std::min(len, *addrlen);
-	memcpy(addr, &sa, *addrlen);
+	*addrlen = std::min(conn->peer_sockaddr_len, *addrlen);
+	memcpy(addr, &conn->peer_sockaddr, *addrlen);
 	return 0;
 }
 
@@ -3859,12 +3928,14 @@ void utp_close(UTPSocket *conn)
 	switch(conn->state) {
 	case CS_CONNECTED:
 	case CS_CONNECTED_FULL:
+		utp_update_clock(conn->ctx, conn);
 		conn->state = CS_FIN_SENT;
 		conn->write_outgoing_packet(0, ST_FIN, NULL, 0);
 		break;
 
 	case CS_SYN_SENT:
-		conn->rto_timeout = utp_call_get_milliseconds(conn->ctx, conn) + std::min(conn->rto * 2U, 60U);
+		utp_update_clock(conn->ctx, conn);
+		conn->rto_timeout = conn->ctx->current_ms + std::min(conn->rto * 2U, 60U);
 		// fall through
 	case CS_GOT_FIN:
 		conn->state = CS_DESTROY_DELAY;

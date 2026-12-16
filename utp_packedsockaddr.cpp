@@ -97,26 +97,20 @@ PackedSockAddr::PackedSockAddr(void)
 	set(&sa, len);
 }
 
-SOCKADDR_STORAGE PackedSockAddr::get_sockaddr_storage(socklen_t *len = NULL) const
+socklen_t PackedSockAddr::to_sockaddr(PeerSockAddr *out) const
 {
-	SOCKADDR_STORAGE sa;
+	memset(out, 0, sizeof(*out));
 	const byte family = get_family();
 	if (family == AF_INET) {
-		sockaddr_in *sin = (sockaddr_in*)&sa;
-		if (len) *len = sizeof(sockaddr_in);
-		memset(sin, 0, sizeof(sockaddr_in));
-		sin->sin_family = family;
-		sin->sin_port = htons(_port);
-		sin->sin_addr.s_addr = _sin4;
-	} else {
-		sockaddr_in6 *sin6 = (sockaddr_in6*)&sa;
-		memset(sin6, 0, sizeof(sockaddr_in6));
-		if (len) *len = sizeof(sockaddr_in6);
-		sin6->sin6_family = family;
-		sin6->sin6_addr = _in._in6addr;
-		sin6->sin6_port = htons(_port);
+		out->sin.sin_family = family;
+		out->sin.sin_port = htons(_port);
+		out->sin.sin_addr.s_addr = _sin4;
+		return sizeof(sockaddr_in);
 	}
-	return sa;
+	out->sin6.sin6_family = family;
+	out->sin6.sin6_addr = _in._in6addr;
+	out->sin6.sin6_port = htons(_port);
+	return sizeof(sockaddr_in6);
 }
 
 // #define addrfmt(x, s) x.fmt(s, sizeof(s))
