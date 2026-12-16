@@ -2,7 +2,9 @@
  * Two contexts, a sender and a receiver, joined by an in-memory link that
  * drops datagrams larger than a path MTU. The sender's MTU probes reach a
  * receiving libutp, which must skip their padding and deliver the data
- * intact, and the search must end within 16 bytes of the path. The sweep
+ * intact, and the search must end at the largest common size the path
+ * carries, or within 16 bytes of the path when no common size is below the
+ * host's MTU. The sweep
  * over host UDP MTUs gives probe paddings from 12 bytes to a few hundred,
  * among them those write_padding() splits with one byte left over (268 and
  * 525).
@@ -24,6 +26,8 @@ static size_t queue_head, queue_len;
 static size_t path_mtu;
 // drop the next probe whatever its size, as a random loss would
 static int drop_probe;
+// with drop_probe: only a probe of this many bytes; 0 is any size
+static size_t drop_len;
 static utp_context *sender, *receiver;
 static size_t received, wrong;
 static int paddings[MAX_DGRAM];
@@ -44,7 +48,7 @@ static uint64 on_sendto(utp_callback_arguments *a)
 	int const to_receiver = a->context == sender;
 	if (a->len > MAX_DGRAM) test_expect(0, "loopback: a %zu-byte datagram fits the link", a->len);
 	if (a->len > path_mtu || a->len > MAX_DGRAM || queue_len == QUEUE) return 0;
-	if (drop_probe && (a->flags & UTP_UDP_DONTFRAG)) {
+	if (drop_probe && (a->flags & UTP_UDP_DONTFRAG) && (drop_len == 0 || a->len == drop_len)) {
 		drop_probe = 0;
 		return 0;
 	}
@@ -139,7 +143,13 @@ static void check(const struct test_peer *peer, int floor, uint64 udp_mtu, size_
 {
 	int const got = transfer(peer, udp_mtu, path);
 	size_t const want = path < udp_mtu ? path : (size_t)udp_mtu;
-	test_expect(got >= floor && (size_t)got <= want && (size_t)got + 16 >= want,
+	int const ipv6 = peer == &test_ipv6;
+	int least = (int)want - 16;
+	if (test_common_size(ipv6, floor + 12, (int)udp_mtu, 0) != 0) {
+		int const common = test_common_size(ipv6, floor + 12, (int)want + 1, 0);
+		least = common != 0 ? common : floor;
+	}
+	test_expect(got >= floor && (size_t)got <= want && got >= least,
 		"loopback %s: udp mtu %u, path %zu: floor %d", peer->name, (unsigned)udp_mtu, path, got);
 }
 
@@ -157,9 +167,13 @@ static void sweep(const struct test_peer *peer, int floor)
 	// the first probe, at the ceiling udp_mtu, has 268 or 525 bytes of padding
 	check(peer, floor, (uint64)floor + 268, (size_t)floor + 268);
 	check(peer, floor, (uint64)floor + 525, (size_t)floor + 525);
+	// a 1472-byte IP path (6in4 over PPPoE) below an Ethernet host: the
+	// search ends 12 bytes under it, and probes it then
+	int const overhead = peer == &test_ipv6 ? 48 : 28;
+	check(peer, floor, (uint64)(1500 - overhead), (size_t)(1472 - overhead));
 	// the first probe, at the ceiling, lost for another reason than its size:
-	// the search goes on from the midpoint, and still ends within 16 bytes of
-	// the path
+	// the search goes on below it, and still ends at the largest common size,
+	// or within 16 bytes of the path
 	drop_probe = 1;
 	check(peer, floor, (uint64)floor + 400, (size_t)floor + 400);
 	test_expect(!drop_probe, "loopback %s: the first probe was dropped", peer->name);
@@ -167,10 +181,38 @@ static void sweep(const struct test_peer *peer, int floor)
 		peer->name);
 }
 
+// The first probe, at a host ceiling of 2000 bytes IP that is also the
+// path's, is lost once at random: the search tries the ceiling again, and
+// does not end at Ethernet's size below it.
+static void check_ceiling_first_try_lost(void)
+{
+	drop_probe = 1;
+	int const got = transfer(&test_ipv4, 2000 - 28, 2000 - 28);
+	test_expect(!drop_probe && got >= 1989 - 28, "loopback ceiling first try lost: floor %d (want %d or more)", got,
+		1989 - 28);
+}
+
+// An IPv4 Ethernet host on a narrower path of `path` bytes IP, with the
+// 1280-byte probe lost once at random: the search tries it again, and does
+// not end at SLIP's size below it.
+static void check_1280_dropped(int path, int least)
+{
+	drop_probe = 1;
+	drop_len = 1280 - 28;
+	int const got = transfer(&test_ipv4, 1500 - 28, (size_t)(path - 28));
+	drop_len = 0;
+	test_expect(!drop_probe && got >= least, "loopback 1280 dropped, path %d: floor %d (want %d or more)", path, got,
+		least);
+}
+
 int main(void)
 {
 	init_pattern();
 	sweep(&test_ipv4, 576);
 	sweep(&test_ipv6, 1232);
+	check_ceiling_first_try_lost();
+	check_1280_dropped(1492, 1458);
+	check_1280_dropped(1472, 1444);
+	check_1280_dropped(1420, 1387);
 	return test_result();
 }

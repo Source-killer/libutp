@@ -200,14 +200,24 @@ void test_conn_sack_lost(struct test_conn *c, uint16 lost);
 // it.
 uint16 test_write_until_probe(struct test_conn *c, size_t len, int acks);
 // test_write_until_probe() with all of test_data, past the search's first
-// try at the ceiling `udp_mtu`: that probe is lost once by a selective ACK,
-// everything else acked, and the next probe, the first of the binary
-// search, is the one left out. Returns it.
+// try at the ceiling `udp_mtu`: that probe is lost twice (MTU_PROBE_TRIES)
+// by a selective ACK, everything else acked, and the next probe, the first
+// of the binary search, is the one left out. Returns it.
 uint16 test_skip_ceiling_try(struct test_conn *c, uint64 udp_mtu);
 // test_connected() at `syn_seq`, then test_skip_ceiling_try().
 struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu, uint16 syn_seq);
-// The first binary-search probe's size, after the ceiling try: the middle of
-// `floor` and test_context(1452)'s ceiling.
+// The common link MTUs (MTU_COMMON_SIZES in utp_internal.cpp) as UDP
+// payload, in [lo, hi): the upper median of those there if `median`, else
+// the largest; 0 if there is none. A size less than 12 bytes, the smallest
+// padding, below another gives way to it. With lo the floor + 12 and hi the
+// ceiling, the median is the next probe.
+int test_common_size(int ipv6, int lo, int hi, int median);
+// The upper median of the sizes in [lo, hi) whose IP datagram is a multiple
+// of 20 bytes (MTU_GRID in utp_internal.cpp), as UDP payload; 0 if none.
+int test_grid_size(int ipv6, int lo, int hi);
+// The first probe after the ceiling try at test_context(1452)'s ceiling:
+// 1252 (an IPv6-minimum link, 1280 bytes) for IPv4; for IPv6, whose floor
+// 1232 is that size, the median common size.
 int test_first_probe(int floor);
 
 // The last "MTU [<tag>]" line logged since test_context(), e.g. "RESET".

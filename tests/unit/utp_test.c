@@ -302,15 +302,18 @@ uint16 test_write_until_probe(struct test_conn *c, size_t len, int acks)
 
 uint16 test_skip_ceiling_try(struct test_conn *c, uint64 udp_mtu)
 {
-	uint16 const ceiling = test_write_until_probe(c, sizeof test_data, 1);
-	if (test_dontfrag_len != udp_mtu) return ceiling; // no ceiling try: the gap is 16 bytes or less
-	uint16 const last = test_seq_of(test_sent);
-	test_expect((uint16)(last - ceiling) >= 3, "probe out %s: 3 packets after the ceiling probe (last %u, probe %u)",
-		c->peer->name, last, ceiling);
-	test_conn_sack_lost(c, ceiling);
-	test_now_ms += 10;
-	test_conn_ack(c, last);
-	return test_write_until_probe(c, sizeof test_data, 1);
+	uint16 probe = test_write_until_probe(c, sizeof test_data, 1);
+	// MTU_PROBE_TRIES in utp_internal.cpp
+	for (int i = 0; i < 2 && test_dontfrag_len == udp_mtu; i++) {
+		uint16 const last = test_seq_of(test_sent);
+		test_expect((uint16)(last - probe) >= 3, "probe out %s: 3 packets after the ceiling probe (last %u, probe %u)",
+			c->peer->name, last, probe);
+		test_conn_sack_lost(c, probe);
+		test_now_ms += 10;
+		test_conn_ack(c, last);
+		probe = test_write_until_probe(c, sizeof test_data, 1);
+	}
+	return probe;
 }
 
 struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu, uint16 syn_seq)
@@ -320,7 +323,30 @@ struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu, ui
 	return c;
 }
 
-int test_first_probe(int floor) { return (floor + 1452) / 2; }
+int test_common_size(int ipv6, int lo, int hi, int median)
+{
+	static const int common[] = { 9000, 1500, 1492, 1480, 1476, 1472, 1460, 1440, 1420, 1412, 1400, 1380, 1280, 1006 };
+	int sizes[sizeof common / sizeof common[0]];
+	size_t n = 0;
+	for (size_t i = 0; i < sizeof common / sizeof common[0]; i++) {
+		int const size = common[i] - (ipv6 ? 48 : 28);
+		if (lo <= size && size < hi) sizes[n++] = size;
+	}
+	if (n == 0) return 0;
+	size_t i = median ? (n - 1) / 2 : 0;
+	// a size less than 12 bytes below another gives way to it
+	while (i > 0 && sizes[i - 1] - sizes[i] < 12) i--;
+	return sizes[i];
+}
+
+int test_grid_size(int ipv6, int lo, int hi)
+{
+	int const overhead = ipv6 ? 48 : 28;
+	int const first = (lo + overhead + 19) / 20, last = (hi + overhead - 1) / 20;
+	return first > last ? 0 : (first + (last - first + 1) / 2) * 20 - overhead;
+}
+
+int test_first_probe(int floor) { return floor == 1232 ? test_common_size(1, floor + 12, 1452, 1) : 1280 - 28; }
 
 struct test_conn test_connected(const struct test_peer *peer, uint64 udp_mtu, uint64 rtt_ms, uint16 syn_seq)
 {

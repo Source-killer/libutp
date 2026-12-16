@@ -32,6 +32,8 @@
 
 // Every IPv6 link carries at least this many bytes (RFC 8200)
 #define IPV6_MIN_MTU 1280
+// Ethernet's MTU
+#define ETHERNET_MTU 1500
 
 // The IP and UDP headers of a datagram, IPv6 or IPv4: an IP MTU less this is a
 // UDP payload size
