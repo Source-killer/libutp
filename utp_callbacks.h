@@ -38,6 +38,7 @@ void utp_call_on_state_change(utp_context *ctx, utp_socket *s, int state);
 uint16 utp_call_get_udp_mtu(utp_context *ctx, utp_socket *s, const struct sockaddr *address, socklen_t address_len);
 uint16 utp_call_get_udp_overhead(utp_context *ctx, utp_socket *s, const struct sockaddr *address, socklen_t address_len);
 uint64 utp_call_get_milliseconds(utp_context *ctx, utp_socket *s);
+uint64 utp_clock_floor(uint64 now, uint64 *last, bool *floor);
 uint64 utp_call_get_microseconds(utp_context *ctx, utp_socket *s);
 uint32 utp_call_get_random(utp_context *ctx, utp_socket *s);
 size_t utp_call_get_read_buffer_size(utp_context *ctx, utp_socket *s);

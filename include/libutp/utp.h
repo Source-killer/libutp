@@ -47,7 +47,7 @@ enum {
 	// libutp frees or reuses it only while it processes an incoming packet, checks timeouts
 	// or is destroyed, and reports UTP_STATE_DESTROYING before it frees a socket's packets.
 	// So the caller may queue the pointer instead of the bytes, if it sends the queue:
-	// - before it calls utp_process_udp(), utp_check_timeouts() or utp_destroy();
+	// - before it calls utp_process_udp(), utp_process_udp_received(), utp_check_timeouts() or utp_destroy();
 	// - before it returns from a callback in which it called utp_write(), utp_writev() or
 	//   utp_close(), because libutp processes the rest of the incoming packet after the callback;
 	// - in the UTP_STATE_DESTROYING callback (set UTP_ON_STATE_CHANGE to get it).
@@ -203,11 +203,31 @@ void*			utp_context_get_userdata		(utp_context *ctx);
 int				utp_context_set_option			(utp_context *ctx, int opt, int val);
 int				utp_context_get_option			(utp_context *ctx, int opt);
 int				utp_process_udp					(utp_context *ctx, const byte *buf, size_t len, const struct sockaddr *to, socklen_t tolen);
+// Like utp_process_udp(), for a packet that arrived at received_us, such as from a kernel receive
+// timestamp, in the clock of the UTP_GET_MICROSECONDS callback (libutp's default clocks do not
+// expose theirs: see utp_context_set_time()). The one-way delay and round-trip time samples use the
+// arrival time; everything else, including the timestamps of packets sent meanwhile, uses the
+// current time.
+// received_us 0 means the arrival time is unknown, as with utp_process_udp().
+int				utp_process_udp_received		(utp_context *ctx, const byte *buf, size_t len, const struct sockaddr *to, socklen_t tolen, uint64 received_us);
 int				utp_process_icmp_error			(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen);
 // next_hop_mtu: the MTU an ICMP "fragmentation needed" or ICMPv6 "packet too big" reports, an IP size
 int				utp_process_icmp_fragmentation	(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16 next_hop_mtu);
 void			utp_check_timeouts				(utp_context *ctx);
 void			utp_issue_deferred_acks			(utp_context *ctx);
+// Until utp_context_clear_time(), libutp takes now_ms and now_us as the current time instead of
+// calling the clock callbacks: for a caller that handles many packets at once, one clock read per
+// batch instead of several per packet. The times are in the clocks of the UTP_GET_MILLISECONDS and
+// UTP_GET_MICROSECONDS callbacks. libutp's default clocks do not expose theirs, so a caller that
+// passes its own times installs its own. A time earlier than one libutp already used is raised to
+// it. Returns 1, or 0 and changes nothing if a time is already held, so only the caller that got 1
+// calls utp_context_clear_time().
+int				utp_context_set_time			(utp_context *ctx, uint64 now_ms, uint64 now_us);
+// Reads the context's clocks and holds them like utp_context_set_time(). A custom clock must accept
+// a NULL socket here.
+int				utp_context_hold_time			(utp_context *ctx);
+// A libutp call in progress keeps the held time until it reads the clock again.
+void			utp_context_clear_time			(utp_context *ctx);
 utp_context_stats* utp_get_context_stats		(utp_context *ctx);
 utp_socket*		utp_create_socket				(utp_context *ctx);
 void*			utp_set_userdata				(utp_socket *s, void *userdata);

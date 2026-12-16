@@ -66,6 +66,11 @@ struct_utp_context::struct_utp_context()
 	: userdata(NULL)
 	, current_ms(0)
 	, current_us(0)
+	, time_held(false)
+	, last_time_ms(0)
+	, last_time_us(0)
+	, floor_ms(false)
+	, floor_us(false)
 	, last_utp_socket(NULL)
 	, log_normal(false)
 	, log_mtu(false)
@@ -117,7 +122,19 @@ void utp_destroy(utp_context *ctx) {
 
 void utp_set_callback(utp_context *ctx, int callback_name, utp_callback_t *proc) {
 	assert(ctx);
-	if (ctx) ctx->callbacks[callback_name] = proc;
+	if (!ctx) return;
+	ctx->callbacks[callback_name] = proc;
+	// A new clock counts from its own point: held and handed-out times of the old one do not apply.
+	if (callback_name == UTP_GET_MILLISECONDS || callback_name == UTP_GET_MICROSECONDS) {
+		ctx->time_held = false;
+		if (callback_name == UTP_GET_MILLISECONDS) {
+			ctx->last_time_ms = 0;
+			ctx->floor_ms = false;
+		} else {
+			ctx->last_time_us = 0;
+			ctx->floor_us = false;
+		}
+	}
 }
 
 void* utp_context_set_userdata(utp_context *ctx, void *userdata) {
@@ -129,6 +146,24 @@ void* utp_context_set_userdata(utp_context *ctx, void *userdata) {
 void* utp_context_get_userdata(utp_context *ctx) {
 	assert(ctx);
 	return ctx ? ctx->userdata : NULL;
+}
+
+int utp_context_set_time(utp_context *ctx, uint64 now_ms, uint64 now_us) {
+	assert(ctx);
+	if (!ctx || ctx->time_held) return 0;
+	bool floor = true;
+	// The rest of a libutp call in progress uses the new time too.
+	ctx->current_ms = utp_clock_floor(now_ms, &ctx->last_time_ms, &floor);
+	floor = true;
+	ctx->current_us = utp_clock_floor(now_us, &ctx->last_time_us, &floor);
+	ctx->floor_ms = ctx->floor_us = true;
+	ctx->time_held = true;
+	return 1;
+}
+
+void utp_context_clear_time(utp_context *ctx) {
+	assert(ctx);
+	if (ctx) ctx->time_held = false;
 }
 
 utp_context_stats* utp_get_context_stats(utp_context *ctx) {

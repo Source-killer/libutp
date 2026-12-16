@@ -11,6 +11,7 @@
 uint64 test_udp_mtu;
 uint64 test_now_ms;
 uint64 test_now_extra_us;
+uint64 test_received_us;
 byte test_sent[2048];
 size_t test_sent_len;
 byte test_dontfrag[2048];
@@ -172,6 +173,7 @@ utp_context *test_context(uint64 udp_mtu)
 	test_udp_mtu = udp_mtu;
 	test_now_ms = 1000;
 	test_now_extra_us = 0;
+	test_received_us = 0;
 	test_sent_len = 0;
 	test_dontfrag_len = 0;
 	test_sent_count = test_sent_bytes = test_dontfrag_count = 0;
@@ -221,7 +223,7 @@ utp_socket *test_connect(utp_context *ctx, const struct test_peer *peer)
 
 void test_receive(utp_context *ctx, const struct test_peer *peer, const byte *buf, size_t len)
 {
-	(void)utp_process_udp(ctx, buf, len, (const struct sockaddr *)&peer->ss, peer->len);
+	(void)utp_process_udp_received(ctx, buf, len, (const struct sockaddr *)&peer->ss, peer->len, test_received_us);
 }
 
 struct test_pkt test_pkt(int type, uint16 conn_id, uint16 seq_nr, uint16 ack_nr)

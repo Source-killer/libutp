@@ -810,9 +810,9 @@ struct UTPSocket {
 	#endif
 
 	void check_timeouts();
-	int ack_packet(uint16 seq);
-	size_t selective_ack_bytes(uint base, const byte* mask, byte len, int64& min_rtt);
-	void selective_ack(uint base, const byte *mask, byte len);
+	int ack_packet(uint16 seq, uint64 now);
+	size_t selective_ack_bytes(uint base, const byte* mask, byte len, int64& min_rtt, uint64 now);
+	void selective_ack(uint base, const byte *mask, byte len, uint64 now);
 	int apply_ccontrol(size_t bytes_acked, uint32 actual_delay, int64 min_rtt);
 	size_t get_packet_size() const;
 };
@@ -1766,7 +1766,7 @@ void UTPSocket::mtu_reset()
 // 0: the packet was acked.
 // 1: it means that the packet had already been acked
 // 2: the packet has not been sent yet
-int UTPSocket::ack_packet(uint16 seq)
+int UTPSocket::ack_packet(uint16 seq, uint64 now)
 {
 	OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq);
 
@@ -1810,8 +1810,7 @@ int UTPSocket::ack_packet(uint16 seq)
 	// if we never re-sent the packet, update the RTT estimate
 	if (pkt->transmissions == 1) {
 		// Estimate the round trip time. A UTP_GET_MICROSECONDS that steps back
-		// gives no sample.
-		const uint64 now = utp_socket_microseconds(ctx, this);
+		// (or an earlier arrival time) gives no sample.
 		if (now >= pkt->time_sent) {
 			const uint64 ertt_us = now - pkt->time_sent;
 			if (!got_rtt) {
@@ -1851,13 +1850,12 @@ int UTPSocket::ack_packet(uint16 seq)
 }
 
 // count the number of bytes that were acked by the EACK header
-size_t UTPSocket::selective_ack_bytes(uint base, const byte* mask, byte len, int64& min_rtt)
+size_t UTPSocket::selective_ack_bytes(uint base, const byte* mask, byte len, int64& min_rtt, uint64 now)
 {
 	if (cur_window_packets == 0) return 0;
 
 	size_t acked_bytes = 0;
 	int bits = len * 8;
-	uint64 now = utp_socket_microseconds(ctx, this);
 
 	do {
 		uint v = base + bits;
@@ -1889,7 +1887,7 @@ size_t UTPSocket::selective_ack_bytes(uint base, const byte* mask, byte len, int
 
 enum { MAX_EACK = 128 };
 
-void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
+void UTPSocket::selective_ack(uint base, const byte *mask, byte len, uint64 now)
 {
 	if (cur_window_packets == 0) return;
 
@@ -1977,7 +1975,7 @@ void UTPSocket::selective_ack(uint base, const byte *mask, byte len)
 		if (bit_set) {
 			// the selective ack should never ACK the packet we're waiting for to decrement cur_window_packets
 			assert((v & outbuf.mask) != ((seq_nr - cur_window_packets) & outbuf.mask));
-			ack_packet(v);
+			ack_packet(v, now);
 			continue;
 		}
 
@@ -2219,7 +2217,7 @@ size_t UTPSocket::get_packet_size() const
 // Process an incoming packet
 // syn is true if this is the first packet received. It will cut off parsing
 // as soon as the header is done
-size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, bool syn = false)
+size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, bool syn, uint64 received_us)
 {
 	utp_register_recv_packet(conn, len);
 
@@ -2241,7 +2239,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	#endif
 
 	// mark receipt time
-	uint64 time = utp_socket_microseconds(conn->ctx, conn);
+	uint64 time = received_us ? received_us : utp_socket_microseconds(conn->ctx, conn);
 
 	// window packets size is used to calculate a minimum
 	// permissible range for received acks. connections with acks falling
@@ -2415,8 +2413,6 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// this is done in apply_ledbat_ccontrol()
 	int64 min_rtt = std::numeric_limits<int64_t>::max();
 
-	uint64 now = utp_socket_microseconds(conn->ctx, conn);
-
 	for (int i = 0; i < acks; ++i) {
 		uint32 seq = (conn->seq_nr - conn->cur_window_packets + i) & ACK_NR_MASK;
 		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(seq);
@@ -2425,8 +2421,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		acked_bytes += pkt->payload;
 
 		// in case our clock is not monotonic
-		if (pkt->time_sent < now)
-			min_rtt = std::min<int64>(min_rtt, now - pkt->time_sent);
+		if (pkt->time_sent < time)
+			min_rtt = std::min<int64>(min_rtt, time - pkt->time_sent);
 		else
 			min_rtt = std::min<int64>(min_rtt, 50000);
 	}
@@ -2434,7 +2430,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// count bytes acked by EACK
 	if (selack_ptr != NULL) {
 		acked_bytes += conn->selective_ack_bytes((pk_ack_nr + 2) & ACK_NR_MASK,
-												 selack_ptr, selack_ptr[-1], min_rtt);
+												 selack_ptr, selack_ptr[-1], min_rtt, time);
 	}
 
 	#if UTP_DEBUG_LOGGING
@@ -2673,7 +2669,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		#endif
 
 		for (int i = 0; i < acks; ++i) {
-			int ack_status = conn->ack_packet(conn->seq_nr - conn->cur_window_packets);
+			int ack_status = conn->ack_packet(conn->seq_nr - conn->cur_window_packets, time);
 			// if ack_status is 0, the packet was acked.
 			// if acl_stauts is 1, it means that the packet had already been acked
 			// if it's 2, the packet has not been sent yet
@@ -2772,7 +2768,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	// Process selective acknowledgent
 	if (selack_ptr != NULL) {
-		conn->selective_ack(pk_ack_nr + 2, selack_ptr, selack_ptr[-1]);
+		conn->selective_ack(pk_ack_nr + 2, selack_ptr, selack_ptr[-1], time);
 	}
 
 	if (delay_sample_ms >= 0)
@@ -3340,6 +3336,11 @@ UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint32 c
 // Returns 1 if the UDP payload was recognized as a UTP packet, or 0 if it was not
 int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen)
 {
+	return utp_process_udp_received(ctx, buffer, len, to, tolen, 0);
+}
+
+int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint64 received_us)
+{
 	assert(ctx);
 	if (!ctx) return 0;
 
@@ -3415,7 +3416,7 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 			ctx->log(UTP_LOG_DEBUG, NULL, "recv processing");
 			#endif
 
-			const size_t read = utp_process_incoming(conn, buffer, len);
+			const size_t read = utp_process_incoming(conn, buffer, len, false, received_us);
 			utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead);
 			return 1;
 		}
@@ -3468,7 +3469,7 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 			ctx->log(UTP_LOG_DEBUG, NULL, "recv repeated SYN, resend connect ACK");
 			#endif
 
-			const size_t read = utp_process_incoming(conn, buffer, len, true);
+			const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
 			utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead);
 			++conn->retransmit_count;
 			conn->send_ack(true);
@@ -3515,7 +3516,7 @@ int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const stru
 		conn->window_usec = pf1->tv_usec;
 		conn->state = CS_SYN_RECV;
 
-		const size_t read = utp_process_incoming(conn, buffer, len, true);
+		const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
 
 		#if UTP_DEBUG_LOGGING
 		ctx->log(UTP_LOG_DEBUG, NULL, "recv send connect ACK");
@@ -3860,6 +3861,14 @@ void utp_check_timeouts(utp_context *ctx)
 			return conn->state == CS_DESTROY;
 		}
 	);
+}
+
+int utp_context_hold_time(utp_context *ctx)
+{
+	assert(ctx);
+	if (!ctx || ctx->time_held) return 0;
+	utp_update_clock(ctx, NULL);
+	return utp_context_set_time(ctx, ctx->current_ms, utp_socket_microseconds(ctx, NULL));
 }
 
 int utp_getpeername(utp_socket *conn, struct sockaddr *addr, socklen_t *addrlen)
