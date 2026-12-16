@@ -58,6 +58,7 @@ static int run(uint32 seed)
 	utp_set_callback(ctx, UTP_LOG, on_log);
 	uint16 acked = c.peer_ack;
 	int timeouts = 0; // in a row: four kill the connection
+	uint32 dup_sack = 0; // the selective ACK of the duplicate ACKs since the last cumulative one
 
 	for (int step = 0; step < STEPS && test_error < 0 && !inconsistent; step++) {
 		uint16 const last = test_seq_of(test_sent);
@@ -70,12 +71,16 @@ static int run(uint32 seed)
 			if (in_flight > 0 && in_flight < 1000) acked = (uint16)(acked + 1 + pick(in_flight));
 			test_conn_ack(&c, acked);
 			timeouts = 0;
+			dup_sack = 0;
 			break;
 		case 3: // a selective ACK of random packets after it
 			test_conn_sack(&c, acked, next() | 1);
 			break;
-		case 4: // a duplicate ACK
-			test_conn_ack(&c, acked);
+		case 4: // a duplicate ACK 10 ms after the packets it answers, with the selective ACK a peer
+			// that has sent one adds: each acks one more packet, so it counts
+			test_now_ms += 10;
+			dup_sack = dup_sack << 1 | 1;
+			test_conn_sack(&c, acked, dup_sack);
 			break;
 		case 5: // ICMP quoting the last packet sent
 			utp_process_icmp_fragmentation(ctx, test_sent, test_sent_len < 64 ? test_sent_len : 64,

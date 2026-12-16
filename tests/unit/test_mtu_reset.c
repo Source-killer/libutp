@@ -85,22 +85,34 @@ static void check_reset_ceiling_lost(const struct test_peer *peer)
 	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	int const raised = (int)test_dontfrag_len;
 	test_conn_ack(&c, c.probe);
+	test_conn_ack(&c, test_seq_of(test_sent));
 	int const ceiling = raised + 20;
 	test_expect(test_common_size(0, raised + 12, ceiling, 0) == 0, "reset ceiling lost %s: no common size in %d-%d",
 		peer->name, raised + 12, ceiling);
 	test_udp_mtu = (uint64)ceiling;
 	test_now_ms += 31 * 60 * 1000;
 	// MTU_PROBE_TRIES losses
+	uint16 last = 0;
 	for (int i = 0; i < 2; i++) {
 		if (i > 0) {
 			test_now_ms += 10;
-			test_conn_ack(&c, test_seq_of(test_sent));
+			test_conn_ack(&c, last);
 		}
 		uint16 const probe = test_write_until_probe(&c, sizeof test_data, 1);
-		test_expect(test_dontfrag_len == (size_t)ceiling, "reset ceiling lost %s: probe %d bytes (got %zu)",
-			peer->name, ceiling, test_dontfrag_len);
-		// an ACK of the packet before the probe, then 3 duplicates: it was lost
-		for (int j = 0; j < 4; j++) test_conn_ack(&c, (uint16)(probe - 1));
+		last = test_seq_of(test_sent);
+		test_expect(test_dontfrag_len == (size_t)ceiling && (uint16)(last - probe) >= 3,
+			"reset ceiling lost %s: probe %d bytes (got %zu), 3 packets after it", peer->name, ceiling,
+			test_dontfrag_len);
+		// an ACK of the packet before the probe, then 3 duplicates, 10 ms after
+		// the packets they answer; each selectively acks one more packet after
+		// the probe, as a peer that has sent selective ACKs does as they arrive
+		test_now_ms += 10;
+		uint16 const ack = (uint16)(probe - 1);
+		uint32 sack = 0;
+		for (int j = 0; j < 4; j++) {
+			if (j > 0) sack |= test_sack_bit(ack, (uint16)(probe + j));
+			test_conn_sack(&c, ack, sack);
+		}
 	}
 	test_expect_mtu("reset ceiling lost", peer, "DUPACK", raised, raised, raised);
 	utp_destroy(c.ctx);
