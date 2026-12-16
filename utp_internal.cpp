@@ -109,6 +109,11 @@ static const uint16 MTU_COMMON_SIZES[] = {
 // multiples of this, and bisects the last gap.
 #define MTU_GRID 20
 
+// Data timeouts in a row after which the path may have narrowed below the
+// floor with no ICMP report: a black hole (RFC 8899, section 4.3). Its
+// default MAX_PROBES is 3. libutp kills the connection at the 5th.
+#define MTU_BLACK_HOLE_TIMEOUTS 3
+
 // Allow a reception window of at least 3 ack_nrs behind seq_nr
 // A non-SYN packet with an ack_nr difference greater than this is
 // considered suspicious and ignored
@@ -750,7 +755,7 @@ struct UTPSocket {
 	void mtu_probe_lost();
 	void mtu_probe_mark_lost();
 	bool mtu_timeout();
-	void mtu_reset();
+	void mtu_reset(uint32 max_ceiling = UINT32_MAX);
 	uint32 mtu_family_floor() const;
 	uint32 mtu_common_size(uint32 lo, uint32 hi, bool median) const;
 	uint32 mtu_grid_size(uint32 lo, uint32 hi) const;
@@ -1138,7 +1143,9 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		: (pkt->transmissions == 1) ? payload_bandwidth
 		: retransmit_overhead;
 	if (probe_size == 0) {
-		send_data((byte*)pkt->data, pkt->length, type, UTP_UDP_STABLE_BUFFER);
+		// built before the floor came down
+		send_data((byte*)pkt->data, pkt->length, type,
+			UTP_UDP_STABLE_BUFFER | (pkt->length > mtu_floor ? UTP_UDP_FRAGMENT : 0));
 		return;
 	}
 
@@ -1178,7 +1185,8 @@ size_t UTPSocket::mtu_probe_size_for(const OutgoingPacket *pkt) const
 {
 	const PacketFormatV1 *p1 = (const PacketFormatV1*)pkt->data;
 	uint16 const pkt_seq_nr = p1->seq_nr;
-	if (pkt_seq_nr == 0 || pkt->transmissions > 0 || p1->type() != ST_DATA)
+	// a packet built before the floor came down goes with UTP_UDP_FRAGMENT
+	if (pkt_seq_nr == 0 || pkt->transmissions > 0 || p1->type() != ST_DATA || pkt->length > mtu_floor)
 		return 0;
 	bool const oldest = pkt_seq_nr == ((seq_nr - cur_window_packets) & ACK_NR_MASK);
 	size_t const probe_size = mtu_probe_size_wanted(pkt->length, oldest);
@@ -1611,6 +1619,24 @@ void UTPSocket::check_timeouts()
 				}
 			}
 
+			// Packets larger than the family floor, yet no larger than the
+			// floor, lost again and again: the path may have narrowed below
+			// the floor. Larger ones, built before an ICMP report lowered it,
+			// go out with UTP_UDP_FRAGMENT and say nothing. A probe counts at
+			// its packet's size: send_packet() pads a copy. Search again from
+			// the family floor, after the window cut above, which is at the
+			// old packet size. mtu_reset() probes the ceiling first: after an
+			// outage, its ACK restores the old floor if the search had ended
+			// at the ceiling. A ceiling an ICMP report gave still holds.
+			OutgoingPacket const *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
+			if (retransmit_count == MTU_BLACK_HOLE_TIMEOUTS - 1 && cur_window_packets > 0
+				&& oldest->length > mtu_family_floor() && oldest->length <= mtu_floor) {
+				log(UTP_LOG_MTU, "MTU [BLACK-HOLE] floor:%d ceiling:%d current:%d"
+					, mtu_floor, mtu_ceiling, mtu_last);
+				mtu_floor = mtu_family_floor();
+				mtu_reset(mtu_ceiling_reported ? mtu_ceiling : UINT32_MAX);
+			}
+
 			// every packet should be considered lost
 			flush_from = seq_nr - cur_window_packets;
 			for (int i = 0; i < cur_window_packets; ++i) {
@@ -1623,7 +1649,9 @@ void UTPSocket::check_timeouts()
 			}
 
 			if (cur_window_packets > 0) {
-				retransmit_count++;
+				// a probe lost for its size is no timeout of the path: no black
+				// hole, no dead connection
+				if (!ignore_loss) retransmit_count++;
 				// used in parse_log.py
 				log(UTP_LOG_NORMAL, "Packet timeout. Resend. seq_nr:%u. timeout:%u "
 					"max_window:%u cur_window_packets:%d"
@@ -1886,9 +1914,10 @@ uint32 UTPSocket::mtu_grid_size(uint32 lo, uint32 hi) const
 	return (first + (last - first + 1) / 2) * MTU_GRID - overhead;
 }
 
-void UTPSocket::mtu_reset()
+// `max_ceiling`: a ceiling an earlier ICMP report gave
+void UTPSocket::mtu_reset(uint32 max_ceiling)
 {
-	mtu_ceiling = get_udp_mtu();
+	mtu_ceiling = std::min<uint32>(get_udp_mtu(), max_ceiling);
 	// get_packet_size() is the floor less the uTP header, and the floor is at
 	// most the ceiling: a smaller ceiling (0 when UTP_GET_UDP_MTU is unset)
 	// would wrap around
@@ -1897,7 +1926,10 @@ void UTPSocket::mtu_reset()
 	// the search probes only above it, unless the host's MTU for this route
 	// is now smaller.
 	mtu_floor = std::min<uint32>(mtu_floor ? mtu_floor : mtu_family_floor(), mtu_ceiling);
-	mtu_ceiling_probed = mtu_ceiling_reported = false;
+	// a reported ceiling the host's MTU does not lower is still the report's:
+	// lost, it goes below its probe's size (mtu_probe_lost())
+	mtu_ceiling_reported = mtu_ceiling == max_ceiling;
+	mtu_ceiling_probed = false;
 	// With no common size above the family's floor, search the grid below
 	// the ceiling (mtu_probe_lost()), also when a probe made smaller to fit
 	// the window is lost in place of the ceiling's
@@ -4055,6 +4087,8 @@ ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_i
 			conn->cur_window_packets);
 		#endif
 		conn->write_outgoing_packet(num_to_send, ST_DATA, iovec, num_iovecs);
+		// sending it may have lowered the floor (mtu_reset())
+		packet_size = conn->get_packet_size();
 		num_to_send = std::min(bytes, packet_size);
 
 		if (num_to_send == 0) {
