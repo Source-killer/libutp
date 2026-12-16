@@ -72,8 +72,10 @@ static void check_probe(const struct test_peer *peer, int floor)
 		"probe %s: padding chain, then %zu bytes of data, at most a floor-sized packet's", peer->name, payload);
 	test_expect(test_sent_len <= (size_t)floor, "probe %s: other packets fit the floor (last %zu)",
 		peer->name, test_sent_len);
-	test_expect(max_header_overhead == off - TEST_HEADER, "probe %s: %zu bytes of padding reported as overhead (got %zu)",
-		peer->name, off - TEST_HEADER, max_header_overhead);
+	// The default UDP overhead includes Teredo's outer headers for IPv6.
+	size_t const overhead = off + test_ip_overhead(peer) + (peer == &test_ipv6 ? test_ip_overhead(&test_ipv4) : 0);
+	test_expect(max_header_overhead == overhead, "probe %s: %zu bytes of header and padding overhead in one report (got %zu)",
+		peer->name, overhead, max_header_overhead);
 
 	// ACKed: the probe's size becomes the floor, and the search is done
 	test_conn_ack(&c, probe);
@@ -620,11 +622,12 @@ static void check_lone_probe_steady(const struct test_peer *peer, int floor)
 	struct test_conn c = connect_acked(peer, 3 * (uint32)(floor - TEST_HEADER));
 	int const overhead = test_ip_overhead(peer);
 	uint16 next = (uint16)(c.peer_ack + 1);
-	int wait = 0, longest = 0;
+	int wait = 0, longest = 0, not_oldest = 0;
 	for (int round = 0; round < 50; round++) {
 		size_t const probes = test_dontfrag_count;
 		(void)utp_write(c.s, test_data, sizeof test_data);
 		if (test_dontfrag_count != probes) {
+			if (round >= 3 && test_seq_of(test_dontfrag) != next) not_oldest++;
 			(void)utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
 				(const struct sockaddr *)&peer->ss, peer->len, (uint16)(test_dontfrag_len + overhead - 20));
 			wait = 0;
@@ -642,6 +645,8 @@ static void check_lone_probe_steady(const struct test_peer *peer, int floor)
 	}
 	test_expect(longest <= 3, "lone probe in a steady stream %s: at most 3 rounds without a probe (%d)", peer->name,
 		longest);
+	test_expect(not_oldest == 0, "lone probe in a steady stream %s: each probe the oldest in flight (%d not)",
+		peer->name, not_oldest);
 	utp_destroy(c.ctx);
 }
 
