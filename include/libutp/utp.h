@@ -47,7 +47,7 @@ enum {
 	// libutp frees or reuses it only while it processes an incoming packet, checks timeouts
 	// or is destroyed, and reports UTP_STATE_DESTROYING before it frees a socket's packets.
 	// So the caller may queue the pointer instead of the bytes, if it sends the queue:
-	// - before it calls utp_process_udp(), utp_check_timeouts() or utp_destroy();
+	// - before it calls utp_process_udp(), utp_process_udp_received(), utp_check_timeouts() or utp_destroy();
 	// - before it returns from a callback in which it called utp_write(), utp_writev() or
 	//   utp_close(), because libutp processes the rest of the incoming packet after the callback;
 	// - in the UTP_STATE_DESTROYING callback (set UTP_ON_STATE_CHANGE to get it).

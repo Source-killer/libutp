@@ -169,15 +169,11 @@ struct struct_utp_context {
 	// serves the packets the call handles. Refreshed by utp_update_clock().
 	uint64 current_ms;
 	uint64 current_us;
-	// While time_held, the time every clock read returns; see utp_context_set_time(). The two
-	// clocks may count from different points, so each has its own held and latest value.
+	// While time_held, clock reads return last_time_ms / last_time_us; see utp_context_set_time().
+	// The two clocks may count from different points, so each has its own latest value.
 	bool time_held;
-	uint64 fixed_time_ms;
-	// The latest time handed out, in milliseconds.
+	// The latest time handed out, in milliseconds and microseconds (also the held time while time_held).
 	uint64 last_time_ms;
-	// The held time in microseconds.
-	uint64 fixed_time_us;
-	// The latest time handed out, in microseconds.
 	uint64 last_time_us;
 	// Set by utp_context_set_time(): until each clock catches up with its last_time_*, a read
 	// returns last_time_*; see utp_clock_floor().

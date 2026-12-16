@@ -3863,6 +3863,14 @@ void utp_check_timeouts(utp_context *ctx)
 	);
 }
 
+int utp_context_hold_time(utp_context *ctx)
+{
+	assert(ctx);
+	if (!ctx || ctx->time_held) return 0;
+	utp_update_clock(ctx, NULL);
+	return utp_context_set_time(ctx, ctx->current_ms, utp_socket_microseconds(ctx, NULL));
+}
+
 int utp_getpeername(utp_socket *conn, struct sockaddr *addr, socklen_t *addrlen)
 {
 	assert(addr);

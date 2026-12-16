@@ -114,6 +114,7 @@ static void check_floor(void)
 {
 	struct test_conn c = connected();
 	uint32 const now_us = (uint32)(test_now_ms * 1000);
+	(void)data_acked(&c, now_us);
 	us_offset = -500000;
 	check_ack(data_acked(&c, now_us - 600000), now_us - 500000, 100000, "clock 500 ms back, no set time");
 	us_offset = 0;

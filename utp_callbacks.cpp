@@ -154,7 +154,7 @@ uint64 utp_clock_floor(uint64 now, uint64 *last, bool *floor)
 
 uint64 utp_call_get_milliseconds(utp_context *ctx, utp_socket *socket)
 {
-	if (ctx->time_held) return ctx->fixed_time_ms;
+	if (ctx->time_held) return ctx->last_time_ms;
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_GET_MILLISECONDS]) return 0;
 	args.callback_type = UTP_GET_MILLISECONDS;
@@ -165,7 +165,7 @@ uint64 utp_call_get_milliseconds(utp_context *ctx, utp_socket *socket)
 
 uint64 utp_call_get_microseconds(utp_context *ctx, utp_socket *socket)
 {
-	if (ctx->time_held) return ctx->fixed_time_us;
+	if (ctx->time_held) return ctx->last_time_us;
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_GET_MICROSECONDS]) return 0;
 	args.callback_type = UTP_GET_MICROSECONDS;
