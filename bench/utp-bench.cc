@@ -672,7 +672,7 @@ struct Peer
             return (a->flags & StableBuffer) != 0;
         }
         auto const type = a->buf[0] >> 4; // ST_STATE (2) and ST_RESET (3) are built on the stack
-        return (a->flags & UTP_UDP_DONTFRAG) == 0 && type != 2 && type != 3; // a probe may be a freed copy
+        return type != 2 && type != 3;
     }
 
 private:

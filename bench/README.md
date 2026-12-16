@@ -57,7 +57,7 @@ bench/series-summary.py .                            # summarise the CSVs in a d
 Each run prints one line, for example:
 
 ```
-utp-bench link memory mib 188 wall_s 5.001 MiB/s 37.7 cpu_s 0.31 cpu_s/GiB 1.672 drops 0 ... reordered 7322 verify_errors 0
+utp-bench link memory mib 13 wall_s 5.001 MiB/s 2.6 cpu_s 0.02 cpu_s/GiB 1.784 drops 0 ... reordered 471 verify_errors 0
 ```
 
 `utp-bench --help` lists every option, the link it applies to, and the options it needs. Beyond the links:
