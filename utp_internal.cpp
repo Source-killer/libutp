@@ -4681,10 +4681,18 @@ static int icmp_error_code(bool v6, uint8 type, uint8 code, bool refused)
 
 // Port or protocol unreachable comes from the peer's host, or from the NAT
 // in front of it, which has the peer's address. From another node, it is
-// not about the peer.
+// not about the peer. With no AF_INET or AF_INET6 address, the sender is
+// not known.
 static bool icmp_from_peer(const UTPSocket *conn, const utp_icmp_report *r)
 {
-	if (!(r->flags & UTP_ICMP_OFFENDER)) return true;
+	const struct sockaddr *o = r->offender;
+	if (!o || r->offenderlen < (socklen_t)sizeof(sockaddr_in))
+		return true;
+	if (o->sa_family == AF_INET6) {
+		if (r->offenderlen < (socklen_t)sizeof(sockaddr_in6))
+			return true;
+	} else if (o->sa_family != AF_INET)
+		return true;
 	const PackedSockAddr offender((const SOCKADDR_STORAGE*)r->offender, r->offenderlen);
 	return memcmp(&offender._in, &conn->addr._in, sizeof offender._in) == 0;
 }
@@ -4711,7 +4719,11 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 	const bool from_peer = icmp_from_peer(conn, r);
 	// UTP_ICMP_SOFT is for a hole-punch connect: once open, the peer is there
 	const bool soft = !from_peer || (conn->icmp_soft && conn->state == CS_SYN_SENT);
-	const char *what = !in_flight ? "not in flight, ignored"
+	// The peer may be gone, its host rate-limiting reports on later ACKs
+	const bool ask = !in_flight && kind == ICMP_HARD && !soft && pf->type() == ST_STATE
+		&& conn->state >= CS_CONNECTED && conn->state < CS_GOT_FIN;
+	const char *what = ask ? "on an older ACK, asks again"
+		: !in_flight ? "not in flight, ignored"
 		: kind == ICMP_TOO_BIG ? "too big"
 		: kind == ICMP_SOFT ? "soft, ignored"
 		: !from_peer ? "hard, not from the peer, ignored"
@@ -4720,6 +4732,11 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 	conn->log(UTP_LOG_NORMAL, "ICMP %s%u/%u about seq_nr:%u: %s", (r->flags & UTP_ICMP_V6) ? "v6 " : "", r->type,
 		r->code, (uint)(uint16)pf->seq_nr, what);
 
+	// A due ACK asks too and is no duplicate: send it in place of the keep-alive
+	if (ask) {
+		if (conn->ida != -1) conn->send_ack();
+		else conn->send_keep_alive();
+	}
 	if (!in_flight) return 1;
 	if (kind == ICMP_TOO_BIG)
 		return icmp_too_big(conn, r->buffer, r->next_hop_mtu);

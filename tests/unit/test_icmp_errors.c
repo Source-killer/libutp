@@ -141,22 +141,70 @@ static void check_hard_on_ack(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// An older ACK of a receiving connection carries the same seq_nr as the
-// latest: a late report on it is soft.
-static void check_stale_ack(const struct test_peer *peer)
+// A receiving connection; its first ACK, two behind the latest, goes to `ack`.
+static struct test_conn older_ack(const struct test_peer *peer, byte *ack)
 {
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
 	still_reads(&c);
 	utp_issue_deferred_acks(c.ctx);
-	byte ack[TEST_HEADER];
-	memcpy(ack, test_sent, sizeof ack);
+	memcpy(ack, test_sent, TEST_HEADER);
 	for (int i = 0; i < 2; i++) {
 		still_reads(&c);
 		utp_issue_deferred_acks(c.ctx);
 	}
+	return c;
+}
+
+// An older ACK of a receiving connection carries the same seq_nr as the
+// latest: a late report on it is soft.
+static void check_stale_ack(const struct test_peer *peer)
+{
+	byte ack[TEST_HEADER];
+	struct test_conn c = older_ack(peer, ack);
 	test_expect(new_api(c.ctx, peer, ack) == 1, "stale ACK %s: recognised", peer->name);
 	test_expect(test_error == -1, "stale ACK %s: error %d, want none", peer->name, test_error);
 	test_expect(still_reads(&c), "stale ACK %s: data is still read", peer->name);
+	utp_destroy(c.ctx);
+}
+
+// A report on an older ACK asks again with a keep-alive; a report on that ends the connection.
+static void check_hard_on_older_ack(const struct test_peer *peer)
+{
+	byte ack[TEST_HEADER];
+	struct test_conn c = older_ack(peer, ack);
+	uint16 const last = test_ack_of(test_sent);
+	size_t const sent = test_sent_count;
+	new_api(c.ctx, peer, ack);
+	test_expect(test_error == -1, "older ACK %s: error %d, want none", peer->name, test_error);
+	test_expect(test_sent_count == sent + 1 && test_type_of(test_sent) == TEST_ST_STATE
+		&& test_ack_of(test_sent) == (uint16)(last - 1), "older ACK %s: a keep-alive went out", peer->name);
+	byte keep_alive[TEST_HEADER];
+	memcpy(keep_alive, test_sent, sizeof keep_alive);
+	new_api(c.ctx, peer, keep_alive);
+	test_expect(test_error == UTP_ECONNRESET, "older ACK %s: error %d on the keep-alive, want ECONNRESET",
+		peer->name, test_error);
+	utp_destroy(c.ctx);
+}
+
+// A report on an older ACK while an ACK is due sends the due ACK, not a
+// keep-alive; a report on that ends the connection.
+static void check_hard_on_older_ack_with_ack_due(const struct test_peer *peer)
+{
+	byte ack[TEST_HEADER];
+	struct test_conn c = older_ack(peer, ack);
+	uint16 const last = test_ack_of(test_sent);
+	still_reads(&c);
+	size_t const sent = test_sent_count;
+	new_api(c.ctx, peer, ack);
+	utp_issue_deferred_acks(c.ctx);
+	test_expect(test_sent_count == sent + 1 && test_type_of(test_sent) == TEST_ST_STATE
+		&& test_ack_of(test_sent) == (uint16)(last + 1), "ACK due %s: ack_nr %u, want %u", peer->name,
+		test_ack_of(test_sent), (uint16)(last + 1));
+	byte due[TEST_HEADER];
+	memcpy(due, test_sent, sizeof due);
+	new_api(c.ctx, peer, due);
+	test_expect(test_error == UTP_ECONNRESET, "ACK due %s: error %d on the ACK, want ECONNRESET",
+		peer->name, test_error);
 	utp_destroy(c.ctx);
 }
 
@@ -365,44 +413,45 @@ static void check_soft_option(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// The sender of a report: the peer's own address with port 0, or with
-// `other` set, a router on the path.
+// The sender of a report: the peer's own address with port 0, with `other`
+// 1 a router on the path, with 2 none the host knows (AF_UNSPEC).
 static struct sockaddr_storage offender_of(const struct test_peer *peer, int other)
 {
 	struct sockaddr_storage offender = peer->ss;
 	if (offender.ss_family == AF_INET) {
 		struct sockaddr_in *sin = (struct sockaddr_in *)&offender;
 		sin->sin_port = 0;
-		if (other) sin->sin_addr.s_addr ^= htonl(1);
+		if (other == 1) sin->sin_addr.s_addr ^= htonl(1);
 	} else {
 		struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&offender;
 		sin6->sin6_port = 0;
-		if (other) sin6->sin6_addr.s6_addr[15] ^= 1;
+		if (other == 1) sin6->sin6_addr.s6_addr[15] ^= 1;
 	}
+	if (other == 2) offender.ss_family = AF_UNSPEC;
 	return offender;
 }
 
-// Port unreachable quoting `pkt`, sent by the peer or, with `other`, a router.
+// Port unreachable quoting `pkt`, sent by offender_of(peer, other).
 static int port_unreachable_from(utp_context *ctx, const struct test_peer *peer, const byte *pkt, int other)
 {
 	struct sockaddr_storage const offender = offender_of(peer, other);
 	utp_icmp_report report = make_report(peer, pkt, TEST_HEADER, port_unreachable(peer), 0);
 	report.offender = (const struct sockaddr *)&offender;
 	report.offenderlen = peer->len;
-	report.flags |= UTP_ICMP_OFFENDER;
 	return utp_process_icmp(ctx, &report);
 }
 
-// Port unreachable on an open connection, from the peer or a router.
+// Port unreachable on an open connection, from the peer, a router or an
+// unknown sender, which may be the peer.
 static void check_offender_is(const struct test_peer *peer, int other)
 {
-	const char *const name = other ? "router" : "peer";
+	const char *const name = other == 1 ? "router" : other == 2 ? "unknown" : "peer";
 	struct test_conn c = test_connected(peer, 1452, 0, 1000);
 	byte pkt[TEST_HEADER];
 	in_flight(&c, pkt);
 	test_expect(port_unreachable_from(c.ctx, peer, pkt, other) == 1, "offender %s %s: recognised", name,
 		peer->name);
-	if (other) {
+	if (other == 1) {
 		test_expect(test_error == -1 && still_reads(&c), "offender %s %s: error %d, want none and still open",
 			name, peer->name, test_error);
 		test_expect(logged(": hard, not from the peer, ignored"), "offender %s %s: logged \"%s\"", name,
@@ -414,10 +463,30 @@ static void check_offender_is(const struct test_peer *peer, int other)
 	utp_destroy(c.ctx);
 }
 
+// A sender shorter than sockaddr_in is ignored, as one with an unknown family.
+static void check_short_offender(const struct test_peer *peer, socklen_t len)
+{
+	byte const offender[1] = { 0 };
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	byte pkt[TEST_HEADER];
+	in_flight(&c, pkt);
+	utp_icmp_report report = make_report(peer, pkt, TEST_HEADER, port_unreachable(peer), 0);
+	report.offender = (const struct sockaddr *)offender;
+	report.offenderlen = len;
+	test_expect(utp_process_icmp(c.ctx, &report) == 1, "short offender %u %s: recognised",
+		(unsigned)len, peer->name);
+	test_expect(test_error == UTP_ECONNRESET, "short offender %u %s: error %d, want ECONNRESET",
+		(unsigned)len, peer->name, test_error);
+	utp_destroy(c.ctx);
+}
+
 static void check_offender(const struct test_peer *peer)
 {
 	check_offender_is(peer, 0);
 	check_offender_is(peer, 1);
+	check_offender_is(peer, 2);
+	check_short_offender(peer, 0);
+	check_short_offender(peer, 1);
 }
 
 static struct icmp_report host_unreachable(const struct test_peer *peer)
@@ -584,6 +653,8 @@ static void checks(const struct test_peer *peer)
 	check_hard(peer);
 	check_hard_on_ack(peer);
 	check_stale_ack(peer);
+	check_hard_on_older_ack(peer);
+	check_hard_on_older_ack_with_ack_due(peer);
 	check_hard_after_fin(peer);
 	check_reset_after_fin(peer);
 	check_stale(peer, new_api, "new");
