@@ -104,13 +104,13 @@ static void check_default_clock(void)
 
 static uint64 on_slow_connect(utp_callback_arguments *a)
 {
-	test_expect(utp_write(a->socket, test_data, 10) == 10, "write from the connect callback");
 	pause_send();
+	test_expect(utp_write(a->socket, test_data, 10) == 10, "write from the connect callback");
 	return 0;
 }
 
-// A write from UTP_ON_CONNECT waits for the ACK of the SYN, which the same
-// call flushes after the callback: it carries the time after the callback.
+// UTP_ON_CONNECT runs after the SYN is ACKed, so a write from it sends
+// immediately and carries the time after any work before the write.
 static void check_connect_then_send(void)
 {
 	struct test_conn c = default_clock_conn(on_slow_connect);
@@ -122,27 +122,27 @@ static void check_connect_then_send(void)
 }
 
 // A packet sent after a slow callback in the same call carries the time
-// after the callback: the Nagle flush after UTP_ON_DELAY_SAMPLE, and the ACK
-// of a FIN after UTP_STATE_EOF.
+// after the callback: the ACK of a FIN after a slow UTP_ON_DELAY_SAMPLE
+// (when the FIN also ACKs our data) and after a slow UTP_STATE_EOF.
 static void check_callback_then_send(void)
 {
-	struct test_conn c = default_clock_conn(NULL);
-	utp_set_callback(c.ctx, UTP_ON_DELAY_SAMPLE, on_slow_delay_sample);
-	utp_set_callback(c.ctx, UTP_ON_STATE_CHANGE, on_slow_eof);
 	uint32 const pause_us = SEND_PAUSE_MS * 1000;
 
-	test_expect(utp_write(c.s, test_data, 10) == 10, "send a small packet");
-	uint16 const first = test_seq_of(test_sent);
+	struct test_conn c = default_clock_conn(NULL);
+	utp_set_callback(c.ctx, UTP_ON_DELAY_SAMPLE, on_slow_delay_sample);
+	test_expect(utp_write(c.s, test_data, 10) == 10, "send a packet before the FIN");
 	uint32 const sent_at = packet_timestamp(test_sent);
-	size_t const before = test_sent_count;
-	test_expect(utp_write(c.s, test_data, 10) == 10 && test_sent_count == before, "Nagle holds the second");
-	test_conn_ack(&c, first);
-	uint32 const flushed_at = packet_timestamp(test_sent);
-	test_expect(test_sent_count == before + 1 && flushed_at - sent_at >= pause_us,
-		"the Nagle flush after a slow delay sample is stamped after it (%u us later)",
-		(unsigned)(flushed_at - sent_at));
+	c.peer_ack = test_seq_of(test_sent);
+	struct test_pkt const fin_ack = test_conn_pkt(&c, TEST_ST_FIN, c.peer_seq);
+	test_receive_pkt(c.ctx, c.peer, &fin_ack);
+	uint32 const acked_after_delay = packet_timestamp(test_sent);
+	test_expect(test_type_of(test_sent) == TEST_ST_STATE && acked_after_delay - sent_at >= pause_us,
+		"the FIN's ACK after a slow delay sample is stamped after it (%u us later)",
+		(unsigned)(acked_after_delay - sent_at));
+	utp_destroy(c.ctx);
 
-	test_conn_ack(&c, test_seq_of(test_sent));
+	c = default_clock_conn(NULL);
+	utp_set_callback(c.ctx, UTP_ON_STATE_CHANGE, on_slow_eof);
 	test_expect(utp_write(c.s, test_data, 10) == 10, "send a packet just before the FIN");
 	uint32 const last_at = packet_timestamp(test_sent);
 	struct test_pkt const fin = test_conn_pkt(&c, TEST_ST_FIN, c.peer_seq);

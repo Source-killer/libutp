@@ -32,6 +32,8 @@ extern uint64 test_udp_mtu;
 // How often UTP_GET_UDP_MTU was asked since test_context()
 extern size_t test_udp_mtu_calls;
 extern uint64 test_now_ms;
+// UTP_GET_MICROSECONDS adds this to test_now_ms * 1000; test_context() sets it to 0
+extern uint64 test_now_extra_us;
 
 // The last packet libutp sent, and the last one it sent with
 // UTP_UDP_DONTFRAG (an MTU probe).
@@ -70,6 +72,9 @@ extern int test_accept_count;
 extern byte test_read[64 * 1024]; // UTP_ON_READ's bytes, in order
 extern size_t test_read_len;
 extern int test_on_connect, test_on_writable, test_on_eof, test_on_destroying; // UTP_ON_STATE_CHANGE counts
+// Called with each UTP_ON_STATE_CHANGE after it is counted, if set; the test
+// that sets it clears it
+extern void (*test_on_state)(utp_socket *s, int state);
 extern int test_error; // UTP_ON_ERROR's error code, or -1
 
 // Record accepts, reads, state changes and errors on `ctx`.

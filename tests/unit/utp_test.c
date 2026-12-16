@@ -10,6 +10,7 @@
 
 uint64 test_udp_mtu;
 uint64 test_now_ms;
+uint64 test_now_extra_us;
 byte test_sent[2048];
 size_t test_sent_len;
 byte test_dontfrag[2048];
@@ -23,6 +24,7 @@ int test_accept_count;
 byte test_read[64 * 1024];
 size_t test_read_len;
 int test_on_connect, test_on_writable, test_on_eof, test_on_destroying;
+void (*test_on_state)(utp_socket *s, int state);
 int test_error;
 struct test_peer test_ipv4, test_ipv6, test_v4_mapped;
 const struct test_family test_families[TEST_FAMILIES] = {
@@ -92,6 +94,7 @@ static uint64 on_state_change(utp_callback_arguments *a)
 	case UTP_STATE_DESTROYING: test_on_destroying++; break;
 	default: break;
 	}
+	if (test_on_state != NULL) test_on_state(a->socket, a->state);
 	return 0;
 }
 
@@ -109,7 +112,7 @@ static uint64 on_get_udp_mtu(utp_callback_arguments *a)
 	return test_udp_mtu;
 }
 static uint64 on_get_milliseconds(utp_callback_arguments *a) { (void)a; return test_now_ms; }
-static uint64 on_get_microseconds(utp_callback_arguments *a) { (void)a; return test_now_ms * 1000; }
+static uint64 on_get_microseconds(utp_callback_arguments *a) { (void)a; return test_now_ms * 1000 + test_now_extra_us; }
 
 // Documentation addresses (RFC 5737, RFC 3849); filled in by bytes, so no
 // winsock call is needed before WSAStartup().
@@ -168,6 +171,7 @@ utp_context *test_context(uint64 udp_mtu)
 	utp_context_set_option(ctx, UTP_LOG_NORMAL, 1);
 	test_udp_mtu = udp_mtu;
 	test_now_ms = 1000;
+	test_now_extra_us = 0;
 	test_sent_len = 0;
 	test_dontfrag_len = 0;
 	test_sent_count = test_sent_bytes = test_dontfrag_count = 0;
