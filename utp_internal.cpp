@@ -841,9 +841,9 @@ struct UTPSocket {
 
 	// A probe lost the first time was most likely too big: no congestion response for it (RFC
 	// 8899, section 3)
-	bool probe_lost_first_time(const OutgoingPacket *pkt, uint16 seq) const
+	bool probe_lost_first_time(const OutgoingPacket *pkt) const
 	{
-		return pkt->transmissions == 1 && seq != 0 && (pkt == mtu_probe || pkt->lost_for_size);
+		return pkt->transmissions == 1 && (pkt == mtu_probe || pkt->lost_for_size);
 	}
 
 	// The shortest round trip seen recently, in milliseconds
@@ -1274,14 +1274,13 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 // trip rather than at a timeout. A window that stays too small for that, out
 // of slow start or capped by the peer or UTP_SNDBUF, sends the probe when
 // nothing else is in flight: a timeout then blames the probe alone, without
-// a congestion response. The probe is known by its seq_nr; 0 means no probe,
-// so a packet whose seq_nr wrapped to 0 is not used.
+// a congestion response.
 size_t UTPSocket::mtu_probe_size_for(const OutgoingPacket *pkt) const
 {
 	const PacketFormatV1 *p1 = (const PacketFormatV1*)pkt->data;
 	uint16 const pkt_seq_nr = p1->seq_nr;
 	// a packet built before the floor came down goes with UTP_UDP_FRAGMENT
-	if (pkt_seq_nr == 0 || pkt->transmissions > 0 || p1->type() != ST_DATA || pkt->length > mtu_floor)
+	if (pkt->transmissions > 0 || p1->type() != ST_DATA || pkt->length > mtu_floor)
 		return 0;
 	bool const oldest = pkt_seq_nr == ((seq_nr - cur_window_packets) & ACK_NR_MASK);
 	bool lone;
@@ -2484,7 +2483,7 @@ void UTPSocket::resend_lost_packets(uint16 reported_end)
 		const uint16 v = (oldest + i) & ACK_NR_MASK;
 		// used in parse_log.py
 		log(UTP_LOG_NORMAL, "Packet %u lost. Resending", v);
-		if (!probe_lost_first_time(pkt, v))
+		if (!probe_lost_first_time(pkt))
 			back_off = true;
 		// A lost packet no longer takes room in the window, as after a timeout; flush_packets()
 		// resends it once the window has room.
