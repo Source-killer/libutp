@@ -81,6 +81,22 @@ static void check_arrival_and_hold(void)
 	utp_destroy(c.ctx);
 }
 
+// A packet arrives after the time was held: its ACK is stamped no earlier than the arrival, so
+// the peer does not read the echo as an earlier copy's. Later reads stay at it.
+static void check_arrival_after_hold(void)
+{
+	struct test_conn c = connected();
+	test_now_ms = 1020;
+	(void)utp_context_hold_time(c.ctx);
+	test_now_ms = 1040;
+	test_received_us = 1030000;
+	check_ack(data_acked(&c, 1025000), 1030000, 5000, "arrival after the held time");
+	test_received_us = 0;
+	check_ack(data_acked(&c, 1028000), 1030000, 2000, "held time raised to the arrival");
+	utp_context_clear_time(c.ctx);
+	utp_destroy(c.ctx);
+}
+
 // utp_context_set_time() takes both clocks from the caller, and a nested
 // call leaves the outer hold intact.
 static void check_set_time(void)
@@ -168,6 +184,7 @@ static void check_clock_replaced(void)
 int main(void)
 {
 	check_arrival_and_hold();
+	check_arrival_after_hold();
 	check_set_time();
 	check_set_in_callback();
 	check_floor();

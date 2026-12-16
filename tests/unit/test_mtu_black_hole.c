@@ -11,8 +11,11 @@ static void lose_all(struct test_conn *c, size_t len, int timeouts)
 {
 	// 0 bytes would queue an empty DATA packet
 	if (len != 0) (void)utp_write(c->s, test_data, len);
+	// a tail loss probe, if due, goes two round trips after the last ACK, before the 250 ms RTO
+	test_now_ms += 100;
+	utp_check_timeouts(c->ctx);
 	for (int i = 0; i < timeouts; i++) {
-		// longer than every RTO up to the 5th (16 s)
+		// longer than every RTO up to the give-up timeout (16 s)
 		test_now_ms += 20 * 1000;
 		utp_check_timeouts(c->ctx);
 	}
@@ -71,14 +74,14 @@ static void check_outage(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// Detection does not extend the connection's life: the 5th timeout in a
-// row still ends it.
+// Detection does not extend the connection's life: the 7th timeout in a
+// row (once the backoff from 250 ms reaches 16 s) still ends it.
 static void check_still_times_out(const struct test_peer *peer)
 {
 	struct test_conn c = test_done_at_ceiling(peer);
-	lose_all(&c, sizeof test_data, 5);
+	lose_all(&c, sizeof test_data, 7);
 	test_expect(test_last_mtu("BLACK-HOLE").seen && test_error == UTP_ETIMEDOUT,
-		"black hole %s: the 5th timeout ends the connection (error %d)", peer->name, test_error);
+		"black hole %s: the 7th timeout ends the connection (error %d)", peer->name, test_error);
 	utp_destroy(c.ctx);
 }
 

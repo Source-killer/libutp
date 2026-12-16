@@ -243,8 +243,9 @@ struct test_pkt test_pkt(int type, uint16 conn_id, uint16 seq_nr, uint16 ack_nr)
 	p.type = type;
 	p.conn_id = conn_id;
 	// the peer's clock, and a reply_micro of 1 ms: libutp grows the window
-	// only on a non-zero delay sample
-	p.tv_usec = (uint32)(test_now_ms * 1000);
+	// only on a non-zero delay sample. The clock is 1 ms ahead, so the ACK
+	// echoes a copy sent now: the last one, as a real peer's ACK does
+	p.tv_usec = (uint32)((test_now_ms + 1) * 1000);
 	p.reply_micro = 1000;
 	p.window = test_peer_window;
 	p.seq_nr = seq_nr;
@@ -297,13 +298,17 @@ size_t test_data_offset(const byte *pkt, size_t len)
 
 uint16 test_write_until_probe(struct test_conn *c, size_t len, int acks)
 {
-	test_dontfrag_len = 0;
+	// An ACK since the last call may have flushed a queued packet as the new probe
+	if (test_dontfrag_len == 0 || test_seq_of(test_dontfrag) == c->probe
+		|| (uint16)(test_seq_of(test_dontfrag) - c->peer_ack - 1) >= 0x8000)
+		test_dontfrag_len = 0;
 	for (int round = 0; round < 50; round++) {
 		(void)utp_write(c->s, test_data, len);
 		if (test_dontfrag_len != 0) break;
 		for (int i = 0; i < acks; i++) {
 			test_now_ms += 10;
 			test_conn_ack(c, test_seq_of(test_sent));
+			if (test_dontfrag_len != 0) break;
 		}
 	}
 	c->probe = test_seq_of(test_dontfrag);

@@ -22,20 +22,24 @@ int main(void)
 	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == 7, "flushing skips the outstanding packets");
 
+	// The first timeout sends a tail loss probe; the second fires the RTO and
+	// marks the rest of the flight for resending.
 	test_now_ms += 1000;
 	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == 8 && test_seq_of(test_sent) == 65534,
-		"timeout retransmits the oldest packet");
-	test_now_ms += 20;
-	test_conn_ack(&c, 65534);
-	test_expect(test_sent_count == 9 && test_seq_of(test_sent) == 65535,
-		"the fast timeout ACK path resends the next packet");
-	// The fast timeout path resends one packet per ACK. The window has room for
-	// one more: the next flush has to find sequence zero across the wrap.
-	test_now_ms += 500; // utp_check_timeouts() runs at most every 500 ms
+		"tail loss probe retransmits the oldest packet");
+	test_now_ms += 1000;
 	utp_check_timeouts(c.ctx);
-	test_expect(test_sent_count == 10 && test_seq_of(test_sent) == 0,
-		"flushing resends the marked packet after the wrap, got %zu sends, last %u",
+	test_expect(test_sent_count == 9 && test_seq_of(test_sent) == 65534,
+		"timeout retransmits the oldest packet");
+	// The ACK doubles the window to two packets. The fast timeout path resends
+	// one packet per ACK, 65535, so 0 comes from flush_packets(), which has to
+	// find it across the wrap.
+	test_now_ms += 80;
+	test_conn_ack(&c, 65534);
+	test_expect(test_sent_count == 11 && test_seq_of(test_sent_nth(9)->head) == 65535 &&
+		test_seq_of(test_sent) == 0,
+		"the ACK resends 65535, then the marked packet after the wrap, got %zu sends, last %u",
 		test_sent_count, (unsigned)test_seq_of(test_sent));
 
 	utp_destroy(c.ctx);
