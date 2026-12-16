@@ -34,6 +34,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netinet/ip.h>
+#include <arpa/inet.h>
 #include <poll.h>
 #include <netdb.h>
 #include <signal.h>
@@ -52,9 +53,36 @@ char *o_local_address,  *o_local_port,
 int o_listen;
 int o_buf_size = 4096;
 int o_numeric;
+int o_family = AF_INET;
 
 utp_context *ctx;
 utp_socket *s;
+
+// "address:port" of an IPv4 or IPv6 address, for debug output
+const char *addr_str(const struct sockaddr *sa)
+{
+	static char str[INET6_ADDRSTRLEN + 8];
+	char host[INET6_ADDRSTRLEN];
+	int const v6 = sa->sa_family == AF_INET6;
+	const struct sockaddr_in *sin = (const struct sockaddr_in *) sa;
+	const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *) sa;
+
+	if (!inet_ntop(sa->sa_family, v6 ? (const void *) &sin6->sin6_addr : (const void *) &sin->sin_addr,
+			host, sizeof(host)))
+		strcpy(host, "?");
+	(void)snprintf(str, sizeof(str), v6 ? "[%s]:%d" : "%s:%d", host, ntohs(v6 ? sin6->sin6_port : sin->sin_port));
+	return str;
+}
+
+int s_closed;
+
+// utp_close() `s` once: libutp may report an error on a closed socket
+void close_socket(void)
+{
+	if (s && !s_closed)
+		utp_close(s);
+	s_closed = 1;
+}
 
 int fd;
 int buf_len = 0;
@@ -118,8 +146,7 @@ void handler(int number)
 	(void)number;
 
 	debug("caught signal\n");
-	if (s)
-		utp_close(s);
+	close_socket();
 	quit_flag = 1;
 	exit_code++;
 }
@@ -153,7 +180,7 @@ out:
 	if (buf_len == 0 && eof_flag) {
 		if (s) {
 			debug("Buffer empty, and previously found EOF.  Closing socket\n");
-			utp_close(s);
+			close_socket();
 		}
 		else {
 			quit_flag = 1;
@@ -209,7 +236,7 @@ uint64 callback_on_accept(utp_callback_arguments *a)
 uint64 callback_on_error(utp_callback_arguments *a)
 {
 	fprintf(stderr, "Error: %s\n", utp_error_code_names[a->error_code]);
-	utp_close(s);
+	close_socket();
 	s = NULL;
 	quit_flag = 1;
 	exit_code++;
@@ -229,7 +256,7 @@ uint64 callback_on_state_change(utp_callback_arguments *a)
 
 		case UTP_STATE_EOF:
 			debug("Received EOF from socket; closing\n");
-			utp_close(a->socket);
+			close_socket();
 			break;
 
 		case UTP_STATE_DESTROYING:
@@ -266,23 +293,51 @@ uint64 callback_on_state_change(utp_callback_arguments *a)
 	return 0;
 }
 
-#ifdef __linux__
-// the socket's IP_MTU_DISCOVER mode, which every packet but a probe uses
-int pmtudisc;
-
-void set_pmtudisc(int mode)
+// sendto() the packet. libutp passes a v4-mapped peer as AF_INET, which a
+// dual-stack IPv6 socket takes on Linux, but not on macOS or FreeBSD: map
+// it back
+void send_packet(const utp_callback_arguments *a)
 {
-	if (setsockopt(fd, SOL_IP, IP_MTU_DISCOVER, &mode, sizeof(mode)) != 0)
+	struct sockaddr_in6 mapped;
+	const struct sockaddr *to = a->address;
+	socklen_t tolen = a->address_len;
+
+	if (o_family == AF_INET6 && to->sa_family == AF_INET) {
+		const struct sockaddr_in *sin = (const struct sockaddr_in *) to;
+		memset(&mapped, 0, sizeof(mapped));
+		mapped.sin6_family = AF_INET6;
+		mapped.sin6_port = sin->sin_port;
+		mapped.sin6_addr.s6_addr[10] = mapped.sin6_addr.s6_addr[11] = 0xff;
+		memcpy(&mapped.sin6_addr.s6_addr[12], &sin->sin_addr, 4);
+		to = (const struct sockaddr *) &mapped;
+		tolen = sizeof(mapped);
+	}
+	sendto(fd, a->buf, a->len, 0, to, tolen);
+}
+
+#ifdef __linux__
+// the socket's IP_MTU_DISCOVER and, with -6, IPV6_MTU_DISCOVER modes,
+// which every packet but a probe uses
+int pmtudisc, pmtudisc6;
+
+void set_pmtudisc(int v6, int mode)
+{
+	if (setsockopt(fd, v6 ? SOL_IPV6 : SOL_IP, v6 ? IPV6_MTU_DISCOVER : IP_MTU_DISCOVER,
+			&mode, sizeof(mode)) != 0)
 		pdie("setsockopt");
 }
 
 // An MTU probe goes out whole with DF set, even above a path MTU the kernel
-// learned. Fragments would confirm a size the path does not carry
+// learned. Fragments would confirm a size the path does not carry. libutp
+// passes a v4-mapped peer as AF_INET: it is sent to over IPv4, which
+// IP_MTU_DISCOVER controls
 void send_probe(const utp_callback_arguments *a)
 {
-	set_pmtudisc(IP_PMTUDISC_PROBE);
-	sendto(fd, a->buf, a->len, 0, a->address, a->address_len);
-	set_pmtudisc(pmtudisc);
+	int const v6 = a->address->sa_family == AF_INET6;
+
+	set_pmtudisc(v6, v6 ? IPV6_PMTUDISC_PROBE : IP_PMTUDISC_PROBE);
+	send_packet(a);
+	set_pmtudisc(v6, v6 ? pmtudisc6 : pmtudisc);
 }
 #define DF_NOTE "  (DF)"
 #else
@@ -291,11 +346,9 @@ void send_probe(const utp_callback_arguments *a)
 
 uint64 callback_sendto(utp_callback_arguments *a)
 {
-	struct sockaddr_in *sin = (struct sockaddr_in *) a->address;
 	int const probe = (a->flags & UTP_UDP_DONTFRAG) != 0;
 
-	debug("sendto: %zd byte packet to %s:%d%s\n", a->len, inet_ntoa(sin->sin_addr), ntohs(sin->sin_port),
-				probe ? DF_NOTE : "");
+	debug("sendto: %zd byte packet to %s%s\n", a->len, addr_str(a->address), probe ? DF_NOTE : "");
 
 	if (o_debug >= 3)
 		hexdump(a->buf, a->len);
@@ -306,7 +359,7 @@ uint64 callback_sendto(utp_callback_arguments *a)
 		return 0;
 	}
 	#endif
-	sendto(fd, a->buf, a->len, 0, a->address, a->address_len);
+	send_packet(a);
 	return 0;
 }
 
@@ -319,7 +372,7 @@ uint64 callback_log(utp_callback_arguments *a)
 void setup(void)
 {
 	struct addrinfo hints, *res;
-	struct sockaddr_in sin, *sinp;
+	struct sockaddr_storage sin;
 	int error;
 	struct sigaction sigIntHandler;
 
@@ -334,21 +387,29 @@ void setup(void)
 		pdie("malloc");
 	debug("Allocatd %d buffer\n", o_buf_size);
 
-	fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	fd = socket(o_family, SOCK_DGRAM, IPPROTO_UDP);
 	if (fd < 0)
 		pdie("socket");
 
 	#ifdef __linux__
+	// IP_RECVERR also on an IPv6 socket: ICMPv4 reports on v4-mapped peers
 	int on = 1;
 	if (setsockopt(fd, SOL_IP, IP_RECVERR, &on, sizeof(on)) != 0)
 		pdie("setsockopt");
+	if (o_family == AF_INET6) {
+		if (setsockopt(fd, SOL_IPV6, IPV6_RECVERR, &on, sizeof(on)) != 0)
+			pdie("setsockopt");
+		socklen_t pmtudisc6_len = sizeof(pmtudisc6);
+		if (getsockopt(fd, SOL_IPV6, IPV6_MTU_DISCOVER, &pmtudisc6, &pmtudisc6_len) != 0)
+			pdie("getsockopt");
+	}
 	socklen_t pmtudisc_len = sizeof(pmtudisc);
 	if (getsockopt(fd, SOL_IP, IP_MTU_DISCOVER, &pmtudisc, &pmtudisc_len) != 0)
 		pdie("getsockopt");
 	#endif
 
 	memset(&hints, 0, sizeof(hints));
-	hints.ai_family = AF_INET;
+	hints.ai_family = o_family;
 	hints.ai_socktype = SOCK_DGRAM;
 	hints.ai_protocol = IPPROTO_UDP;
 	if (o_numeric)
@@ -365,7 +426,7 @@ void setup(void)
 	socklen_t len = sizeof(sin);
 	if (getsockname(fd, (struct sockaddr *) &sin, &len) != 0)
 		pdie("getsockname");
-	debug("Bound to local %s:%d\n", inet_ntoa(sin.sin_addr), ntohs(sin.sin_port));
+	debug("Bound to local %s\n", addr_str((struct sockaddr *) &sin));
 
 	ctx = utp_init(2);
 	assert(ctx);
@@ -397,8 +458,7 @@ void setup(void)
 		if ((error = getaddrinfo(o_remote_address, o_remote_port, &hints, &res)))
 			die("getaddrinfo: %s\n", gai_strerror(error));
 
-		sinp = (struct sockaddr_in *)res->ai_addr;
-		debug("Connecting to %s:%d\n", inet_ntoa(sinp->sin_addr), ntohs(sinp->sin_port));
+		debug("Connecting to %s\n", addr_str(res->ai_addr));
 
 		utp_connect(s, res->ai_addr, res->ai_addrlen);
 		freeaddrinfo(res);
@@ -411,15 +471,17 @@ void handle_icmp(void)
 	while (1) {
 		unsigned char vec_buf[4096], ancillary_buf[4096];
 		struct iovec iov = { vec_buf, sizeof(vec_buf) };
-		struct sockaddr_in remote;
+		struct sockaddr_storage remote;
 		struct msghdr msg;
 		ssize_t len;
 		struct cmsghdr *cmsg;
 		struct sock_extended_err *e;
 		struct sockaddr *icmp_addr;
-		struct sockaddr_in *icmp_sin;
+		socklen_t icmp_addr_len;
+		int v6;
 
 		memset(&msg, 0, sizeof(msg));
+		memset(&remote, 0, sizeof(remote));
 
 		msg.msg_name = &remote;
 		msg.msg_namelen = sizeof(remote);
@@ -438,28 +500,23 @@ void handle_icmp(void)
 				pdie("recvmsg");
 		}
 
+		if (remote.ss_family != AF_INET && remote.ss_family != AF_INET6) {
+			debug("errqueue: address family is %d, not AF_INET or AF_INET6?  Ignoring\n", remote.ss_family);
+			continue;
+		}
+
 		for (cmsg = CMSG_FIRSTHDR(&msg);
 			 cmsg;
 			 cmsg = CMSG_NXTHDR(&msg, cmsg))
 		{
-			if (cmsg->cmsg_type != IP_RECVERR) {
-				debug("Unhandled errqueue type: %d\n", cmsg->cmsg_type);
+			if (!(cmsg->cmsg_level == SOL_IP && cmsg->cmsg_type == IP_RECVERR)
+					&& !(cmsg->cmsg_level == SOL_IPV6 && cmsg->cmsg_type == IPV6_RECVERR)) {
+				debug("Unhandled errqueue level %d, type %d\n", cmsg->cmsg_level, cmsg->cmsg_type);
 				continue;
 			}
 
-			if (cmsg->cmsg_level != SOL_IP) {
-				debug("Unhandled errqueue level: %d\n", cmsg->cmsg_level);
-				continue;
-			}
-
-			debug("errqueue: IP_RECVERR, SOL_IP, len %zd\n", cmsg->cmsg_len);
-
-			if (remote.sin_family != AF_INET) {
-				debug("Address family is %d, not AF_INET?  Ignoring\n", remote.sin_family);
-				continue;
-			}
-
-			debug("Remote host: %s:%d\n", inet_ntoa(remote.sin_addr), ntohs(remote.sin_port));
+			debug("errqueue: level %d, type %d, len %zd\n", cmsg->cmsg_level, cmsg->cmsg_type, cmsg->cmsg_len);
+			debug("Remote host: %s\n", addr_str((struct sockaddr *) &remote));
 
 			e = (struct sock_extended_err *) CMSG_DATA(cmsg);
 
@@ -468,7 +525,7 @@ void handle_icmp(void)
 				continue;
 			}
 
-			if (e->ee_origin != SO_EE_ORIGIN_ICMP) {
+			if (e->ee_origin != SO_EE_ORIGIN_ICMP && e->ee_origin != SO_EE_ORIGIN_ICMP6) {
 				debug("errqueue: Unexpected origin: %d\n", e->ee_origin);
 				continue;
 			}
@@ -483,14 +540,15 @@ void handle_icmp(void)
 			// "Node that caused the error"
 			// "Node that generated the error"
 			icmp_addr = (struct sockaddr *) SO_EE_OFFENDER(e);
-			icmp_sin = (struct sockaddr_in *) icmp_addr;
+			v6 = icmp_addr->sa_family == AF_INET6;
 
-			if (icmp_addr->sa_family != AF_INET) {
-				debug("ICMP's address family is %d, not AF_INET?\n", icmp_addr->sa_family);
+			if (icmp_addr->sa_family != AF_INET && !v6) {
+				debug("ICMP's address family is %d, not AF_INET or AF_INET6?\n", icmp_addr->sa_family);
 				continue;
 			}
+			icmp_addr_len = v6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
 
-			if (icmp_sin->sin_port != 0) {
+			if ((v6 ? ((struct sockaddr_in6 *) icmp_addr)->sin6_port : ((struct sockaddr_in *) icmp_addr)->sin_port) != 0) {
 				debug("ICMP's 'port' is not 0?\n");
 				continue;
 			}
@@ -508,14 +566,13 @@ void handle_icmp(void)
 			if (o_debug >= 3)
 				hexdump(vec_buf, len);
 
-			if (e->ee_type == 3 && e->ee_code == 4) {
-				debug("ICMP type 3, code 4: Fragmentation error, discovered MTU %d\n", e->ee_info);
-				utp_process_icmp_fragmentation(ctx, vec_buf, len, (struct sockaddr *)&remote, sizeof(remote), e->ee_info);
-			}
-			else {
-				debug("ICMP type %d, code %d\n", e->ee_type, e->ee_code);
-				utp_process_icmp_error(ctx, vec_buf, len, (struct sockaddr *)&remote, sizeof(remote));
-			}
+			debug("ICMP type %d, code %d, info %u\n", e->ee_type, e->ee_code, e->ee_info);
+			debug("ICMP from %s\n", addr_str(icmp_addr));
+			utp_icmp_report const report = { vec_buf, (size_t)len, (struct sockaddr *)&remote, msg.msg_namelen,
+				icmp_addr, icmp_addr_len,
+				UTP_ICMP_OFFENDER | (e->ee_origin == SO_EE_ORIGIN_ICMP6 ? UTP_ICMP_V6 : 0),
+				e->ee_type, e->ee_code, e->ee_info };
+			utp_process_icmp(ctx, &report);
 		}
 	}
 }
@@ -524,8 +581,8 @@ void handle_icmp(void)
 void network_loop(void)
 {
 	unsigned char socket_data[4096];
-	struct sockaddr_in src_addr;
-	socklen_t addrlen = sizeof(src_addr);
+	struct sockaddr_storage src_addr;
+	socklen_t addrlen;
 	ssize_t len;
 	int ret;
 
@@ -572,6 +629,7 @@ void network_loop(void)
 
 		if ((p[1].revents & POLLIN) == POLLIN) {
 			while (1) {
+				addrlen = sizeof(src_addr);
 				len = recvfrom(fd, socket_data, sizeof(socket_data), MSG_DONTWAIT, (struct sockaddr *)&src_addr, &addrlen);
 				if (len < 0) {
 					if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -582,7 +640,7 @@ void network_loop(void)
 						pdie("recv");
 				}
 
-				debug("Received %zd byte UDP packet from %s:%d\n", len, inet_ntoa(src_addr.sin_addr), ntohs(src_addr.sin_port));
+				debug("Received %zd byte UDP packet from %s\n", len, addr_str((struct sockaddr *)&src_addr));
 				if (o_debug >= 3)
 					hexdump(socket_data, len);
 
@@ -609,6 +667,7 @@ void usage(char *name)
 	fprintf(stderr, "    -s <IP>     Source IP\n");
 	fprintf(stderr, "    -B <size>   Buffer size\n");
 	fprintf(stderr, "    -n          Don't resolve hostnames\n");
+	(void)fprintf(stderr, "    -6          Use IPv6\n");
 	fprintf(stderr, "\n");
 	exit(1);
 }
@@ -617,10 +676,8 @@ int main(int argc, char *argv[])
 {
 	int i;
 
-	o_local_address = "0.0.0.0";
-
 	while (1) {
-		int c = getopt (argc, argv, "hdlp:B:s:n");
+		int c = getopt (argc, argv, "hdlp:B:s:n6");
 		if (c == -1) break;
 		switch(c) {
 			case 'h': usage(argv[0]);				break;
@@ -630,6 +687,7 @@ int main(int argc, char *argv[])
 			case 'B': o_buf_size = atoi(optarg);	break;
 			case 's': o_local_address = optarg;		break;
 			case 'n': o_numeric++;					break;
+			case '6': o_family = AF_INET6;			break;
 			//case 'w': break;	// timeout for connects and final net reads
 			default:
 				die("Unhandled argument: %c\n", c);
@@ -642,6 +700,9 @@ int main(int argc, char *argv[])
 			case 1:	o_remote_port = argv[i];		break;
 		}
 	}
+
+	if (!o_local_address)
+		o_local_address = (o_family == AF_INET6) ? "::" : "0.0.0.0";
 
 	if (o_listen && (o_remote_port || o_remote_address))
 		usage(argv[0]);

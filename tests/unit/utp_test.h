@@ -220,6 +220,9 @@ int test_grid_size(int ipv6, int lo, int hi);
 // 1232 is that size, the median common size.
 int test_first_probe(int floor);
 
+// The last "ICMP ..." line logged since test_context(), or "".
+const char *test_last_icmp(void);
+
 // The last "MTU [<tag>]" line logged since test_context(), e.g. "RESET".
 struct test_mtu test_last_mtu(const char *tag);
 // The search state in one "MTU [<tag>] ..." line.
