@@ -123,12 +123,14 @@ def container_script(benchmark_cmd: list[str], rtt_ms: float, rate_mbit: float |
     return "\n".join(lines)
 
 
-def docker_command(script: str, image: str, perf: bool = False) -> list[str]:
+def docker_command(script: str, image: str, perf: bool = False, name: str | None = None) -> list[str]:
     cmd = [
         "docker", "run", "--rm", "--network", "none",
         "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "--cap-add", "SYS_CHROOT",
         "--cap-add", "SETUID", "--cap-add", "SETGID",
     ]
+    if name:
+        cmd += ["--name", name]
     if perf:
         # perf resolves samples through /proc, so it needs the PID namespace it reads, and
         # CAP_SYSLOG to read kernel symbol addresses where kptr_restrict hides them.
@@ -146,7 +148,17 @@ def docker_command(script: str, image: str, perf: bool = False) -> list[str]:
 
 
 def run_in_container(script: str, image: str, perf: bool = False) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(docker_command(script, image, perf), capture_output=True, text=True, check=False)
+    # docker passes Ctrl-C on to the container's first process only. With --perf that is the shell, which
+    # acts on it only once perf and the benchmark have finished, so the container is removed by name. The
+    # client that does that runs in a session of its own and nothing waits for it: another Ctrl-C can't stop it.
+    name = f"transport-link-{os.urandom(4).hex()}"
+    try:
+        return subprocess.run(docker_command(script, image, perf, name), capture_output=True, text=True,
+                              check=False)
+    except KeyboardInterrupt:
+        subprocess.Popen(["docker", "rm", "-f", "-v", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        raise
 
 
 def main() -> int:
