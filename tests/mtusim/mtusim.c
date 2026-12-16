@@ -41,7 +41,7 @@
  * The last line, "stats:", sums up the MTU search for scripts.
  *
  * Built with the tests, as <build>/tests/mtusim/mtusim; runs.sh repeats it
- * over seeds.
+ * over seeds, and mtusim-regress.py compares two builds over regress.yaml.
  * Read the capture: tshark -r - -d udp.port==6881,bt-utp < out.pcap
  */
 #include <libutp/utp.h>
@@ -387,10 +387,10 @@ int main(int argc, char **argv)
 	}
 	printf("%8.3f  end: A wrote %zu bytes, %zu DATA packets, %zu of them 596 bytes or less\n", t(), written, data_pkts, floor_pkts);
 	utp_socket_stats const *st = utp_get_stats(sock_a);
-	printf("stats: probes:%u lost_counted:%u delivered:%zu acked:%zu untracked:%zu done_floor:%ld done_ms:%llu last_floor:%ld\n",
+	printf("stats: probes:%u lost_counted:%u delivered:%zu acked:%zu untracked:%zu done_floor:%ld done_ms:%llu last_floor:%ld received:%zu\n",
 		st ? st->mtu_probes : 0, st ? st->mtu_probes_lost : 0, probes_delivered, probe_acks,
 		probes_delivered > probe_acks ? probes_delivered - probe_acks : 0, done_floor,
-		(unsigned long long)done_ms, last_floor);
+		(unsigned long long)done_ms, last_floor, received);
 	if (fclose(pcap) != 0) { perror("pcap"); return 1; }
 	utp_destroy(ctx_a);
 	utp_destroy(ctx_b);
