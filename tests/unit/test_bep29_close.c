@@ -23,18 +23,21 @@ static int read_is(const char *want)
 	return test_read_len == strlen(want) && memcmp(test_read, want, test_read_len) == 0;
 }
 
-// FIN after the data: EOF, and an ACK of the FIN at once.
-static void check_fin(const struct test_peer *peer)
+// FIN after the data: EOF, and an ACK of the FIN at once. An extension on the
+// FIN changes nothing: libtorrent puts its reason for closing in one of type 3.
+static void check_fin(const struct test_peer *peer, int ext)
 {
 	struct test_conn c = test_accept(peer, ID, 1000);
 	send_seq(&c, TEST_ST_DATA, 1001, "abc");
 	size_t const before = test_sent_count;
-	send_seq(&c, TEST_ST_FIN, 1002, NULL);
-	test_expect(read_is("abc") && test_on_eof == 1, "fin %s: data read, then EOF", peer->name);
+	struct test_pkt fin = test_conn_pkt(&c, TEST_ST_FIN, 1002);
+	fin.ext = ext;
+	test_receive_pkt(c.ctx, c.peer, &fin);
+	test_expect(read_is("abc") && test_on_eof == 1, "fin %s, extension %d: data read, then EOF", peer->name, ext);
 	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE
-		&& test_ack_of(test_sent) == 1002, "fin %s: the FIN is acked at once", peer->name);
+		&& test_ack_of(test_sent) == 1002, "fin %s, extension %d: the FIN is acked at once", peer->name, ext);
 	send_seq(&c, TEST_ST_DATA, 1003, "late");
-	test_expect(read_is("abc"), "fin %s: DATA after EOF is dropped", peer->name);
+	test_expect(read_is("abc"), "fin %s, extension %d: DATA after EOF is dropped", peer->name, ext);
 	utp_destroy(c.ctx);
 }
 
@@ -115,24 +118,33 @@ static void check_fin_resent(const struct test_peer *peer)
 }
 
 // RESET on the receive id ends the connection with UTP_ECONNRESET; from
-// another port, or on another id, it is ignored.
-static void check_reset(const struct test_peer *peer)
+// another port, on another id, or with a broken extension chain, it is
+// ignored.
+static void check_reset(const struct test_peer *peer, int ext)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
 	struct test_pkt rst = test_conn_pkt(&c, TEST_ST_RESET, c.peer_seq);
+	rst.ext = ext;
 	struct test_peer const elsewhere = test_other_port(peer);
 	test_receive_pkt(c.ctx, &elsewhere, &rst);
 	rst.conn_id = (uint16)(c.conn_id + 7);
 	test_receive_pkt(c.ctx, c.peer, &rst);
-	test_expect(test_error < 0 && utp_write(c.s, test_data, 10) == 10, "reset %s: a stray RESET is ignored",
-		peer->name);
+	byte truncated[TEST_HEADER] = {
+		TEST_ST_RESET << 4 | 1, 3, (byte)(c.conn_id >> 8), (byte)c.conn_id,
+	};
+	int const taken = utp_process_udp(c.ctx, truncated, sizeof truncated,
+		(const struct sockaddr *)&peer->ss, peer->len);
+	test_expect(taken == 0 && test_error < 0 && utp_write(c.s, test_data, 10) == 10,
+		"reset %s, extension %d: stray or broken RESET is ignored (taken %d)", peer->name, ext, taken);
 	rst.conn_id = c.conn_id;
 	test_receive_pkt(c.ctx, c.peer, &rst);
-	test_expect(test_error == UTP_ECONNRESET, "reset %s: UTP_ECONNRESET (%d)", peer->name, test_error);
-	test_expect(utp_write(c.s, test_data, 10) == 0, "reset %s: no more writes", peer->name);
+	test_expect(test_error == UTP_ECONNRESET, "reset %s, extension %d: UTP_ECONNRESET (%d)",
+		peer->name, ext, test_error);
+	test_expect(utp_write(c.s, test_data, 10) == 0, "reset %s, extension %d: no more writes", peer->name, ext);
 	test_error = -1;
 	test_receive_pkt(c.ctx, c.peer, &rst);
-	test_expect(test_error < 0, "reset %s: a second RESET reports no error (%d)", peer->name, test_error);
+	test_expect(test_error < 0, "reset %s, extension %d: a second RESET reports no error (%d)",
+		peer->name, ext, test_error);
 	utp_destroy(c.ctx);
 }
 
@@ -155,12 +167,14 @@ static void check_reset_after_close(const struct test_peer *peer)
 
 static void check_all(const struct test_peer *peer)
 {
-	check_fin(peer);
+	check_fin(peer, 0);
+	check_fin(peer, 3);
 	check_fin_out_of_order(peer);
 	check_close_after_fin(peer);
 	check_close(peer);
 	check_fin_resent(peer);
-	check_reset(peer);
+	check_reset(peer, 0);
+	check_reset(peer, 3);
 	check_reset_after_close(peer);
 }
 
