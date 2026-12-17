@@ -646,6 +646,7 @@ static void check_resend_echo_reordered(void)
 {
 	struct test_conn c = test_connected(&test_ipv4, 1452, 10, 0x9000);
 	uint16 const probe = test_write_until_probe(&c, DATA_SIZE, 1);
+	test_expect(test_seq_of(test_sent) == probe && test_dontfrag_len == 1452, "a lone probe of 1452 bytes");
 	size_t const sent = test_sent_count;
 	while (test_sent_count == sent) {
 		test_now_ms += 10;
