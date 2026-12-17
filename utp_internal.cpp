@@ -4164,6 +4164,15 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		return 1;
 	}
 
+	// Like a SYN of another version or type, one whose extension chain is broken is not uTP:
+	// it opens no connection and gets no answer.
+	if (parse_extensions(buffer, len) == nullptr) {
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "recv %s SYN with an invalid extension chain", addrfmt(addr, addrbuf));
+		#endif
+		return 0;
+	}
+
 	if (auto* const conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id + 1 }); conn != nullptr) {
 		// The SYN we accepted, resent: our SYN-ACK was lost. The accept below
 		// set ack_nr to its seq_nr, and only the peer's DATA or FIN, which moves us
