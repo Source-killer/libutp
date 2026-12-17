@@ -71,6 +71,8 @@ const struct test_sent_packet *test_sent_nth(size_t n);
 // The last "max_window:<n>" logged at UTP_LOG_NORMAL (congestion control and
 // timeouts log it), or -1.
 extern long test_max_window;
+// "Packet timeout" lines logged since test_context()
+extern size_t test_timeouts;
 
 // What test_track() records; test_context() resets it.
 extern utp_socket *test_accepted; // the last socket UTP_ON_ACCEPT got

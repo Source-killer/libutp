@@ -23,6 +23,7 @@ void (*test_sendto_hook)(utp_callback_arguments *a);
 void (*test_log_hook)(utp_callback_arguments *a);
 byte test_data[64 * 1024];
 long test_max_window;
+size_t test_timeouts;
 utp_socket *test_accepted;
 int test_accept_count;
 byte test_read[64 * 1024];
@@ -76,6 +77,7 @@ static uint64 on_log(utp_callback_arguments *a)
 	const char *icmp = strstr((const char *)a->buf, "ICMP ");
 	if (icmp != NULL) (void)snprintf(icmp_line, sizeof icmp_line, "%s", icmp);
 	const char *window = strstr((const char *)a->buf, " max_window:");
+	if (strstr((const char *)a->buf, "Packet timeout") != NULL) test_timeouts++;
 	if (window != NULL) test_max_window = strtol(window + strlen(" max_window:"), NULL, 10);
 	if (test_log_hook != NULL) test_log_hook(a);
 	return 0;
@@ -197,6 +199,7 @@ utp_context *test_context(uint64 udp_mtu)
 	mtu_line_count = 0;
 	icmp_line[0] = '\0';
 	test_max_window = -1;
+	test_timeouts = 0;
 	test_accepted = NULL;
 	test_accept_count = 0;
 	test_read_len = 0;
