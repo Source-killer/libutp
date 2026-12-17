@@ -140,9 +140,10 @@ uint16 utp_call_get_udp_overhead(utp_context *ctx, utp_socket *socket, const str
 	return (uint16)ctx->callbacks[UTP_GET_UDP_OVERHEAD](&args);
 }
 
-// A time set by utp_context_set_time() may be ahead of the clock. Until the clock catches up, a
-// read returns the latest time handed out, so libutp's clock does not go back. A step back of half
-// the 32-bit range or more is a wrapping counter, such as GetTickCount(), and passes through.
+// A time set by utp_context_set_time(), or a received_us, may be ahead of the clock. Until the
+// clock catches up, a read returns the latest time handed out, so libutp's clock does not go back.
+// A step back of half the 32-bit range or more is a wrapping counter, such as GetTickCount(), and
+// passes through.
 uint64 utp_clock_floor(uint64 now, uint64 *last, bool *floor)
 {
 	if (*floor && now < *last && *last - now < 0x80000000ULL)
