@@ -124,8 +124,9 @@ static void check_set_in_callback(void)
 	utp_destroy(c.ctx);
 }
 
-// Without a set time, a clock that steps back passes through. After a set
-// time ahead of the clock, reads stay at it until the clock catches up.
+// Without a set time or an arrival time ahead of the clock, a clock that
+// steps back passes through. After a set time or a received_us ahead of the
+// clock, reads stay at it until the clock catches up.
 static void check_floor(void)
 {
 	struct test_conn c = connected();

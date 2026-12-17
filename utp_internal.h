@@ -176,8 +176,9 @@ struct struct_utp_context {
 	// The latest time handed out, in milliseconds and microseconds (also the held time while time_held).
 	uint64 last_time_ms;
 	uint64 last_time_us;
-	// Set by utp_context_set_time(): until each clock catches up with its last_time_*, a read
-	// returns last_time_*; see utp_clock_floor().
+	// Set by utp_context_set_time(), and floor_us also by a received_us ahead of the clock
+	// (utp_process_incoming()): until each clock catches up with its last_time_*, a read returns
+	// last_time_*; see utp_clock_floor().
 	bool floor_ms;
 	bool floor_us;
 	utp_context_stats context_stats;
