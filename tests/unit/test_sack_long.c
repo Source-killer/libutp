@@ -10,6 +10,7 @@
 
 enum { MTU = 1452, SYN_SEQ = 1000, FLIGHT = 5 };
 
+#if UTP_DEBUG_LOGGING
 // How many ones the mask in the last "Got EACK [<mask>]" line starts with,
 // and the character after them.
 static size_t eack_ones;
@@ -25,6 +26,7 @@ static uint64 on_log(utp_callback_arguments *a)
 	}
 	return 0;
 }
+#endif
 
 static void put16(byte *p, uint16 v) { p[0] = (byte)(v >> 8); p[1] = (byte)v; }
 static void put32(byte *p, uint32 v) { put16(p, (uint16)(v >> 16)); put16(p + 2, (uint16)v); }
@@ -44,10 +46,12 @@ static void check_length(int sack_len)
 	}
 	test_expect(sent >= FLIGHT, "sack %d bytes: a flight of %d packets, got %zu", sack_len, FLIGHT, sent);
 
+#if UTP_DEBUG_LOGGING
 	utp_set_callback(c.ctx, UTP_LOG, on_log);
 	utp_context_set_option(c.ctx, UTP_LOG_DEBUG, 1);
 	eack_ones = 0;
 	eack_end = 0;
+#endif
 
 	struct test_pkt const p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
 	uint16 const ack_nr = (uint16)(first - 1);
