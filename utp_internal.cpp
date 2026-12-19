@@ -903,12 +903,15 @@ struct UTPSocket {
 	// Mark the socket writable if the window has room again
 	void notify_writable();
 	// the most bytes in flight: the congestion window, the peer's receive
-	// window and opt_sndbuf
-	size_t max_send() const { return std::min({ max_window, opt_sndbuf, max_window_user }); }
+	// window and opt_sndbuf. Not std::min() over an initializer list: that puts
+	// the values in an array on the stack, and GCC then keeps is_full() out of line.
+	// NOLINTNEXTLINE(modernize-min-max-use-initializer-list)
+	size_t max_send() const { return std::min(std::min(max_window, opt_sndbuf), max_window_user); }
 	// The smoothed round trip time in ms, rounded, for the RTO and the logs
 	uint rtt_ms() const { return (uint)((rtt_us + 500) / 1000); }
 	bool flush_packets();
-	void write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs);
+	[[nodiscard]] bool sends_each_new_packet();
+	void write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs, bool flush = true);
 
 	#ifdef _DEBUG
 	void check_invariant();
@@ -1444,11 +1447,30 @@ bool UTPSocket::flush_packets()
 	return false;
 }
 
+// Whether flush_packets() would send each full packet written from now on as soon as it is
+// written, while the window has room: no packet waits to be sent, except perhaps a partial last
+// packet, which the next write fills. Not while an MTU probe is due: is_full() then keeps room
+// for its padding, or holds new packets for a lone probe. Not when the next send_packet() resets
+// the MTU search: packets after it take the new packet size.
+bool UTPSocket::sends_each_new_packet()
+{
+	if (mtu_discover_time < utp_socket_milliseconds(ctx, this)) return false;
+	size_t const length = get_packet_size() + get_header_size();
+	// oldest only relaxes the probe-window check, so this also covers (length, false)
+	if (mtu_probe_size_wanted(length, true) != 0) return false;
+	if (flush_from == seq_nr) return true;
+	if (flush_from != uint16(seq_nr - 1)) return false;
+	const OutgoingPacket *last = (OutgoingPacket*)outbuf.get(seq_nr - 1);
+	return last == NULL
+		|| (last->transmissions > 0 ? !last->need_resend : last->payload < get_packet_size());
+}
+
 // @payload: number of bytes to send
 // @flags: either ST_DATA, or ST_FIN
 // @iovec: base address of iovec array
 // @num_iovecs: number of iovecs in array
-void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs)
+// @flush: false leaves the packet queued for a later flush_packets()
+void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs, bool const flush)
 {
 	// Setup initial timeout timer
 	if (cur_window_packets == 0) {
@@ -1561,7 +1583,7 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 
 	} while (payload);
 
-	flush_packets();
+	if (flush) flush_packets();
 }
 
 #ifdef _DEBUG
@@ -4563,6 +4585,10 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 
 // Write bytes to the UTP socket.  Returns the number of bytes written.
 // 0 indicates the socket is no longer writable, -1 indicates an error
+// A run of full packets is written before it is flushed. When a UTP_SENDTO callback lowers
+// UTP_SNDBUF during that flush, or the clock passes the 30-minute MTU reset (a
+// UTP_GET_MILLISECONDS callback, or an API call from UTP_SENDTO that reads the clock), the
+// whole run is still accepted; the packets the flush does not send wait for an ACK.
 ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_iovecs)
 {
 	static utp_iovec iovec[UTP_IOV_MAX];
@@ -4606,19 +4632,35 @@ ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_i
 		// Send an outgoing packet.
 		// Also add it to the outgoing of packets that have been sent but not ACKed.
 
-		bytes -= num_to_send;
-		sent  += num_to_send;
+		// When flush_packets() sends each full packet as soon as it is written, every pass
+		// of this loop adds packet_size bytes and one packet to the window, until is_full().
+		// Count those passes, write their packets, and send them with one flush.
+		size_t packets = 1;
+		if (num_to_send == packet_size && bytes >= 2 * packet_size && conn->sends_each_new_packet()) {
+			// is_full(num_to_send) just returned false: the window has room for a packet, and
+			// the send queue a free slot past the one kept for the FIN
+			const size_t room = (conn->max_send() - conn->cur_window) / packet_size;
+			// is_full() counts written packets, so flush_packets() does not send the packet
+			// that takes the last slot. Leave that packet to a pass of its own.
+			const size_t slots = OUTGOING_BUFFER_MAX_SIZE - 2 - conn->cur_window_packets;
+			// NOLINTNEXTLINE(modernize-min-max-use-initializer-list): see max_send()
+			packets = std::max<size_t>(1, std::min(std::min(bytes / packet_size, room), slots));
+		}
+		for (size_t i = 1; i <= packets; ++i) {
+			bytes -= num_to_send;
+			sent  += num_to_send;
 
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "Sending packet. seq_nr:%u ack_nr:%u wnd:%u/%u/%u rcv_win:%u size:%u cur_window_packets:%u",
-			conn->seq_nr, conn->ack_nr,
-			(uint)(conn->cur_window + num_to_send),
-			(uint)conn->max_window, (uint)conn->max_window_user,
-			(uint)conn->last_rcv_win, num_to_send,
-			conn->cur_window_packets);
-		#endif
-		conn->write_outgoing_packet(num_to_send, ST_DATA, iovec, num_iovecs);
-		// sending it may have lowered the floor (mtu_reset())
+			#if UTP_DEBUG_LOGGING
+			conn->log(UTP_LOG_DEBUG, "Writing packet %u of %u. seq_nr:%u ack_nr:%u wnd:%u/%u/%u rcv_win:%u size:%u cur_window_packets:%u",
+				(uint)i, (uint)packets, conn->seq_nr, conn->ack_nr,
+				(uint)conn->cur_window,
+				(uint)conn->max_window, (uint)conn->max_window_user,
+				(uint)conn->last_rcv_win, num_to_send,
+				conn->cur_window_packets);
+			#endif
+			conn->write_outgoing_packet(num_to_send, ST_DATA, iovec, num_iovecs, i == packets);
+		}
+		// sending them may have lowered the floor (mtu_reset())
 		packet_size = conn->get_packet_size();
 		num_to_send = std::min(bytes, packet_size);
 
