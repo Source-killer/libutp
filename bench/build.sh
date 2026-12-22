@@ -25,7 +25,6 @@ if [ "${1:-}" = --shared ]; then
     shift
 fi
 [ $# -gt 0 ] || { sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2; }
-SRCS="utp_api utp_callbacks utp_hash utp_internal utp_packedsockaddr utp_utils"
 id() { git -c user.name=bench -c user.email=bench@localhost "$@"; }
 cd "$L"
 src=
@@ -42,18 +41,22 @@ for spec in "$@"; do
         (cd "$src" && id merge -q --no-edit "$r" > /dev/null) || { echo "$name: merging $r conflicts"; exit 1; }
     done
     rev=$(git -C "$src" rev-parse --short=12 HEAD)
+    # The library sources: in src/, or at the top of a ref from before they moved there.
+    lib=$src/src
+    [ -d "$lib" ] || lib=$src
+    SRCS=$(cd "$lib" && ls utp_*.cpp | sed 's/\.cpp$//')
     out=$OUT/$name
     rm -rf "$out"
     mkdir -p "$out"
     if $shared; then
-        for f in $SRCS; do echo "$src/$f.cpp"; done |
+        for f in $SRCS; do echo "$lib/$f.cpp"; done |
             xargs nice -n 19 g++ $FLAGS -fPIC -shared -w -I"$src/include/libutp" -o "$out/libutp.so"
         nice -n 19 g++ $FLAGS -I"$src/include" "$B/utp-bench.cc" -L"$out" -lutp -ldl \
             -Wl,-rpath,'$ORIGIN' -o "$out/utp-bench"
     else
         pids=()
         for f in $SRCS; do
-            nice -n 19 g++ $FLAGS -flto=auto -w -I"$src/include/libutp" -c "$src/$f.cpp" -o "$out/$f.o" &
+            nice -n 19 g++ $FLAGS -flto=auto -w -I"$src/include/libutp" -c "$lib/$f.cpp" -o "$out/$f.o" &
             pids+=($!)
         done
         for pid in "${pids[@]}"; do

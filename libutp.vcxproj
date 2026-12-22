@@ -35,24 +35,24 @@
     </ProjectConfiguration>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="utp_templates.h" />
+    <ClInclude Include="src\utp_templates.h" />
     <ClInclude Include="utp.h" />
-    <ClInclude Include="utp_callbacks.h" />
-    <ClInclude Include="utp_hash.h" />
-    <ClInclude Include="utp_internal.h" />
-    <ClInclude Include="utp_packedsockaddr.h" />
-    <ClInclude Include="utp_utils.h" />
+    <ClInclude Include="src\utp_callbacks.h" />
+    <ClInclude Include="src\utp_hash.h" />
+    <ClInclude Include="src\utp_internal.h" />
+    <ClInclude Include="src\utp_packedsockaddr.h" />
+    <ClInclude Include="src\utp_utils.h" />
     <ClInclude Include="utp_types.h" />
-    <ClInclude Include="libutp_inet_ntop.h" />
+    <ClInclude Include="src\libutp_inet_ntop.h" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="libutp_inet_ntop.cpp" />
-    <ClCompile Include="utp_api.cpp" />
-    <ClCompile Include="utp_callbacks.cpp" />
-    <ClCompile Include="utp_hash.cpp" />
-    <ClCompile Include="utp_internal.cpp" />
-    <ClCompile Include="utp_packedsockaddr.cpp" />
-    <ClCompile Include="utp_utils.cpp" />
+    <ClCompile Include="src\libutp_inet_ntop.cpp" />
+    <ClCompile Include="src\utp_api.cpp" />
+    <ClCompile Include="src\utp_callbacks.cpp" />
+    <ClCompile Include="src\utp_hash.cpp" />
+    <ClCompile Include="src\utp_internal.cpp" />
+    <ClCompile Include="src\utp_packedsockaddr.cpp" />
+    <ClCompile Include="src\utp_utils.cpp" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{5984D5CD-6ADD-4EB7-82E7-A555888FBBBD}</ProjectGuid>

@@ -1,4 +1,4 @@
-OBJS     = utp_internal.o utp_utils.o utp_hash.o utp_callbacks.o utp_api.o utp_packedsockaddr.o
+OBJS     = src/utp_internal.o src/utp_utils.o src/utp_hash.o src/utp_callbacks.o src/utp_api.o src/utp_packedsockaddr.o
 CFLAGS   = -Wall -DPOSIX -g -fno-exceptions $(OPT)
 OPT ?= -O3
 CXXFLAGS = $(CFLAGS) -fPIC -fno-rtti
@@ -38,11 +38,11 @@ ucat-static: ucat.o libutp.a
 	$(CXX) $(CXXFLAGS) -o ucat-static ucat.o libutp.a $(LDFLAGS)
 
 clean:
-	rm -f *.o libutp.so libutp.a ucat ucat-static
+	rm -f *.o src/*.o libutp.so libutp.a ucat ucat-static
 
-tags: $(shell ls *.cpp *.h)
+tags: $(shell ls src/*.cpp src/*.h)
 	rm -f tags
-	ctags *.cpp *.h
+	ctags src/*.cpp src/*.h
 
 anyway: clean all
 .PHONY: clean all anyway
