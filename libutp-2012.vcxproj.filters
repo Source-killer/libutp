@@ -11,22 +11,22 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="utp_templates.h">
+    <ClInclude Include="src\utp_templates.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="utp_callbacks.h">
+    <ClInclude Include="src\utp_callbacks.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="utp_hash.h">
+    <ClInclude Include="src\utp_hash.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="utp_internal.h">
+    <ClInclude Include="src\utp_internal.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="utp_packedsockaddr.h">
+    <ClInclude Include="src\utp_packedsockaddr.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="utp_utils.h">
+    <ClInclude Include="src\utp_utils.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utp_types.h">
@@ -35,30 +35,30 @@
     <ClInclude Include="utp.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="libutp_inet_ntop.h">
+    <ClInclude Include="src\libutp_inet_ntop.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="utp_api.cpp">
+    <ClCompile Include="src\utp_api.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="utp_callbacks.cpp">
+    <ClCompile Include="src\utp_callbacks.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="utp_hash.cpp">
+    <ClCompile Include="src\utp_hash.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="utp_internal.cpp">
+    <ClCompile Include="src\utp_internal.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="utp_packedsockaddr.cpp">
+    <ClCompile Include="src\utp_packedsockaddr.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="utp_utils.cpp">
+    <ClCompile Include="src\utp_utils.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="libutp_inet_ntop.cpp">
+    <ClCompile Include="src\libutp_inet_ntop.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>

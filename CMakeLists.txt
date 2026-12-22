@@ -53,8 +53,8 @@ endif()
 set(LIBUTP_ADD_SOURCES)
 if(WIN32)
     list(APPEND LIBUTP_ADD_SOURCES
-        libutp_inet_ntop.cpp
-        libutp_inet_ntop.h)
+        src/libutp_inet_ntop.cpp
+        src/libutp_inet_ntop.h)
 endif()
 
 if(CMAKE_VERSION VERSION_LESS 3.25)
@@ -67,18 +67,18 @@ endif()
 add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     include/libutp/utp.h
     include/libutp/utp_types.h
-    utp_api.cpp
-    utp_callbacks.cpp
-    utp_callbacks.h
-    utp_hash.cpp
-    utp_hash.h
-    utp_internal.cpp
-    utp_internal.h
-    utp_packedsockaddr.cpp
-    utp_packedsockaddr.h
-    utp_templates.h
-    utp_utils.cpp
-    utp_utils.h
+    src/utp_api.cpp
+    src/utp_callbacks.cpp
+    src/utp_callbacks.h
+    src/utp_hash.cpp
+    src/utp_hash.h
+    src/utp_internal.cpp
+    src/utp_internal.h
+    src/utp_packedsockaddr.cpp
+    src/utp_packedsockaddr.h
+    src/utp_templates.h
+    src/utp_utils.cpp
+    src/utp_utils.h
     ${LIBUTP_ADD_SOURCES})
 
 if(NOT LIBUTP_STANDALONE_BUILD)
