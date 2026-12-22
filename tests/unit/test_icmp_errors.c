@@ -208,6 +208,23 @@ static void check_hard_on_older_ack_with_ack_due(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// The report can be the first event after an idle gap: the next keep-alive
+// is due 29 s after the one that asks, not after the last packet before the gap.
+static void check_hard_on_older_ack_after_idle(const struct test_peer *peer)
+{
+	byte ack[TEST_HEADER];
+	struct test_conn c = older_ack(peer, ack);
+	size_t const sent = test_sent_count;
+	test_now_ms += 20000;
+	new_api(c.ctx, peer, ack);
+	test_expect(test_sent_count == sent + 1, "older ACK after idle %s: a keep-alive went out", peer->name);
+	test_now_ms += 10000;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_sent_count == sent + 1, "older ACK after idle %s: no second keep-alive after 10 s",
+		peer->name);
+	utp_destroy(c.ctx);
+}
+
 // A connection the peer has closed (CS_GOT_FIN), its FIN acked.
 static struct test_conn fin_acked(const struct test_peer *peer)
 {
@@ -655,6 +672,7 @@ static void checks(const struct test_peer *peer)
 	check_stale_ack(peer);
 	check_hard_on_older_ack(peer);
 	check_hard_on_older_ack_with_ack_due(peer);
+	check_hard_on_older_ack_after_idle(peer);
 	check_hard_after_fin(peer);
 	check_reset_after_fin(peer);
 	check_stale(peer, new_api, "new");

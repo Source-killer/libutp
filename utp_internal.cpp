@@ -4734,6 +4734,7 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 
 	// A due ACK asks too and is no duplicate: send it in place of the keep-alive
 	if (ask) {
+		utp_update_clock(ctx, conn);
 		if (conn->ida != -1) conn->send_ack();
 		else conn->send_keep_alive();
 	}
