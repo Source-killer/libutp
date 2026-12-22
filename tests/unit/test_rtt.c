@@ -4,6 +4,7 @@
 #include "utp_test.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 // The RTT utp_get_rtt() gives, or -1 if it gives none.
 static long rtt_of(utp_socket *s)
@@ -92,6 +93,51 @@ static void check_clock_back(void)
 	utp_destroy(c.ctx);
 }
 
+// The peer gets each packet one round trip after its first copy went out:
+// 10 ms, then 1.5 s for packets sent after 1 s. Once a ms it acks all that
+// arrived, echoing the timestamp of the last, as deferred ACKs do. rto must
+// learn the new round trip, or every round trip times out.
+static void check_round_trip_rises(void)
+{
+	struct test_conn c = test_connected(&test_ipv4, 1452, 10, 0x1001);
+	static uint64 first_sent_us[65536];
+	memset(first_sent_us, 0, sizeof first_sent_us);
+	size_t seen = test_sent_count;
+	uint16 arrived = c.peer_ack;
+	uint64 const step_us = (test_now_ms + 1000) * 1000;
+	for (int ms = 0; ms < 60000; ms++) {
+		(void)utp_write(c.s, test_data, sizeof test_data);
+		for (; seen < test_sent_count; seen++) {
+			const byte *h = test_sent_nth(seen)->head;
+			uint16 const seq = test_seq_of(h);
+			if (test_type_of(h) == TEST_ST_DATA && first_sent_us[seq] == 0)
+				first_sent_us[seq] = test_now_ms * 1000 + 1;
+		}
+		uint64 const now_us = test_now_ms * 1000;
+		uint16 last = arrived;
+		for (;;) {
+			uint64 const sent = first_sent_us[(uint16)(last + 1)];
+			uint64 const rtt_us = sent - 1 < step_us ? 10000 : 1500000;
+			if (sent == 0 || sent - 1 + rtt_us > now_us) break;
+			last++;
+		}
+		if (last != arrived) {
+			arrived = last;
+			c.peer_ack = arrived;
+			struct test_pkt ack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+			uint32 const stamp = (uint32)(first_sent_us[arrived] - 1);
+			ack.tv_usec = (uint32)now_us;
+			ack.reply_micro = (uint32)now_us - stamp;
+			test_receive_pkt(c.ctx, c.peer, &ack);
+		}
+		test_now_ms++;
+		utp_check_timeouts(c.ctx);
+	}
+	test_expect(rtt_of(c.s) >= 1000000 && test_timeouts <= 3,
+		"rtt rises to 1.5 s: learned (got %ld us), at most 3 timeouts (got %zu)", rtt_of(c.s), test_timeouts);
+	utp_destroy(c.ctx);
+}
+
 static int max_delay_sample;
 static uint64 on_delay_sample(utp_callback_arguments *a)
 {
@@ -131,5 +177,6 @@ int main(void)
 	check_rtt_at_connect();
 	check_delay_sample_drift();
 	check_clock_back();
+	check_round_trip_rises();
 	return test_result();
 }

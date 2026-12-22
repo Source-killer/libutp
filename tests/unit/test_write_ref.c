@@ -295,6 +295,51 @@ static void check_copy_before_close(void)
 	utp_destroy(ctx);
 }
 
+static void write_some(void)
+{
+	if (written + 16 * 1024 > STREAM) return;
+	ssize_t const w = utp_write_ref(sock, 16 * 1024);
+	if (w > 0) written += (size_t)w;
+}
+
+// utp_write_ref_copy() replaces each by-reference packet that outgrows the
+// pooled 1472-byte buffer, an MTU probe in flight too: the ACK of the copy
+// ends the probe
+static void check_copy_of_probe(void)
+{
+	open_socket(1, 16384);
+	// lose the ceiling try, so the search ends at the 9000-byte common size
+	size_t probes = test_dontfrag_count;
+	for (int round = 0; round < 200 && !test_last_mtu("DONE").seen; round++) {
+		write_some();
+		if (test_dontfrag_count != probes && test_last_mtu("PROBE").current == 16384) {
+			conn.probe = test_seq_of(test_dontfrag);
+			write_some(); // the packets that SACK the loss
+			test_lose_probe_sack(&conn);
+		}
+		probes = test_dontfrag_count;
+		ack_all();
+	}
+	drain();
+	int const floor = test_last_mtu("DONE").floor;
+	test_expect(floor > 1472, "copy of probe: the search ends past 1472 bytes (%d)", floor);
+
+	// mtu_reset() keeps that floor, and probes the ceiling again
+	test_now_ms += 31 * 60 * 1000;
+	probes = test_dontfrag_count;
+	write_some();
+	test_expect(test_dontfrag_count == probes + 1 && test_last_mtu("PROBE").current == 16384,
+		"copy of probe: the probe after the reset is in flight (%d)", test_last_mtu("PROBE").current);
+
+	uint64 const acked = utp_write_ref_acked(sock);
+	struct utp_iovec iov = { stream + acked, (size_t)(written - acked) };
+	test_expect(utp_write_ref_copy(sock, &iov, 1) == 0, "copy of probe: the unacked bytes are taken");
+	ack_all();
+	struct test_mtu const m = test_last_mtu("ACK");
+	test_expect(m.floor == 16384, "copy of probe: the copy's ACK raises the floor to the probe (%d)", m.floor);
+	utp_destroy(ctx);
+}
+
 int main(void)
 {
 	check_tiling();
@@ -302,5 +347,6 @@ int main(void)
 	check_resends();
 	check_write_modes();
 	check_copy_before_close();
+	check_copy_of_probe();
 	return test_result();
 }
