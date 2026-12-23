@@ -56,6 +56,7 @@
     <ClCompile Include="src\utp_hash.cpp" />
     <ClCompile Include="src\utp_icmp.cpp" />
     <ClCompile Include="src\utp_internal.cpp" />
+    <ClCompile Include="src\utp_mtu.cpp" />
     <ClCompile Include="src\utp_packedsockaddr.cpp" />
     <ClCompile Include="src\utp_utils.cpp" />
   </ItemGroup>
