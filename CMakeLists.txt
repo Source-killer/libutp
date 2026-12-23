@@ -72,6 +72,7 @@ add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     src/utp_callbacks.h
     src/utp_hash.cpp
     src/utp_hash.h
+    src/utp_icmp.cpp
     src/utp_internal.cpp
     src/utp_internal.h
     src/utp_packedsockaddr.cpp

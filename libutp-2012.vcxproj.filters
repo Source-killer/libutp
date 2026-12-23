@@ -55,6 +55,9 @@
     <ClCompile Include="src\utp_hash.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\utp_icmp.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\utp_internal.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
