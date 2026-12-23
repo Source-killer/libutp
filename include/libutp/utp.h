@@ -277,11 +277,12 @@ int				utp_context_set_option			(utp_context *ctx, int opt, int val);
 int				utp_context_get_option			(utp_context *ctx, int opt);
 int				utp_process_udp					(utp_context *ctx, const byte *buf, size_t len, const struct sockaddr *to, socklen_t tolen);
 // Like utp_process_udp(), for a packet that arrived at received_us, such as from a kernel receive
-// timestamp, in the clock of the UTP_GET_MICROSECONDS callback (libutp's default clocks do not
-// expose theirs: see utp_context_set_time()). The one-way delay and round-trip time samples use the
-// arrival time; everything else, including the timestamps of packets sent meanwhile, uses the
-// current time. A clock behind received_us, such as a time held from before the packet arrived, is
-// raised to it, so no ACK is stamped before the packet it answers arrived.
+// timestamp, in the clock of the UTP_GET_MICROSECONDS callback. The default is C++'s
+// std::chrono::steady_clock in microseconds since its epoch: in C, clock_gettime() with
+// CLOCK_MONOTONIC, or with CLOCK_MONOTONIC_RAW on macOS. The one-way delay and round-trip time
+// samples use the arrival time; everything else, including the timestamps of packets sent
+// meanwhile, uses the current time. A clock behind received_us, such as a time held from before
+// the packet arrived, is raised to it, so no ACK is stamped before the packet it answers arrived.
 // received_us 0 means the arrival time is unknown, as with utp_process_udp().
 int				utp_process_udp_received		(utp_context *ctx, const byte *buf, size_t len, const struct sockaddr *to, socklen_t tolen, uint64 received_us);
 // Deprecated: utp_process_icmp() takes every ICMP and ICMPv6 report, and
@@ -298,10 +299,9 @@ void			utp_issue_deferred_acks			(utp_context *ctx);
 // Until utp_context_clear_time(), libutp takes now_ms and now_us as the current time instead of
 // calling the clock callbacks: for a caller that handles many packets at once, one clock read per
 // batch instead of several per packet. The times are in the clocks of the UTP_GET_MILLISECONDS and
-// UTP_GET_MICROSECONDS callbacks. libutp's default clocks do not expose theirs, so a caller that
-// passes its own times installs its own. A time earlier than one libutp already used is raised to
-// it. Returns 1, or 0 and changes nothing if a time is already held, so only the caller that got 1
-// calls utp_context_clear_time().
+// UTP_GET_MICROSECONDS callbacks; utp_process_udp_received() names the default. A time earlier than
+// one libutp already used is raised to it. Returns 1, or 0 and changes nothing if a time is
+// already held, so only the caller that got 1 calls utp_context_clear_time().
 int				utp_context_set_time			(utp_context *ctx, uint64 now_ms, uint64 now_us);
 // Reads the context's clocks and holds them like utp_context_set_time(). A custom clock must accept
 // a NULL socket here.

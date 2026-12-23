@@ -14,15 +14,6 @@ CXXFLAGS += -fpermissive
 # Uncomment to enable debug logging
 #CFLAGS += -DUTP_DEBUG_LOGGING
 
-# Dynamically determine if librt is available.  If so, assume we need to link
-# against it for clock_gettime(2).  This is required for clean builds on OSX;
-# see <https://github.com/bittorrent/libutp/issues/1> for more.  This should
-# probably be ported to CMake at some point, but is suitable for now.
-lrt := $(shell echo 'int main() {}' | $(CC) -xc -o /dev/null - -lrt >/dev/null 2>&1; echo $$?)
-ifeq ($(strip $(lrt)),0)
-  LDFLAGS += -lrt
-endif
-
 all: libutp.so libutp.a ucat ucat-static
 
 libutp.so: $(OBJS)

@@ -89,13 +89,11 @@ static inline void utp_update_clock(utp_context *ctx, utp_socket *socket)
 {
 	if (ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds) {
 		ctx->current_us = utp_call_get_microseconds(ctx, socket);
-#ifndef WIN32
-		// The POSIX defaults use one clock. Windows has a separate millisecond clock.
+		// The default millisecond clock is the microsecond clock / 1000.
 		if (ctx->callbacks[UTP_GET_MILLISECONDS] == &utp_default_get_milliseconds) {
 			ctx->current_ms = ctx->current_us / 1000;
 			return;
 		}
-#endif
 	}
 	ctx->current_ms = utp_call_get_milliseconds(ctx, socket);
 }

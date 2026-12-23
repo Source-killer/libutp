@@ -62,7 +62,7 @@ application
 | Lifecycle | Creating, connecting, closing and resetting a socket; socket options; statistics |
 | Context | Context creation, context options, logging |
 | Callbacks | The calls from libutp to the application, and their defaults |
-| Platform | The default clocks and the route-MTU lookup of each OS |
+| Platform | The route-MTU lookup of each OS; the default clock |
 | Support | Peer addresses and their text form, hashing, big-endian integers, small templates |
 
 An area does the job it owns, and asks the owner for every other job. For
