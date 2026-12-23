@@ -26,6 +26,12 @@
     <ClInclude Include="src\utp_packedsockaddr.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\utp_packet.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\utp_socket.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\utp_utils.h">
       <Filter>Header Files</Filter>
     </ClInclude>

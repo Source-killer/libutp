@@ -41,6 +41,8 @@
     <ClInclude Include="src\utp_hash.h" />
     <ClInclude Include="src\utp_internal.h" />
     <ClInclude Include="src\utp_packedsockaddr.h" />
+    <ClInclude Include="src\utp_packet.h" />
+    <ClInclude Include="src\utp_socket.h" />
     <ClInclude Include="src\utp_utils.h" />
     <ClInclude Include="utp_types.h" />
     <ClInclude Include="src\libutp_inet_ntop.h" />
