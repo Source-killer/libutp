@@ -46,7 +46,5 @@ static inline uint32 udp_ip_overhead(bool ipv6) { return ipv6 ? UDP_IPV6_OVERHEA
 uint64 utp_default_get_udp_mtu(utp_callback_arguments *args);
 uint64 utp_default_get_udp_overhead(utp_callback_arguments *args);
 uint64 utp_default_get_random(utp_callback_arguments *args);
-uint64 utp_default_get_milliseconds(utp_callback_arguments *args);
-uint64 utp_default_get_microseconds(utp_callback_arguments *args);
 
 #endif //__UTP_UTILS_H__

@@ -23,7 +23,6 @@
 #include <stdlib.h>
 #include <assert.h>
 #include <algorithm>
-#include <chrono>
 #include "utp.h"
 #include "utp_types.h"
 
@@ -52,6 +51,7 @@
 	#include <sys/ioctl.h>		// SIOCGIFMTU
 	#include <sys/time.h>		// timeval
 	#include <atomic>
+	#include <chrono>
 #endif
 
 #include "utp_utils.h"
@@ -234,13 +234,4 @@ uint64 utp_default_get_udp_overhead(utp_callback_arguments *args) {
 
 uint64 utp_default_get_random(utp_callback_arguments * /*args*/) {
 	return rand();
-}
-
-uint64 utp_default_get_milliseconds(utp_callback_arguments *args) {
-	return utp_default_get_microseconds(args) / 1000;
-}
-
-uint64 utp_default_get_microseconds(utp_callback_arguments * /*args*/) {
-	auto const now = std::chrono::steady_clock::now().time_since_epoch();
-	return (uint64)std::chrono::duration_cast<std::chrono::microseconds>(now).count();
 }
