@@ -25,6 +25,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "utp_internal.h"
+#include "utp_clock.h"
 #include "utp_utils.h"
 
 extern "C" {

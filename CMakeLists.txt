@@ -70,6 +70,8 @@ add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     src/utp_api.cpp
     src/utp_callbacks.cpp
     src/utp_callbacks.h
+    src/utp_clock.cpp
+    src/utp_clock.h
     src/utp_hash.cpp
     src/utp_hash.h
     src/utp_icmp.cpp

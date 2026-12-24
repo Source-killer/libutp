@@ -1,4 +1,4 @@
-OBJS     = src/utp_internal.o src/utp_utils.o src/utp_hash.o src/utp_callbacks.o src/utp_api.o src/utp_packedsockaddr.o src/utp_icmp.o
+OBJS     = src/utp_internal.o src/utp_utils.o src/utp_hash.o src/utp_callbacks.o src/utp_clock.o src/utp_api.o src/utp_packedsockaddr.o src/utp_icmp.o
 CFLAGS   = -Wall -DPOSIX -g -fno-exceptions $(OPT)
 OPT ?= -O3
 CXXFLAGS = $(CFLAGS) -fPIC -fno-rtti
@@ -13,15 +13,6 @@ CXXFLAGS += -fpermissive
 
 # Uncomment to enable debug logging
 #CFLAGS += -DUTP_DEBUG_LOGGING
-
-# Dynamically determine if librt is available.  If so, assume we need to link
-# against it for clock_gettime(2).  This is required for clean builds on OSX;
-# see <https://github.com/bittorrent/libutp/issues/1> for more.  This should
-# probably be ported to CMake at some point, but is suitable for now.
-lrt := $(shell echo 'int main() {}' | $(CC) -xc -o /dev/null - -lrt >/dev/null 2>&1; echo $$?)
-ifeq ($(strip $(lrt)),0)
-  LDFLAGS += -lrt
-endif
 
 all: libutp.so libutp.a ucat ucat-static
 

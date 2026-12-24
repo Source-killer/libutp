@@ -49,7 +49,7 @@ application
 | Area | Owns |
 |---|---|
 | Wire format | Packet headers, extensions, sequence-number arithmetic, the packet pool |
-| Socket state | The socket struct, shared constants, clock helpers |
+| Socket state | The socket struct, shared constants |
 | Receive demux | Finding the socket of a datagram, accepting a SYN, resets to unknown connections, RST info |
 | Incoming | One received packet of one socket: ACK fields, reorder buffer, payload delivery, FIN, state changes |
 | ACK | Acknowledged packets, selective ACKs, fast resend, spurious-timeout detection, RTT samples |
@@ -62,7 +62,8 @@ application
 | Lifecycle | Creating, connecting, closing and resetting a socket; socket options; statistics |
 | Context | Context creation, context options, logging |
 | Callbacks | The calls from libutp to the application, and their defaults |
-| Platform | The default clocks and the route-MTU lookup of each OS |
+| Clock | The default clock, and the one clock reading per API call |
+| Platform | The route-MTU lookup of each OS |
 | Support | Peer addresses and their text form, hashing, big-endian integers, small templates |
 
 An area does the job it owns, and asks the owner for every other job. For
