@@ -1,4 +1,4 @@
-OBJS     = src/utp_internal.o src/utp_utils.o src/utp_hash.o src/utp_callbacks.o src/utp_api.o src/utp_packedsockaddr.o
+OBJS     = src/utp_internal.o src/utp_utils.o src/utp_hash.o src/utp_callbacks.o src/utp_api.o src/utp_packedsockaddr.o src/utp_icmp.o
 CFLAGS   = -Wall -DPOSIX -g -fno-exceptions $(OPT)
 OPT ?= -O3
 CXXFLAGS = $(CFLAGS) -fPIC -fno-rtti
