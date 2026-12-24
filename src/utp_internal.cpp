@@ -715,6 +715,9 @@ struct UTPSocket {
 	// All sequence numbers up to including this have been properly received
 	// by us
 	uint16 ack_nr;
+	// Whether UTP_ON_READ has the packet after ack_nr now. ack_nr moves once it returns, so that
+	// a later packet that arrives in the callback is held, and read after this one.
+	bool reading;
 	// This is the sequence number for the next packet to be sent.
 	uint16 seq_nr;
 
@@ -917,6 +920,14 @@ struct UTPSocket {
 	size_t mtu_probe_size_wanted(size_t length, bool &lone) const;
 	size_t mtu_probe_size_for(const OutgoingPacket *pkt) const;
 
+	// Give the application the payload of the packet after ack_nr
+	void deliver_payload(const byte *data, size_t len);
+	// How many packets past the next one expected packet `seq` is: 0 for that one, and close to
+	// SEQ_NR_MASK for one received before.
+	[[nodiscard]] uint past_expected(uint16 seq) const noexcept
+	{
+		return (seq - ack_nr - 1) & SEQ_NR_MASK;
+	}
 	// The most payload bytes the reorder buffer may hold: one receive window SACKed and
 	// another in flight behind the same hole, as get_rcv_window() ignores held bytes.
 	[[nodiscard]] size_t reorder_cap() const noexcept { return std::max(2 * opt_rcvbuf, REORDER_BUFFER_MIN_CAP); }
@@ -1052,6 +1063,9 @@ struct UTPSocket {
 	void send_data(byte* b, size_t length, bandwidth_type_t type, uint32 flags = 0, const OutgoingPacket *ref = NULL,
 		size_t padding = 0);
 
+	// Send an ST_STATE packet that acks up to `ack`
+	void send_state(uint16 ack);
+
 	void send_ack();
 
 	void send_keep_alive();
@@ -1116,6 +1130,8 @@ struct UTPSocket {
 	}
 };
 
+// Call it before the UTP_SENDTO of the packet that carries the ACK: a packet that the
+// application hands to libutp in that callback schedules the next ACK.
 static void removeSocketFromAckList(UTPSocket *conn)
 {
 	const auto ida = conn->ida;
@@ -1224,15 +1240,9 @@ void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 
 	} else {
 		send_to_sockaddr(ctx, b, length, peer_sockaddr, peer_sockaddr_len, flags);
 	}
-	// The packet carries ack_nr, so an ACK scheduled before it need not follow. Not while
-	// packets are held past a hole: only an ST_STATE carries the selective ACK that tells the
-	// peer which, so the ACK stays scheduled for that alone (utp_issue_deferred_acks()).
-	// send_ack() takes the socket off the list itself.
-	if (!sends_selective_ack())
-		removeSocketFromAckList(this);
 }
 
-void UTPSocket::send_ack()
+void UTPSocket::send_state(const uint16 ack)
 {
 	PacketFormatAckV1 pfa;
 
@@ -1241,7 +1251,7 @@ void UTPSocket::send_ack()
 	pfa.pf.set_version_and_type(1, ST_STATE);
 	pfa.pf.ext = 0;
 	pfa.pf.connid = conn_id_send;
-	pfa.pf.ack_nr = ack_nr;
+	pfa.pf.ack_nr = ack;
 	pfa.pf.seq_nr = seq_nr;
 	pfa.pf.windowsize = (uint32)last_rcv_win;
 	len = sizeof(PacketFormatV1);
@@ -1254,11 +1264,11 @@ void UTPSocket::send_ack()
 		// reorder count should only be non-zero
 		// if the packet ack_nr + 1 has not yet
 		// been received
-		assert(inbuf.get(ack_nr + 1) == NULL);
+		assert(inbuf.get(ack + 1) == NULL);
 		// Generate bit mask of segments received: every packet held that the mask has a bit for
 		// (SACK_MAX_BYTES), so the peer need not resend any of them, and sees each hole in one
 		// round trip. A packet held is less than inbuf.size() - 1 past the next one expected
-		// (utp_process_incoming() grows inbuf to hold it). A keepalive has lowered ack_nr by one
+		// (utp_process_incoming() grows inbuf to hold it). A keepalive acks one packet less
 		// (send_keep_alive()), which puts that packet a bit further along: scan every slot of
 		// inbuf the mask has a bit for. The slots of the packets up to the next one expected are
 		// empty. No more than reorder_count packets are held: stop once that many are marked.
@@ -1266,13 +1276,13 @@ void UTPSocket::send_ack()
 		memset(pfa.acks, 0, ((window + 31) / 32) * 4);
 		size_t last = 0;
 		for (size_t i = 0, held = 0; i < window && held < reorder_count; i++) {
-			if (inbuf.get(ack_nr + i + 2) != NULL) {
+			if (inbuf.get(ack + i + 2) != NULL) {
 				pfa.acks[i >> 3] |= (byte)(1 << (i & 7));
 				last = i;
 				++held;
 
 				#if UTP_DEBUG_LOGGING
-				log(UTP_LOG_DEBUG, "EACK packet [%u]", (uint16)(ack_nr + i + 2));
+				log(UTP_LOG_DEBUG, "EACK packet [%u]", (uint16)(ack + i + 2));
 				#endif
 			}
 		}
@@ -1281,28 +1291,38 @@ void UTPSocket::send_ack()
 		len += sack_len + 2;
 
 		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "Sending EACK %u [%u] len:%u", ack_nr, conn_id_send, (uint)sack_len);
+		log(UTP_LOG_DEBUG, "Sending EACK %u [%u] len:%u", ack, conn_id_send, (uint)sack_len);
 		#endif
 	} else {
 		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "Sending ACK %u [%u]", ack_nr, conn_id_send);
+		log(UTP_LOG_DEBUG, "Sending ACK %u [%u]", ack, conn_id_send);
 		#endif
 	}
 
-	send_data((byte*)&pfa, len, ack_overhead);
 	removeSocketFromAckList(this);
+	send_data((byte*)&pfa, len, ack_overhead);
+}
+
+void UTPSocket::send_ack()
+{
+	send_state(ack_nr);
 }
 
 void UTPSocket::send_keep_alive()
 {
-	ack_nr--;
+	// A due ACK does the job of the keepalive too, and the peer needs its ack_nr.
+	if (ida != -1) {
+		send_ack();
+		return;
+	}
+
+	const uint16 ack = ack_nr - 1;
 
 	#if UTP_DEBUG_LOGGING
-	log(UTP_LOG_DEBUG, "Sending KeepAlive ACK %u [%u]", ack_nr, conn_id_send);
+	log(UTP_LOG_DEBUG, "Sending KeepAlive ACK %u [%u]", ack, conn_id_send);
 	#endif
 
-	send_ack();
-	ack_nr++;
+	send_state(ack);
 }
 
 void UTPSocket::send_rst(utp_context *ctx,
@@ -1436,6 +1456,11 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		: (pkt->transmissions == 1) ? payload_bandwidth
 		: retransmit_overhead;
 	if (probe_size == 0) {
+		// The packet carries ack_nr, so an ACK scheduled before it need not follow. Not while
+		// packets are held past a hole: only an ST_STATE carries the selective ACK that tells the
+		// peer which, so the ACK stays scheduled for that alone (utp_issue_deferred_acks()).
+		if (!sends_selective_ack())
+			removeSocketFromAckList(this);
 		// built before the floor came down
 		send_data((byte*)pkt->data, pkt->length, type,
 			UTP_UDP_STABLE_BUFFER | (pkt->length > mtu_floor ? UTP_UDP_FRAGMENT : 0),
@@ -1458,11 +1483,8 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	byte *p = write_padding(probe + header_size, pkt->padding);
 	// a packet written by reference holds no payload: it goes by reference after the padding
 	if (!pkt->by_ref) memcpy(p, pkt->data + header_size, pkt->length - header_size);
-	// send_data() takes the socket off the ACK list: the probe carries the ACK. The path may drop
-	// the probe for its size, so a scheduled ACK still goes out on its own.
-	bool const ack_scheduled = ida != -1;
+	// The path may drop the probe for its size, so a scheduled ACK still goes out on its own.
 	send_data(probe, probe_size, type, UTP_UDP_DONTFRAG, pkt->by_ref ? pkt : NULL, pkt->padding);
-	if (ack_scheduled) schedule_ack();
 	free(probe);
 }
 
@@ -3362,11 +3384,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		return 0;
 	}
 
-	// seqnr is the number of packets past the expected
-	// packet this is. ack_nr is the last acked, seq_nr is the
-	// current. Subtracring 1 makes 0 mean "this is the next
-	// expected packet".
-	const uint seqnr = (pk_seq_nr - conn->ack_nr - 1) & SEQ_NR_MASK;
+	uint seqnr = conn->past_expected(pk_seq_nr);
 
 	// Getting an invalid sequence number?
 	if (seqnr >= REORDER_BUFFER_MAX_SIZE) {
@@ -3379,6 +3397,13 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		conn->log(UTP_LOG_DEBUG, "    Got old Packet/Ack (%u/%u)=%u"
 			, pk_seq_nr, conn->ack_nr, seqnr);
 		#endif
+		return 0;
+	}
+
+	// A copy of the packet that UTP_ON_READ has now
+	if (conn->reading && seqnr == 0 && pk_flags != ST_STATE) {
+		++conn->_stats.nduprecv;
+		conn->schedule_ack();
 		return 0;
 	}
 
@@ -3897,6 +3922,10 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		acks, (uint)acked_bytes, conn->seq_nr, (uint)conn->cur_window, conn->cur_window_packets);
 	#endif
 
+	// The callbacks so far may have handed us other packets of this connection, or a copy of
+	// this one, and so moved ack_nr.
+	seqnr = conn->past_expected(pk_seq_nr);
+
 	// An ACK or a window update can make room for queued packets or
 	// retransmissions. flush_packets() skips packets already in flight.
 	// The packets carry ack_nr: an in-order DATA or FIN packet moves it
@@ -3908,6 +3937,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		if (conn->state != CS_DESTROY) conn->flush_packets();
 		// In case the ack dropped the current window below the max_window size
 		conn->notify_writable();
+		// as above: both call back
+		seqnr = conn->past_expected(pk_seq_nr);
 	}
 
 	if (pk_flags == ST_STATE) {
@@ -3919,6 +3950,13 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	if (conn->state != CS_CONNECTED &&
 		conn->state != CS_CONNECTED_FULL &&
 		conn->state != CS_FIN_SENT) {
+		return 0;
+	}
+
+	// A callback above handed us a copy of this packet.
+	if (seqnr >= REORDER_BUFFER_MAX_SIZE) {
+		++conn->_stats.nduprecv;
+		conn->schedule_ack();
 		return 0;
 	}
 
@@ -3947,7 +3985,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			#endif
 
 			// Post bytes to the upper layer
-			utp_call_on_read(conn->ctx, conn, data, count);
+			conn->deliver_payload(data, count);
 		}
 		conn->ack_nr++;
 
@@ -3992,7 +4030,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			count = *(uint*)pp;
 			if (count > 0 && conn->state != CS_FIN_SENT) {
 				// Pass the bytes to the upper layer
-				utp_call_on_read(conn->ctx, conn, pp + sizeof(uint), count);
+				conn->deliver_payload(pp + sizeof(uint), count);
 			}
 			conn->ack_nr++;
 
@@ -4000,7 +4038,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			free_inbuf_entry(pp);
 		}
 
-		// a packet flush_packets() sends carries the ACK (send_data())
+		// a packet flush_packets() sends carries the ACK (send_packet())
 		conn->schedule_ack();
 		// on_read and on_state_change above may have closed the socket
 		if (conn->state != CS_DESTROY) conn->flush_packets();
@@ -4069,7 +4107,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		// Insert into reorder buffer and increment the count
 		// of # of packets to be reordered.
 		// we add one to seqnr in order to leave the last
-		// entry empty, that way the assert in send_ack
+		// entry empty, that way the assert in send_state
 		// is valid. we have to add one to seqnr too, in order
 		// to make the circular buffer grow around the correct
 		// point (which is conn->ack_nr + 1).
@@ -4138,6 +4176,13 @@ void UTPSocket::drop_reorder_past_eof() noexcept
 	// from when the FIN was parsed: callbacks since then may have moved it.
 	for (size_t i = (eof_pkt - ack_nr) & SEQ_NR_MASK; i < inbuf.mask && reorder_count > 0; i++)
 		free_inbuf_entry(take_reorder_entry(ack_nr + 1 + i));
+}
+
+void UTPSocket::deliver_payload(const byte *const data, const size_t len)
+{
+	reading = true;
+	utp_call_on_read(ctx, this, data, len);
+	reading = false;
 }
 
 UTPSocket::~UTPSocket()
@@ -4299,6 +4344,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->rto					= 3000;
 	conn->seq_nr				= 1;
 	conn->ack_nr				= 0;
+	conn->reading				= false;
 	conn->max_window_user		= 255 * PACKET_SIZE;
 	conn->window_seq_nr			= 0;
 	conn->window_ack_nr			= 0;
@@ -5015,11 +5061,9 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 	conn->log(UTP_LOG_NORMAL, "ICMP %s%u/%u about seq_nr:%u: %s", (r->flags & UTP_ICMP_V6) ? "v6 " : "", r->type,
 		r->code, (uint)(uint16)pf->seq_nr, what);
 
-	// A due ACK asks too and is no duplicate: send it in place of the keep-alive
 	if (ask) {
 		utp_update_clock(ctx, conn);
-		if (conn->ida != -1) conn->send_ack();
-		else conn->send_keep_alive();
+		conn->send_keep_alive();
 	}
 	if (!in_flight) return 1;
 	if (kind == ICMP_TOO_BIG)
