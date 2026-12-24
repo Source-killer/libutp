@@ -76,6 +76,8 @@ add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     src/utp_internal.h
     src/utp_packedsockaddr.cpp
     src/utp_packedsockaddr.h
+    src/utp_packet.h
+    src/utp_socket.h
     src/utp_templates.h
     src/utp_utils.cpp
     src/utp_utils.h

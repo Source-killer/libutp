@@ -222,6 +222,14 @@ private:
 	void log_impl(utp_socket *socket, char const *fmt, va_list va);
 };
 
+inline bool struct_utp_context::would_log(int level)
+{
+	if (level == UTP_LOG_NORMAL) return log_normal;
+	if (level == UTP_LOG_MTU) return log_mtu;
+	if (level == UTP_LOG_DEBUG) return log_debug;
+	return true;
+}
+
 // Called for every packet sent or received: defined here, after struct_utp_context, so that
 // utp_internal.cpp can inline them.
 inline size_t utp_call_get_read_buffer_size(utp_context *ctx, utp_socket *socket)
