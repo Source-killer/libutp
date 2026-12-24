@@ -67,6 +67,9 @@
     <ClCompile Include="src\utp_internal.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\utp_mtu.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\utp_packedsockaddr.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
