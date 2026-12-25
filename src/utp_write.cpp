@@ -280,7 +280,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 		return 0;
 	}
 
-	utp_update_clock(conn->ctx, conn);
+	utp_update_clock(conn->ctx);
 
 	// don't send unless it will all fit in the window
 	size_t packet_size = conn->new_packet_size();
@@ -355,7 +355,7 @@ void utp_read_drained(utp_socket *conn)
 	if (rcvwin > conn->last_rcv_win) {
 		// If last window was 0 send ACK immediately, otherwise should set timer
 		if (conn->last_rcv_win == 0) {
-			utp_update_clock(conn->ctx, conn);
+			utp_update_clock(conn->ctx);
 			conn->send_ack();
 		} else {
 			conn->schedule_ack();

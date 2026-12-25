@@ -151,7 +151,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 	// We have not found a matching utp_socket, and this isn't a SYN.  Reject it.
 	const uint32 seq_nr = pf1->seq_nr;
 	if (flags != ST_SYN) {
-		utp_update_clock(ctx, NULL);
+		utp_update_clock(ctx);
 
 		for (auto& info : ctx->rst_info) {
 			if ((info.connid == id) && (info.addr == addr) && (info.ack_nr == seq_nr)) {
@@ -258,7 +258,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		#endif
 
 		// stamp it with the time after the callbacks above
-		utp_update_clock(ctx, conn);
+		utp_update_clock(ctx);
 		conn->send_ack();
 	}
 	else {

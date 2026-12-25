@@ -117,7 +117,7 @@ void utp_initialize_socket(	utp_socket *conn,
 	conn->fast_resend_seq_nr	= conn->seq_nr;
 	conn->flush_from			= conn->seq_nr;
 
-	utp_update_clock(conn->ctx, NULL);
+	utp_update_clock(conn->ctx);
 	conn->last_got_packet		= conn->ctx->current_ms;
 	conn->last_sent_packet		= conn->ctx->current_ms;
 	conn->last_measured_delay	= conn->ctx->current_ms + 0x70000000;
@@ -324,7 +324,6 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 
 	// Setup initial timeout timer.
 	conn->retransmit_timeout = 3000;
-	conn->ctx->current_ms = utp_socket_milliseconds(conn->ctx, conn);
 	conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
 	conn->last_rcv_win = conn->get_rcv_window();
 
@@ -467,7 +466,7 @@ void utp_close(UTPSocket *conn)
 	switch(conn->state) {
 	case CS_CONNECTED:
 	case CS_CONNECTED_FULL:
-		utp_update_clock(conn->ctx, conn);
+		utp_update_clock(conn->ctx);
 		conn->state = CS_FIN_SENT;
 		// The probes of a closed socket back off from here (probe_closed_window())
 		conn->window_probe_backoff = 0;
@@ -476,7 +475,7 @@ void utp_close(UTPSocket *conn)
 		break;
 
 	case CS_SYN_SENT:
-		utp_update_clock(conn->ctx, conn);
+		utp_update_clock(conn->ctx);
 		conn->rto_timeout = conn->ctx->current_ms + std::min(conn->rto * 2U, 60U);
 		// fall through
 	case CS_GOT_FIN:

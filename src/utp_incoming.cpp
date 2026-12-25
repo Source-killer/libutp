@@ -512,7 +512,7 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 
 			// if the other end wants to close, ack, at the time after
 			// the callbacks so far (delay sample, read, EOF)
-			utp_update_clock(conn->ctx, conn);
+			utp_update_clock(conn->ctx);
 			conn->send_ack();
 		}
 
@@ -579,7 +579,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 {
 	utp_register_recv_packet(conn, len);
 
-	utp_update_clock(conn->ctx, conn);
+	utp_update_clock(conn->ctx);
 
 	const PacketFormatV1 *pf1 = (PacketFormatV1*)packet;
 	const byte *packet_end = packet + len;

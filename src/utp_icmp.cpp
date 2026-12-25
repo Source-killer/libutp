@@ -93,7 +93,7 @@ int utp_process_icmp_fragmentation(utp_context *ctx, const byte* buffer, size_t 
 // ICMPv6 next-hop MTU has 32 bits
 static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu)
 {
-	utp_update_clock(conn->ctx, conn);
+	utp_update_clock(conn->ctx);
 	++conn->_stats.icmp_too_big;
 	// No packet of ours has started the search yet (utp_initialize_socket()),
 	// so none was too big. Acting on the report would end the search at the
@@ -272,7 +272,7 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 		r->code, (uint)(uint16)pf->seq_nr, what);
 
 	if (ask) {
-		utp_update_clock(ctx, conn);
+		utp_update_clock(ctx);
 		conn->send_keep_alive();
 	}
 	if (!in_flight) return 1;
