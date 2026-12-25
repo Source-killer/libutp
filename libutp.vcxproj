@@ -62,6 +62,7 @@
     <ClCompile Include="src\utp_packedsockaddr.cpp" />
     <ClCompile Include="src\utp_send.cpp" />
     <ClCompile Include="src\utp_timeout.cpp" />
+    <ClCompile Include="src\utp_udp.cpp" />
     <ClCompile Include="src\utp_utils.cpp" />
     <ClCompile Include="src\utp_write.cpp" />
   </ItemGroup>

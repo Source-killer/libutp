@@ -87,6 +87,7 @@ add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     src/utp_socket.h
     src/utp_templates.h
     src/utp_timeout.cpp
+    src/utp_udp.cpp
     src/utp_utils.cpp
     src/utp_utils.h
     src/utp_write.cpp

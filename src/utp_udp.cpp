@@ -1,0 +1,271 @@
+/*
+ * Copyright (c) 2010-2013 BitTorrent, Inc.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+
+#include <assert.h>
+
+#include "utp_socket.h"
+
+#define RST_INFO_LIMIT 1000
+
+// id is either our recv id or our send id
+// if it's our send id, and we initiated the connection, our recv id is id + 1
+// if it's our send id, and we did not initiate the connection, our recv id is id - 1
+// we have to check every case
+UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint32 const id) {
+	auto key = UTPSocketKey{ addr, id };
+	if (auto* conn = ctx->utp_sockets.lookup(key); conn != nullptr)
+		return conn;
+
+	key.recv_id = id + 1;
+	if (auto* conn = ctx->utp_sockets.lookup(key); conn != nullptr && conn->conn_id_send == id)
+		return conn;
+
+	key.recv_id = id - 1;
+	if (auto* conn = ctx->utp_sockets.lookup(key); conn != nullptr && conn->conn_id_send == id)
+		return conn;
+
+	return nullptr;
+}
+
+
+// Returns 1 if the UDP payload was recognized as a UTP packet, or 0 if it was not
+int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen)
+{
+	return utp_process_udp_received(ctx, buffer, len, to, tolen, 0);
+}
+
+int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint64 received_us)
+{
+	assert(ctx);
+	if (!ctx) return 0;
+
+	assert(buffer);
+	if (!buffer) return 0;
+
+	assert(to);
+	if (!to) return 0;
+
+	const PackedSockAddr addr((const SOCKADDR_STORAGE*)to, tolen);
+
+	if (len < sizeof(PacketFormatV1)) {
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "recv %s len:%u too small", addrfmt(addr, addrbuf), (uint)len);
+		#endif
+		return 0;
+	}
+
+	const PacketFormatV1 *pf1 = (PacketFormatV1*)buffer;
+	const byte version = UTP_Version(pf1);
+	const uint32 id = uint32(pf1->connid);
+
+	if (version != 1) {
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "recv %s len:%u version:%u unsupported version", addrfmt(addr, addrbuf), (uint)len, version);
+		#endif
+
+		return 0;
+	}
+
+	if (parse_extensions(buffer, len) == nullptr) {
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "recv %s len:%u invalid extension chain", addrfmt(addr, addrbuf), (uint)len);
+		#endif
+
+		return 0;
+	}
+
+	#if UTP_DEBUG_LOGGING
+	ctx->log(UTP_LOG_DEBUG, NULL, "recv %s len:%u id:%u", addrfmt(addr, addrbuf), (uint)len, id);
+	ctx->log(UTP_LOG_DEBUG, NULL, "recv id:%u seq_nr:%u ack_nr:%u", id, (uint)pf1->seq_nr, (uint)pf1->ack_nr);
+	#endif
+
+	const byte flags = pf1->type();
+
+	if (flags == ST_RESET) {
+		if (auto* conn = LookupAdjacent(ctx, addr, id); conn != nullptr) {
+			#if UTP_DEBUG_LOGGING
+			ctx->log(UTP_LOG_DEBUG, NULL, "recv RST for existing connection");
+			#endif
+
+			utp_call_on_overhead_statistics(conn->ctx, conn, false, len + conn->get_udp_overhead(), close_overhead);
+			conn->abort_connection((conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET);
+		}
+		else {
+			#if UTP_DEBUG_LOGGING
+			ctx->log(UTP_LOG_DEBUG, NULL, "recv RST for unknown connection");
+			#endif
+		}
+		return 1;
+	}
+	else if (flags != ST_SYN) {
+		UTPSocket* conn = NULL;
+
+		if (ctx->last_utp_socket && ctx->last_utp_socket->addr == addr && ctx->last_utp_socket->conn_id_recv == id) {
+			conn = ctx->last_utp_socket;
+		} else if (auto* lookup = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id }); lookup != nullptr) {
+			conn = ctx->last_utp_socket = lookup;
+		}
+
+		if (conn) {
+
+			#if UTP_DEBUG_LOGGING
+			ctx->log(UTP_LOG_DEBUG, NULL, "recv processing");
+			#endif
+
+			const size_t read = utp_process_incoming(conn, buffer, len, false, received_us);
+			utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead);
+			return 1;
+		}
+	}
+
+	// We have not found a matching utp_socket, and this isn't a SYN.  Reject it.
+	const uint32 seq_nr = pf1->seq_nr;
+	if (flags != ST_SYN) {
+		utp_update_clock(ctx, NULL);
+
+		for (auto& info : ctx->rst_info) {
+			if ((info.connid == id) && (info.addr == addr) && (info.ack_nr == seq_nr)) {
+				info.timestamp = ctx->current_ms;
+
+				#if UTP_DEBUG_LOGGING
+				ctx->log(UTP_LOG_DEBUG, NULL, "recv not sending RST to non-SYN (stored)");
+				#endif
+
+				return 1;
+			}
+		}
+
+		if (ctx->rst_info.size() > RST_INFO_LIMIT) {
+
+			#if UTP_DEBUG_LOGGING
+			ctx->log(UTP_LOG_DEBUG, NULL, "recv not sending RST to non-SYN (limit at %tu stored)", std::size(ctx->rst_info));
+			#endif
+
+			return 1;
+		}
+
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "recv send RST to non-SYN (%tu stored)", std::size(ctx->rst_info));
+		#endif
+
+		ctx->rst_info.emplace_back(addr, id, seq_nr, ctx->current_ms);
+
+		UTPSocket::send_rst(ctx, addr, id, seq_nr, utp_call_get_random(ctx, NULL));
+		return 1;
+	}
+
+	// Like a SYN of another version or type, one whose extension chain is broken is not uTP:
+	// it opens no connection and gets no answer.
+	if (parse_extensions(buffer, len) == nullptr) {
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "recv %s SYN with an invalid extension chain", addrfmt(addr, addrbuf));
+		#endif
+		return 0;
+	}
+
+	if (auto* const conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id + 1 }); conn != nullptr) {
+		// The SYN we accepted, resent: our SYN-ACK was lost. The accept below
+		// set ack_nr to its seq_nr, and only the peer's DATA or FIN, which moves us
+		// to CS_CONNECTED, advances it. Answer it at most 4 times, the limit
+		// check_timeouts() puts on consecutive sends of a packet.
+		if (conn->state == CS_SYN_RECV && conn->ack_nr == seq_nr && conn->retransmit_count < 4) {
+
+			#if UTP_DEBUG_LOGGING
+			ctx->log(UTP_LOG_DEBUG, NULL, "recv repeated SYN, resend connect ACK");
+			#endif
+
+			const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
+			utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead);
+			++conn->retransmit_count;
+			conn->rto_timeout = ctx->current_ms + SYN_RECV_TIMEOUT;
+			conn->send_ack();
+			return 1;
+		}
+
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, connection already exists");
+		#endif
+
+		return 1;
+	}
+
+	if (ctx->callbacks[UTP_ON_ACCEPT]) {
+
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "Incoming connection from %s", addrfmt(addr, addrbuf));
+		#endif
+
+		if (ctx->utp_sockets.size() > 3000) {
+
+			#if UTP_DEBUG_LOGGING
+			ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, too many uTP sockets %tu", std::size(ctx->utp_sockets));
+			#endif
+
+			return 1;
+		}
+		// true means yes, block connection.  false means no, don't block.
+		if (utp_call_on_firewall(ctx, to, tolen)) {
+
+			#if UTP_DEBUG_LOGGING
+			ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, firewall callback returned true");
+			#endif
+
+			return 1;
+		}
+
+		// Create a new UTP socket to handle this new connection
+		UTPSocket *conn = utp_create_socket(ctx);
+		utp_initialize_socket(conn, to, tolen, false, id, id+1, id);
+		conn->ack_nr = seq_nr;
+		conn->window_seq_nr = seq_nr;
+		conn->window_ack_nr = (conn->seq_nr - 1) & ACK_NR_MASK;
+		conn->window_usec = pf1->tv_usec;
+		conn->state = CS_SYN_RECV;
+
+		const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
+		conn->rto_timeout = ctx->current_ms + SYN_RECV_TIMEOUT;
+
+		// Before the SYN-ACK: the application may report an ICMP error, or hand us the peer's
+		// answer, from UTP_SENDTO. The callbacks for those need a socket it was given.
+		utp_call_on_accept(ctx, conn, to, tolen);
+
+		// we report overhead after on_accept(), because the callbacks are setup now
+		utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead); // SYN
+
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "recv send connect ACK");
+		#endif
+
+		// stamp it with the time after the callbacks above
+		utp_update_clock(ctx, conn);
+		conn->send_ack();
+	}
+	else {
+
+		#if UTP_DEBUG_LOGGING
+		ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, UTP_ON_ACCEPT callback not set");
+		#endif
+
+	}
+
+	return 1;
+}
