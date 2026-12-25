@@ -162,7 +162,7 @@ enum {
 	UTP_SNDBUF,	// the most bytes in flight; one full packet always fits, even if it is larger
 	UTP_RCVBUF,	// the receive window to advertise, less the bytes the application has not read;
 			// a window smaller than the peer's packets can stop the peer from sending for good
-	UTP_TARGET_DELAY,
+	UTP_TARGET_DELAY,	// the queuing delay LEDBAT aims at, in us, at least 1; setting less returns -1
 	UTP_ICMP_SOFT,		// socket only: while connecting, utp_process_icmp() takes no ICMP error as the end of the connection
 	UTP_WRITE_REF,	// socket only: 1 before the first stream byte makes the socket write by reference; see utp_write_ref()
 

@@ -270,6 +270,7 @@ int utp_setsockopt(UTPSocket* conn, int opt, int val)
 		return 0;
 
 	case UTP_TARGET_DELAY:
+		if (val < 1) return -1;
 		conn->target_delay = val;
 		return 0;
 
