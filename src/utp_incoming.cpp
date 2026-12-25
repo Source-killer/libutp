@@ -226,7 +226,7 @@ static AckCount count_acked(UTPSocket *conn, const PacketFormatV1 *pf1, const ui
 // timestamps echo a packet sent before the oldest (the timestamp heuristic of
 // RFC 6582, section 4.2), or it carries no selective ACK from a peer that adds
 // one whenever it holds packets past a hole, as a peer does until it closes:
-// until its FIN arrives, its ACKs say whether it does (see reported_end in utp_process_incoming()).
+// until its FIN arrives, its ACKs say whether it does (see reported_end in resend_losses()).
 // An ACK with a selective ACK counts only if it acks a packet not acked before
 // (RFC 6675, section 2): the peer also sends one, unchanged, for a copy of a
 // packet it already acked. Once the oldest was resent, that packet must have
@@ -383,6 +383,49 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 	}
 
 	fast_timeout_retry(conn, acks);
+}
+
+static void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
+	const uint8 pk_flags, const byte *selack_ptr, const uint64 time, const uint64 cut_send_nr,
+	UTPSocket::DelayCredit &credit)
+{
+	// Process selective acknowledgent
+	if (selack_ptr != NULL) {
+		conn->selective_ack(pk_ack_nr + 2, selack_ptr, selack_ptr[-1], time, pf1->tv_usec, pf1->reply_micro, cut_send_nr, credit);
+	}
+
+	// Three duplicate ACKs: the oldest packet in flight is lost. It goes out
+	// after selective_ack() (which clears duplicate_ack via send_packet() when
+	// it resends oldest) and with the delay this ACK reported. Without a
+	// selective ACK, fast_resend_seq_nr prevents resending oldest twice.
+	// A lost MTU probe was counted as lost in count_duplicate_ack(); it is resent without
+	// UTP_UDP_DONTFRAG, as every resend is, and the window is kept.
+	if (conn->cur_window_packets > 0 && conn->duplicate_ack == DUPLICATE_ACKS_BEFORE_RESEND) {
+		const uint oldest = (conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK;
+		// duplicate_ack counts only once this packet was sent
+		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(oldest);
+		if (selack_ptr != NULL || ((oldest - conn->fast_resend_seq_nr) & ACK_NR_MASK) <= OUTGOING_BUFFER_MAX_SIZE) {
+			conn->resend_lost(oldest, pkt, cut_send_nr);
+		}
+	}
+
+	// The ACK reports on the packet after pk_ack_nr, and a selective ACK on as many more as
+	// its mask has bits for (sack_reported_bits()). The peer adds a selective ACK to an ST_STATE
+	// whenever it holds packets out of order; an older libutp stops once it has sent its FIN
+	// (its send_ack() tests state < CS_GOT_FIN). So an ST_STATE without one, before the peer's FIN, reports
+	// on every packet sent: none past pk_ack_nr has arrived. Other packets say nothing past
+	// pk_ack_nr + 1. A FIN still on its way is missed: until it arrives, which takes the peer's
+	// timeout if it was lost, RACK may resend the packets the peer holds, up to the halved window
+	// at once. A reordered ST_STATE, older than an ACK already handled, tells nothing of what the
+	// peer holds now.
+	const bool current_ack = ((pk_ack_nr + 1) & ACK_NR_MASK)
+		== ((conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK);
+	const uint16 reported_end = selack_ptr != NULL ? pk_ack_nr + 2 + sack_reported_bits(selack_ptr[-1])
+		: pk_flags == ST_STATE && !conn->got_fin && current_ack ? conn->seq_nr : pk_ack_nr + 2;
+	conn->resend_lost_packets(reported_end, cut_send_nr);
+	// A loss that this ACK showed halved the window for every packet the ACK covers.
+	if (conn->loss_cut_send_nr >= cut_send_nr)
+		credit = {};
 }
 
 // Process an incoming packet
@@ -633,43 +676,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		ack_sent_packets(conn, pf1, pk_ack_nr, time, acks, credit);
 	}
 
-	// Process selective acknowledgent
-	if (selack_ptr != NULL) {
-		conn->selective_ack(pk_ack_nr + 2, selack_ptr, selack_ptr[-1], time, pf1->tv_usec, pf1->reply_micro, cut_send_nr, credit);
-	}
-
-	// Three duplicate ACKs: the oldest packet in flight is lost. It goes out
-	// after selective_ack() (which clears duplicate_ack via send_packet() when
-	// it resends oldest) and with the delay this ACK reported. Without a
-	// selective ACK, fast_resend_seq_nr prevents resending oldest twice.
-	// A lost MTU probe was counted as lost above; it is resent without
-	// UTP_UDP_DONTFRAG, as every resend is, and the window is kept.
-	if (conn->cur_window_packets > 0 && conn->duplicate_ack == DUPLICATE_ACKS_BEFORE_RESEND) {
-		const uint oldest = (conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK;
-		// counted above only once sent
-		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(oldest);
-		if (selack_ptr != NULL || ((oldest - conn->fast_resend_seq_nr) & ACK_NR_MASK) <= OUTGOING_BUFFER_MAX_SIZE) {
-			conn->resend_lost(oldest, pkt, cut_send_nr);
-		}
-	}
-
-	// The ACK reports on the packet after pk_ack_nr, and a selective ACK on as many more as
-	// its mask has bits for (sack_reported_bits()). The peer adds a selective ACK to an ST_STATE
-	// whenever it holds packets out of order; an older libutp stops once it has sent its FIN
-	// (its send_ack() tests state < CS_GOT_FIN). So an ST_STATE without one, before the peer's FIN, reports
-	// on every packet sent: none past pk_ack_nr has arrived. Other packets say nothing past
-	// pk_ack_nr + 1. A FIN still on its way is missed: until it arrives, which takes the peer's
-	// timeout if it was lost, RACK may resend the packets the peer holds, up to the halved window
-	// at once. A reordered ST_STATE, older than an ACK already handled, tells nothing of what the
-	// peer holds now.
-	const bool current_ack = ((pk_ack_nr + 1) & ACK_NR_MASK)
-		== ((conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK);
-	const uint16 reported_end = selack_ptr != NULL ? pk_ack_nr + 2 + sack_reported_bits(selack_ptr[-1])
-		: pk_flags == ST_STATE && !conn->got_fin && current_ack ? conn->seq_nr : pk_ack_nr + 2;
-	conn->resend_lost_packets(reported_end, cut_send_nr);
-	// A loss that this ACK showed halved the window for every packet the ACK covers.
-	if (conn->loss_cut_send_nr >= cut_send_nr)
-		credit = {};
+	resend_losses(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, time, cut_send_nr, credit);
 
 	// only apply the congestion controller on acks
 	// if we don't have a delay measurement, there's
