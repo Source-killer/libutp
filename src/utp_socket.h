@@ -354,6 +354,8 @@ struct UTPSocket {
 	bool timeout_undo_pending:1;
 	// The peer has sent a selective ACK: it adds one whenever it holds packets past a hole
 	bool peer_sent_sack:1;
+	// The peer has sent DATA or a FIN
+	bool peer_sent_data:1;
 	// The UTP_ON_ERROR code of the last ICMP report that left the connection
 	// open, given when a timeout ends it; -1: none since the peer's last packet
 	int8 icmp_error;
@@ -851,11 +853,12 @@ struct UTPSocket {
 		return cur_window_packets == 0 && max_window_user > 0 && window_probe_due()
 			? std::min(packet_size, max_window_user) : packet_size;
 	}
-	// Whether the peer may still be half open: it accepted this connection, and we have written no
-	// data. A copy of the SYN's number does not complete the connection (BEP 29: CS_SYN_RECV).
+	// Whether the peer may still be half open: it accepted this connection, we have written no
+	// data, and it has sent none. A copy of the SYN's number does not complete the connection
+	// (BEP 29: CS_SYN_RECV).
 	[[nodiscard]] bool peer_half_open() const noexcept
 	{
-		return write_offset == 0 && conn_id_send == (uint16)(conn_id_recv + 1);
+		return write_offset == 0 && !peer_sent_data && conn_id_send == (uint16)(conn_id_recv + 1);
 	}
 	// The payload of the last packet while it waits to go out: the next write joins it if it has room.
 	[[nodiscard]] size_t unsent_payload() const noexcept

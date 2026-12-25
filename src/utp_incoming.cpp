@@ -679,6 +679,8 @@ static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uin
 		return 0;
 	}
 
+	conn->peer_sent_data = true;
+
 	// A callback in utp_process_incoming() handed us a copy of this packet.
 	if (seqnr >= REORDER_BUFFER_MAX_SIZE) {
 		++conn->_stats.nduprecv;

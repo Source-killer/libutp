@@ -356,6 +356,20 @@ static void check_zero_window_accepted(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// We connected, and the peer sends data before we do: it is not half open.
+static void check_zero_window_peer_sends_first(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, MTU, 10, SYN_SEQ);
+	test_peer_window = 0;
+	test_send_seq(&c, c.peer_seq++, 1);
+	utp_issue_deferred_acks(c.ctx);
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	uint64 const waited = wait_for_packet(&c);
+	test_expect(on_time(waited, 15000) && is_zero_window_probe(SYN_SEQ),
+		"peer sends first %s: a probe after %u ms", peer->name, (unsigned)waited);
+	utp_destroy(c.ctx);
+}
+
 // The application's clock is a 32-bit counter that wraps while the window is 0.
 static void check_window_probe_clock_wrap(const struct test_peer *peer)
 {
@@ -512,6 +526,7 @@ static void check_all(const struct test_peer *peer)
 	check_zero_window_idle(peer);
 	check_zero_window_half_open(peer);
 	check_zero_window_accepted(peer);
+	check_zero_window_peer_sends_first(peer);
 	check_window_probe_clock_wrap(peer);
 	check_window_probe_peer_sends(peer);
 	check_window_below_new_packet_size(peer);
