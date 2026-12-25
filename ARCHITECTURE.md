@@ -51,7 +51,8 @@ application
 | Wire format | Packet headers, extensions, sequence-number arithmetic, the packet pool |
 | Socket state | The socket struct, shared constants |
 | Receive demux | Finding the socket of a datagram, accepting a SYN, resets to unknown connections, RST info |
-| Incoming | One received packet of one socket: ACK fields, reorder buffer, payload delivery, FIN, state changes |
+| Incoming | One received packet of one socket: ACK fields, FIN, state changes |
+| Reorder buffer | Packets held out of order, payload delivery, the debug check of both buffers |
 | ACK | Acknowledged packets, selective ACKs, fast resend, spurious-timeout detection, RTT samples |
 | Congestion control | LEDBAT: growth and decrease of the congestion window, slow start, loss cuts |
 | Send | Building and sending packets: data, ACK, keepalive, window probe, reset; the deferred-ACK list |
@@ -75,14 +76,15 @@ delay sample to Congestion control.
 | From | Calls |
 |---|---|
 | Receive demux | Incoming, Lifecycle, Send, Callbacks |
-| Incoming | ACK, Congestion control, MTU search, Send, Callbacks |
+| Incoming | Reorder buffer, ACK, Congestion control, MTU search, Send, Callbacks |
+| Reorder buffer | Callbacks |
 | ACK | Congestion control, MTU search, Send |
 | Write | Send |
 | Send | MTU search, Callbacks |
-| Timers | Receive demux, ACK, Congestion control, Send, MTU search, Lifecycle, Callbacks |
+| Timers | Receive demux, Reorder buffer, ACK, Congestion control, Send, MTU search, Lifecycle, Callbacks |
 | MTU search | Callbacks |
 | ICMP | Receive demux, MTU search, Send, Lifecycle |
-| Lifecycle | MTU search, Send, Callbacks |
+| Lifecycle | Reorder buffer, MTU search, Send, Callbacks |
 | Socket state | Callbacks |
 | Context | Lifecycle, Callbacks, Platform |
 | Callbacks | Platform |
