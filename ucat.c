@@ -314,7 +314,10 @@ void send_packet(const utp_callback_arguments *a)
 		to = (const struct sockaddr *) &mapped;
 		tolen = sizeof(mapped);
 	}
-	sendto(fd, a->buf, a->len, 0, to, tolen);
+	// Linux: with IP_RECVERR, a pending ICMP error fails the next sendto(), which
+	// sends nothing and clears the error: send again
+	if (sendto(fd, a->buf, a->len, 0, to, tolen) < 0)
+		sendto(fd, a->buf, a->len, 0, to, tolen);
 }
 
 #ifdef __linux__
