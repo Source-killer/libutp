@@ -94,6 +94,9 @@
     <ClCompile Include="src\libutp_inet_ntop.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\utp_reorder.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\utp_socket.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
