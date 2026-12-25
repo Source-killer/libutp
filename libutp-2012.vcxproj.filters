@@ -38,10 +38,10 @@
     <ClInclude Include="src\utp_utils.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="utp_types.h">
+    <ClInclude Include="include\libutp\utp_types.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="utp.h">
+    <ClInclude Include="include\libutp\utp.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\libutp_inet_ntop.h">
