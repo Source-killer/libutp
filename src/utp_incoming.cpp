@@ -308,6 +308,22 @@ static void fast_timeout_retry(UTPSocket *conn, const int acks)
 	}
 }
 
+// The packets an ACK sends at once: the tail Nagle held, unless the peer's window holds it, and the
+// next resend after a timeout. They carry ack_nr.
+static void send_for_ack(UTPSocket *const conn, const int acks)
+{
+	// flush Nagle, unless the peer's window holds the packet
+	if (conn->cur_window_packets == 1 && !conn->window_holds_oldest()) {
+		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - 1);
+		// do we still have quota?
+		if (pkt->transmissions == 0) {
+			conn->send_packet(pkt);
+		}
+	}
+
+	fast_timeout_retry(conn, acks);
+}
+
 static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
 	const uint64 time, const int acks, UTPSocket::DelayCredit &credit)
 {
@@ -365,16 +381,8 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 	// this invariant should always be true
 	assert(conn->cur_window_packets == 0 || conn->outbuf.get(conn->seq_nr - conn->cur_window_packets));
 
-	// flush Nagle, unless the peer's window holds the packet
-	if (conn->cur_window_packets == 1 && !conn->window_holds_oldest()) {
-		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - 1);
-		// do we still have quota?
-		if (pkt->transmissions == 0) {
-			conn->send_packet(pkt);
-		}
-	}
-
-	fast_timeout_retry(conn, acks);
+	// DATA and FIN send these later, after any move of ack_nr.
+	if (pf1->type() == ST_STATE) send_for_ack(conn, acks);
 }
 
 static void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
@@ -516,7 +524,7 @@ static bool complete_connect(UTPSocket *conn, const uint16 pk_ack_nr, const uint
 }
 
 // Delivers an in-order packet, and what waited for it in the reorder buffer.
-static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len)
+static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len, const int acks)
 {
 	size_t count = len;
 	if (count > 0 && conn->state != CS_FIN_SENT) {
@@ -579,9 +587,11 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 		free_inbuf_entry(pp);
 	}
 
-	// a packet flush_packets() sends carries the ACK (send_packet())
-	conn->schedule_ack();
 	// on_read and on_state_change above may have closed the socket
+	if (conn->state != CS_DESTROY) send_for_ack(conn, acks);
+	// After send_for_ack(): a tail or a resend may be lost, so the ACK goes on its own too. A
+	// new packet flush_packets() sends carries it instead (send_packet()).
+	conn->schedule_ack();
 	if (conn->state != CS_DESTROY) conn->flush_packets();
 	conn->notify_writable();
 }
@@ -673,7 +683,7 @@ static size_t hold_out_of_order(UTPSocket *conn, const uint16 pk_seq_nr, const u
 }
 
 static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uint8 pk_flags,
-	const uint seqnr, const byte *data, const byte *packet_end)
+	const uint seqnr, const byte *data, const byte *packet_end, const int acks)
 {
 	if (pk_flags == ST_STATE) {
 		// This is a state packet only.
@@ -713,7 +723,7 @@ static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uin
 
 	const size_t len = (size_t)(packet_end - data);
 	if (seqnr != 0) return hold_out_of_order(conn, pk_seq_nr, seqnr, data, len);
-	deliver_in_order(conn, data, len);
+	deliver_in_order(conn, data, len, acks);
 	return len;
 }
 
@@ -945,12 +955,15 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	bool const moves_ack_nr = pk_flags != ST_STATE && seqnr == 0 && (conn->state == CS_CONNECTED
 		|| conn->state == CS_CONNECTED_FULL || conn->state == CS_FIN_SENT);
 	if (!moves_ack_nr) {
-		if (conn->state != CS_DESTROY) conn->flush_packets();
+		if (conn->state != CS_DESTROY) {
+			if (pk_flags != ST_STATE) send_for_ack(conn, acks);
+			conn->flush_packets();
+		}
 		// In case the ack dropped the current window below the max_window size
 		conn->notify_writable();
 		// as above: both call back
 		seqnr = conn->past_expected(pk_seq_nr);
 	}
 
-	return receive_payload(conn, pk_seq_nr, pk_flags, seqnr, data, packet_end);
+	return receive_payload(conn, pk_seq_nr, pk_flags, seqnr, data, packet_end, acks);
 }
