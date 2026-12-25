@@ -402,8 +402,8 @@ int utp_getpeername(utp_socket *conn, struct sockaddr *addr, socklen_t *addrlen)
 	assert(conn->state != CS_UNINITIALIZED);
 	if (conn->state == CS_UNINITIALIZED) return -1;
 
-	*addrlen = std::min(conn->peer_sockaddr_len, *addrlen);
-	memcpy(addr, &conn->peer_sockaddr, *addrlen);
+	memcpy(addr, &conn->peer_sockaddr, std::min(conn->peer_sockaddr_len, *addrlen));
+	*addrlen = conn->peer_sockaddr_len;
 	return 0;
 }
 
