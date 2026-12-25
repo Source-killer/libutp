@@ -73,6 +73,9 @@
     <ClCompile Include="src\utp_packedsockaddr.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\utp_timeout.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\utp_utils.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
