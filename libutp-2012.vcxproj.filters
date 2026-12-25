@@ -70,9 +70,6 @@
     <ClCompile Include="src\utp_icmp.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="src\utp_internal.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="src\utp_mtu.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -92,6 +89,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\libutp_inet_ntop.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\utp_incoming.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\utp_reorder.cpp">
