@@ -643,12 +643,17 @@ void network_loop(void)
 				addrlen = sizeof(src_addr);
 				len = recvfrom(fd, socket_data, sizeof(socket_data), MSG_DONTWAIT, (struct sockaddr *)&src_addr, &addrlen);
 				if (len < 0) {
-					if (errno == EAGAIN || errno == EWOULDBLOCK) {
-						utp_issue_deferred_acks(ctx);
-						break;
-					}
-					else
+					if (errno != EAGAIN && errno != EWOULDBLOCK) {
+						#ifdef __linux__
+						// IP_RECVERR: an ICMP error that came after poll() fails one
+						// recvfrom(). Its report is in the error queue
+						handle_icmp();
+						#else
 						pdie("recv");
+						#endif
+					}
+					utp_issue_deferred_acks(ctx);
+					break;
 				}
 
 				debug("Received %zd byte UDP packet from %s\n", len, addr_str((struct sockaddr *)&src_addr));
