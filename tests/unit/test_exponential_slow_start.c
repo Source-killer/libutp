@@ -499,8 +499,8 @@ static void check_flush_acks_incoming_data(void)
 	data.data = test_data;
 	data.len = 10;
 	test_receive_pkt(c.ctx, c.peer, &data);
-	// The fast timeout-retry resends the next packet while the ACK is handled, before the DATA.
-	// flush_packets() resends the rest, the last one here.
+	// The fast timeout-retry resends the next packet, and flush_packets() the rest, both after
+	// ack_nr counts the DATA. The last one is checked.
 	test_expect(flight > 3 && test_sent_count > before + 1 && test_type_of(test_sent) == TEST_ST_DATA &&
 		test_seq_of(test_sent) == (uint16)(first + test_sent_count - before) && test_ack_of(test_sent) == c.peer_seq,
 		"two-way: a flushed resend acks the peer's DATA (ack_nr %u, the DATA is %u)",

@@ -309,6 +309,23 @@ static void fast_timeout_retry(UTPSocket *conn, const int acks)
 	}
 }
 
+// The packets an ACK sends at once: the tail Nagle held, unless the peer's window holds it, and the
+// next resend after a timeout. They carry ack_nr. `nagle_tail`: the ACK left one packet in the
+// queue. That packet goes even if a callback has queued more behind it since.
+static void send_for_ack(UTPSocket *const conn, const int acks, const bool nagle_tail)
+{
+	// flush Nagle, unless the peer's window holds the packet
+	if (nagle_tail && conn->cur_window_packets > 0 && !conn->window_holds_oldest()) {
+		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
+		// do we still have quota?
+		if (pkt->transmissions == 0) {
+			conn->send_packet(pkt);
+		}
+	}
+
+	fast_timeout_retry(conn, acks);
+}
+
 static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
 	const uint64 time, const int acks, UTPSocket::DelayCredit &credit)
 {
@@ -365,17 +382,6 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 
 	// this invariant should always be true
 	assert(conn->cur_window_packets == 0 || conn->outbuf.get(conn->seq_nr - conn->cur_window_packets));
-
-	// flush Nagle, unless the peer's window holds the packet
-	if (conn->cur_window_packets == 1 && !conn->window_holds_oldest()) {
-		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - 1);
-		// do we still have quota?
-		if (pkt->transmissions == 0) {
-			conn->send_packet(pkt);
-		}
-	}
-
-	fast_timeout_retry(conn, acks);
 }
 
 static void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
@@ -522,7 +528,8 @@ static bool complete_connect(UTPSocket *conn, const uint16 pk_ack_nr, const uint
 }
 
 // Delivers an in-order packet, and what waited for it in the reorder buffer.
-static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len)
+static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len, const int acks,
+	const bool nagle_tail)
 {
 	size_t count = len;
 	if (count > 0 && conn->state != CS_FIN_SENT) {
@@ -585,9 +592,11 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 		free_inbuf_entry(pp);
 	}
 
-	// a packet flush_packets() sends carries the ACK (send_packet())
-	conn->schedule_ack();
 	// on_read and on_state_change above may have closed the socket
+	if (conn->state != CS_DESTROY) send_for_ack(conn, acks, nagle_tail);
+	// After send_for_ack(): what that sends may be lost, so the ACK goes on its own too. A
+	// packet that flush_packets() sends carries it instead (send_packet()).
+	conn->schedule_ack();
 	if (conn->state != CS_DESTROY) conn->flush_packets();
 	conn->notify_writable();
 }
@@ -679,7 +688,7 @@ static size_t hold_out_of_order(UTPSocket *conn, const uint16 pk_seq_nr, const u
 }
 
 static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uint8 pk_flags,
-	const uint seqnr, const byte *data, const byte *packet_end)
+	const uint seqnr, const byte *data, const byte *packet_end, const int acks, const bool nagle_tail)
 {
 	if (pk_flags == ST_STATE) {
 		// This is a state packet only.
@@ -717,7 +726,7 @@ static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uin
 
 	const size_t len = (size_t)(packet_end - data);
 	if (seqnr != 0) return hold_out_of_order(conn, pk_seq_nr, seqnr, data, len);
-	deliver_in_order(conn, data, len);
+	deliver_in_order(conn, data, len, acks, nagle_tail);
 	return len;
 }
 
@@ -907,6 +916,13 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		ack_sent_packets(conn, pf1, pk_ack_nr, time, acks, credit);
 	}
 
+	// Read before the callbacks below, which may queue behind the tail (utp_close())
+	const bool nagle_tail = conn->cur_window_packets == 1;
+
+	// DATA and FIN send later, after any move of ack_nr. ST_STATE cannot wait: the fast
+	// timeout-retry must go before resend_losses(), which can end fast-timeout mode.
+	if (pk_flags == ST_STATE) send_for_ack(conn, acks, nagle_tail);
+
 	resend_losses(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, time, cut_send_nr, credit);
 
 	// only apply the congestion controller on acks
@@ -952,12 +968,15 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	bool const moves_ack_nr = pk_flags != ST_STATE && seqnr == 0 && (conn->state == CS_CONNECTED
 		|| conn->state == CS_CONNECTED_FULL || conn->state == CS_FIN_SENT);
 	if (!moves_ack_nr) {
-		if (conn->state != CS_DESTROY) conn->flush_packets();
+		if (conn->state != CS_DESTROY) {
+			if (pk_flags != ST_STATE) send_for_ack(conn, acks, nagle_tail);
+			conn->flush_packets();
+		}
 		// In case the ack dropped the current window below the max_window size
 		conn->notify_writable();
 		// as above: both call back
 		seqnr = conn->past_expected(pk_seq_nr);
 	}
 
-	return receive_payload(conn, pk_seq_nr, pk_flags, seqnr, data, packet_end);
+	return receive_payload(conn, pk_seq_nr, pk_flags, seqnr, data, packet_end, acks, nagle_tail);
 }
