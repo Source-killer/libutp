@@ -428,6 +428,53 @@ static void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint
 		credit = {};
 }
 
+static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_seq_nr,
+	const uint16 pk_ack_nr, const uint8 pk_flags, const bool overtaken, const int acks)
+{
+	// Take the window only from a packet no older than the one it last came from, as TCP
+	// does (RFC 9293, SND.WL1 and SND.WL2). A resent packet can carry the window from when
+	// it was first sent: filling that much overflows the peer's receive buffer, and a peer
+	// whose buffer is full of out-of-order data then has no room for the packet that fills
+	// the hole, so neither side moves until the connection times out.
+	//
+	// An ACK-only packet is never resent, so its window is current whatever its seq_nr; only
+	// its ack_nr tells it from an older one the network reordered. Taking it also moves
+	// window_seq_nr back if a bogus data packet far ahead of the stream had pushed it there.
+	const bool newer_ack = !wrapping_compare_less(pk_ack_nr, conn->window_ack_nr, ACK_NR_MASK);
+	// A keepalive acks one packet less than the peer has (send_keep_alive()). Once the peer
+	// has acked all we sent, it may be the only packet that tells us a window too small for
+	// one packet has opened, and an older ACK one behind it can be larger only by the last
+	// packet we sent. Take its window, but keep window_ack_nr.
+	const bool keepalive = pk_flags == ST_STATE && !newer_ack
+		&& conn->cur_window_packets == 0
+		&& pk_ack_nr == ((conn->seq_nr - 2) & ACK_NR_MASK);
+	// ACKs with the same ack_nr are not ordered by it: while the peer waits for a hole to
+	// fill, its SACKs share one ack_nr and its window shrinks, and the network can swap two
+	// of them. A packet's timestamp is when it was last sent, so skip an ACK-only packet a
+	// little older than the packet the window came from (WINDOW_REORDER_USEC).
+	const uint32 pk_usec = pf1->tv_usec;
+	const bool reordered = pk_ack_nr == conn->window_ack_nr && pk_usec != conn->window_usec
+		&& (uint32)(conn->window_usec - pk_usec) <= WINDOW_REORDER_USEC;
+	const bool current = pk_flags == ST_STATE
+		? (newer_ack && !reordered) || keepalive
+		: !overtaken && !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
+			&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
+	if (current) {
+		// The window probe is due this long after the window falls below a full packet. An ACK
+		// of a packet puts it off whatever the window: ack_packet() in ack_sent_packets() may raise the packet
+		// size above it. A small window that repeats does not: a peer that sends it with data
+		// of its own would hold ours for good.
+		if (acks > 0 || pf1->windowsize == 0 || conn->max_window_user >= conn->get_packet_size())
+			conn->zerowindow_time = conn->ctx->current_ms + WINDOW_PROBE_DELAY;
+		conn->window_probes = 0;
+		conn->max_window_user = pf1->windowsize;
+		conn->window_seq_nr = pk_seq_nr;
+		if (!keepalive)
+			conn->window_ack_nr = pk_ack_nr;
+		conn->window_usec = pk_usec;
+	}
+}
+
 // Process an incoming packet
 // syn is true if this is the first packet received. It will cut off parsing
 // as soon as the header is done
@@ -604,48 +651,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// sanity check, the other end should never ack packets
 	// past the point we've sent
 	if (acks <= conn->cur_window_packets) {
-		// Take the window only from a packet no older than the one it last came from, as TCP
-		// does (RFC 9293, SND.WL1 and SND.WL2). A resent packet can carry the window from when
-		// it was first sent: filling that much overflows the peer's receive buffer, and a peer
-		// whose buffer is full of out-of-order data then has no room for the packet that fills
-		// the hole, so neither side moves until the connection times out.
-		//
-		// An ACK-only packet is never resent, so its window is current whatever its seq_nr; only
-		// its ack_nr tells it from an older one the network reordered. Taking it also moves
-		// window_seq_nr back if a bogus data packet far ahead of the stream had pushed it there.
-		const bool newer_ack = !wrapping_compare_less(pk_ack_nr, conn->window_ack_nr, ACK_NR_MASK);
-		// A keepalive acks one packet less than the peer has (send_keep_alive()). Once the peer
-		// has acked all we sent, it may be the only packet that tells us a window too small for
-		// one packet has opened, and an older ACK one behind it can be larger only by the last
-		// packet we sent. Take its window, but keep window_ack_nr.
-		const bool keepalive = pk_flags == ST_STATE && !newer_ack
-			&& conn->cur_window_packets == 0
-			&& pk_ack_nr == ((conn->seq_nr - 2) & ACK_NR_MASK);
-		// ACKs with the same ack_nr are not ordered by it: while the peer waits for a hole to
-		// fill, its SACKs share one ack_nr and its window shrinks, and the network can swap two
-		// of them. A packet's timestamp is when it was last sent, so skip an ACK-only packet a
-		// little older than the packet the window came from (WINDOW_REORDER_USEC).
-		const uint32 pk_usec = pf1->tv_usec;
-		const bool reordered = pk_ack_nr == conn->window_ack_nr && pk_usec != conn->window_usec
-			&& (uint32)(conn->window_usec - pk_usec) <= WINDOW_REORDER_USEC;
-		const bool current = pk_flags == ST_STATE
-			? (newer_ack && !reordered) || keepalive
-			: !overtaken && !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
-				&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
-		if (current) {
-			// The window probe is due this long after the window falls below a full packet. An ACK
-			// of a packet puts it off whatever the window: ack_packet() below may raise the packet
-			// size above it. A small window that repeats does not: a peer that sends it with data
-			// of its own would hold ours for good.
-			if (acks > 0 || pf1->windowsize == 0 || conn->max_window_user >= conn->get_packet_size())
-				conn->zerowindow_time = conn->ctx->current_ms + WINDOW_PROBE_DELAY;
-			conn->window_probes = 0;
-			conn->max_window_user = pf1->windowsize;
-			conn->window_seq_nr = pk_seq_nr;
-			if (!keepalive)
-				conn->window_ack_nr = pk_ack_nr;
-			conn->window_usec = pk_usec;
-		}
+		update_peer_window(conn, pf1, pk_seq_nr, pk_ack_nr, pk_flags, overtaken, acks);
 
 		// Respond to connect message
 		// Switch to CONNECTED state.
