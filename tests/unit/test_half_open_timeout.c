@@ -94,10 +94,7 @@ static void check_connected(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, ID, SYN_SEQ);
 	idle(c.ctx, TIMEOUT_MS / 2);
-	struct test_pkt data = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
-	data.data = (const byte *)"hello";
-	data.len = 5;
-	test_receive_pkt(c.ctx, peer, &data);
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq, "hello");
 	test_expect(test_read_len == 5, "connected %s: DATA connects", peer->name);
 	idle(c.ctx, 2 * TIMEOUT_MS);
 	test_expect(test_error < 0 && !test_last_mtu("TIMEOUT").seen, "connected %s: no timeout while idle (%d)",

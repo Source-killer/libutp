@@ -33,21 +33,6 @@ static struct test_conn reuse_c;
 static byte reuse_buf[TEST_HEADER + 5]; // the application's one receive buffer
 static int reused;
 
-static void put16(byte *p, uint32 v) { p[0] = (byte)(v >> 8); p[1] = (byte)v; }
-static void put32(byte *p, uint32 v) { put16(p, v >> 16); put16(p + 2, v); }
-
-static void put_header(const struct test_pkt *p)
-{
-	reuse_buf[0] = (byte)(p->type << 4 | 1);
-	reuse_buf[1] = 0;
-	put16(reuse_buf + 2, p->conn_id);
-	put32(reuse_buf + 4, p->tv_usec);
-	put32(reuse_buf + 8, p->reply_micro);
-	put32(reuse_buf + 12, p->window);
-	put16(reuse_buf + 16, p->seq_nr);
-	put16(reuse_buf + 18, p->ack_nr);
-}
-
 // From a callback of the first packet: DATA past a missing packet, in the same buffer.
 static void receive_in_callback(utp_socket *s, int state)
 {
@@ -55,7 +40,7 @@ static void receive_in_callback(utp_socket *s, int state)
 	(void)state;
 	if (reused++) return;
 	struct test_pkt p = test_conn_pkt(&reuse_c, TEST_ST_DATA, (uint16)(reuse_c.peer_seq + 1));
-	put_header(&p);
+	test_put_header(reuse_buf, &p, 0);
 	memset(reuse_buf + TEST_HEADER, 'q', 5);
 	test_receive(reuse_c.ctx, reuse_c.peer, reuse_buf, TEST_HEADER + 5);
 }
@@ -71,7 +56,7 @@ static void check_reused_buffer(const struct test_peer *peer)
 	// a STATE that acks the first packet, and so makes the socket writable
 	struct test_pkt p = test_conn_pkt(&reuse_c, TEST_ST_STATE, reuse_c.peer_seq);
 	p.ack_nr = first;
-	put_header(&p);
+	test_put_header(reuse_buf, &p, 0);
 	reused = 0;
 	test_on_state = receive_in_callback;
 	test_receive(reuse_c.ctx, reuse_c.peer, reuse_buf, TEST_HEADER);

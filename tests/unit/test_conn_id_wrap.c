@@ -21,10 +21,7 @@ static void check_accept(const struct test_peer *peer)
 		"accept %s: the SYN again is answered again (%zu sent, %d accepted)", peer->name, test_sent_count,
 		test_accept_count);
 
-	struct test_pkt data = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
-	data.data = (const byte *)"hello";
-	data.len = 5;
-	test_receive_pkt(c.ctx, peer, &data);
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq, "hello");
 	test_expect(test_read_len == 5, "accept %s: DATA on id 0 is read (%zu bytes)", peer->name, test_read_len);
 	utp_issue_deferred_acks(c.ctx);
 	test_expect(test_type_of(test_sent) == TEST_ST_STATE && test_conn_id_of(test_sent) == 0xffff

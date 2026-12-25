@@ -31,6 +31,15 @@ static struct test_conn grown_full_window(const struct test_peer *peer, int roun
 	return c;
 }
 
+// grown_full_window() after 2 rounds, checked to be 6..24 packets, and 10 ms later.
+static struct test_conn checked_full_window(const struct test_peer *peer, uint16 *first, size_t *n)
+{
+	struct test_conn c = grown_full_window(peer, 2, first, n);
+	test_expect(*n >= 6 && *n <= 24, "%s: %zu packets in flight (want 6..24)", peer->name, *n);
+	test_now_ms += 10;
+	return c;
+}
+
 static struct test_conn full_window(const struct test_peer *peer, uint16 *first, size_t *n)
 {
 	return grown_full_window(peer, 4, first, n);
@@ -179,10 +188,7 @@ static void check_resend_lost_again(const struct test_peer *peer)
 {
 	uint16 first;
 	size_t n;
-	struct test_conn c = grown_full_window(peer, 2, &first, &n);
-	test_expect(n >= 6 && n <= 24, "%s: %zu packets in flight (want 6..24)", peer->name, n);
-
-	test_now_ms += 10;
+	struct test_conn c = checked_full_window(peer, &first, &n);
 	test_conn_sack_lost(&c, first);
 	utp_socket_stats const *st = utp_get_stats(c.s);
 	test_expect(st->loss_cuts == 1 && test_seq_of(test_sent) == first,
@@ -245,10 +251,7 @@ static void check_held_clock_batch(const struct test_peer *peer, int lose_resend
 	size_t const payload = peer_payload(peer);
 	uint16 first;
 	size_t n;
-	struct test_conn c = grown_full_window(peer, 2, &first, &n);
-	test_expect(n >= 6 && n <= 24, "%s: %zu packets in flight (want 6..24)", peer->name, n);
-
-	test_now_ms += 10;
+	struct test_conn c = checked_full_window(peer, &first, &n);
 	test_expect(utp_context_hold_time(c.ctx) == 1, "%s: hold clock for batch", peer->name);
 
 	// Packet #1 in the held batch: ACKs `first`, opens the window, and UTP_STATE_WRITABLE writes `p_new` at T.

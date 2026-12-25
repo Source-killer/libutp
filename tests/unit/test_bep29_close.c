@@ -11,14 +11,6 @@
 
 enum { ID = 0x2000, MTU = 576, SYN_SEQ = 0x1001 };
 
-static void send_seq(struct test_conn *c, int type, uint16 seq, const char *data)
-{
-	struct test_pkt p = test_conn_pkt(c, type, seq);
-	p.data = (const byte *)data;
-	p.len = data ? strlen(data) : 0;
-	test_receive_pkt(c->ctx, c->peer, &p);
-}
-
 static int read_is(const char *want)
 {
 	return test_read_len == strlen(want) && memcmp(test_read, want, test_read_len) == 0;
@@ -29,7 +21,7 @@ static int read_is(const char *want)
 static void check_fin(const struct test_peer *peer, int ext)
 {
 	struct test_conn c = test_accept(peer, ID, 1000);
-	send_seq(&c, TEST_ST_DATA, 1001, "abc");
+	test_send_str(&c, TEST_ST_DATA, 1001, "abc");
 	size_t const before = test_sent_count;
 	struct test_pkt fin = test_conn_pkt(&c, TEST_ST_FIN, 1002);
 	fin.ext = ext;
@@ -37,7 +29,7 @@ static void check_fin(const struct test_peer *peer, int ext)
 	test_expect(read_is("abc") && test_on_eof == 1, "fin %s, extension %d: data read, then EOF", peer->name, ext);
 	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE
 		&& test_ack_of(test_sent) == 1002, "fin %s, extension %d: the FIN is acked at once", peer->name, ext);
-	send_seq(&c, TEST_ST_DATA, 1003, "late");
+	test_send_str(&c, TEST_ST_DATA, 1003, "late");
 	test_expect(read_is("abc"), "fin %s, extension %d: DATA after EOF is dropped", peer->name, ext);
 	utp_destroy(c.ctx);
 }
@@ -46,16 +38,16 @@ static void check_fin(const struct test_peer *peer, int ext)
 static void check_fin_out_of_order(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, ID, 1000);
-	send_seq(&c, TEST_ST_DATA, 1001, "ab");
-	send_seq(&c, TEST_ST_FIN, 1003, NULL);
-	send_seq(&c, TEST_ST_DATA, 1004, "past");
+	test_send_str(&c, TEST_ST_DATA, 1001, "ab");
+	test_send_str(&c, TEST_ST_FIN, 1003, NULL);
+	test_send_str(&c, TEST_ST_DATA, 1004, "past");
 	test_expect(read_is("ab") && test_on_eof == 0, "fin out of order %s: no EOF while 1002 is missing",
 		peer->name);
 	// held: the FIN alone, bit 0 of the selective ACK (ack_nr + 2)
 	utp_issue_deferred_acks(c.ctx);
 	test_expect(test_ack_of(test_sent) == 1001 && test_sent[1] == 1 && test_be32(test_sent + TEST_HEADER + 2) == 0x01000000,
 		"fin out of order %s: 1004, past the FIN, is not held", peer->name);
-	send_seq(&c, TEST_ST_DATA, 1002, "cd");
+	test_send_str(&c, TEST_ST_DATA, 1002, "cd");
 	test_expect(read_is("abcd") && test_on_eof == 1, "fin out of order %s: 1002 read, then EOF; 1004 dropped",
 		peer->name);
 	utp_destroy(c.ctx);
@@ -65,24 +57,24 @@ static void check_fin_out_of_order(const struct test_peer *peer)
 static void check_fin_wrap(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, ID, 0xfffc);
-	send_seq(&c, TEST_ST_DATA, 0xfffd, "ab");
-	send_seq(&c, TEST_ST_FIN, 0x0000, NULL);
-	send_seq(&c, TEST_ST_DATA, 0xffff, "ef");
+	test_send_str(&c, TEST_ST_DATA, 0xfffd, "ab");
+	test_send_str(&c, TEST_ST_FIN, 0x0000, NULL);
+	test_send_str(&c, TEST_ST_DATA, 0xffff, "ef");
 	utp_issue_deferred_acks(c.ctx);
 	test_expect(test_on_eof == 0 && test_ack_of(test_sent) == 0xfffd && test_sent[1] == 1 && test_be32(test_sent + TEST_HEADER + 2) == 0x03000000,
 		"fin wrap %s: no EOF, and 0xffff, before the FIN at 0, is held", peer->name);
-	send_seq(&c, TEST_ST_DATA, 0xfffe, "cd");
+	test_send_str(&c, TEST_ST_DATA, 0xfffe, "cd");
 	test_expect(read_is("abcdef") && test_on_eof == 1, "fin wrap %s: 0xfffe read, then 0xffff, then EOF", peer->name);
 	utp_destroy(c.ctx);
 
 	c = test_accept(peer, ID, 0xfffc);
-	send_seq(&c, TEST_ST_DATA, 0xfffd, "ab");
-	send_seq(&c, TEST_ST_FIN, 0xffff, NULL);
-	send_seq(&c, TEST_ST_DATA, 0x0000, "past");
+	test_send_str(&c, TEST_ST_DATA, 0xfffd, "ab");
+	test_send_str(&c, TEST_ST_FIN, 0xffff, NULL);
+	test_send_str(&c, TEST_ST_DATA, 0x0000, "past");
 	utp_issue_deferred_acks(c.ctx);
 	test_expect(test_ack_of(test_sent) == 0xfffd && test_sent[1] == 1 && test_be32(test_sent + TEST_HEADER + 2) == 0x01000000,
 		"fin wrap %s: 0, past the FIN at 0xffff, is not held", peer->name);
-	send_seq(&c, TEST_ST_DATA, 0xfffe, "cd");
+	test_send_str(&c, TEST_ST_DATA, 0xfffe, "cd");
 	test_expect(read_is("abcd") && test_on_eof == 1, "fin wrap %s: 0xfffe read, then EOF", peer->name);
 	utp_destroy(c.ctx);
 }
@@ -91,8 +83,8 @@ static void check_fin_wrap(const struct test_peer *peer)
 static void check_close_after_fin(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, ID, 1000);
-	send_seq(&c, TEST_ST_DATA, 1001, "ab");
-	send_seq(&c, TEST_ST_FIN, 1002, NULL);
+	test_send_str(&c, TEST_ST_DATA, 1001, "ab");
+	test_send_str(&c, TEST_ST_FIN, 1002, NULL);
 	utp_issue_deferred_acks(c.ctx);
 	size_t const before = test_sent_count;
 	utp_close(c.s);
@@ -157,7 +149,7 @@ static void check_fin_acks_fin(const struct test_peer *peer, const char *payload
 	const char *const what = payload ? "FIN with a payload acks FIN" : "FIN acks FIN";
 	struct test_conn c = closed_conn(peer);
 	size_t const before = test_sent_count;
-	send_seq(&c, TEST_ST_FIN, c.peer_seq, payload);
+	test_send_str(&c, TEST_ST_FIN, c.peer_seq, payload);
 	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE
 		&& test_ack_of(test_sent) == c.peer_seq, "%s %s: acked at once", what, peer->name);
 	expect_gone(&c, what);
@@ -167,7 +159,7 @@ static void check_fin_acks_fin(const struct test_peer *peer, const char *payload
 static void check_data_acks_fin(const struct test_peer *peer)
 {
 	struct test_conn c = closed_conn(peer);
-	send_seq(&c, TEST_ST_DATA, c.peer_seq, "ab");
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq, "ab");
 	utp_issue_deferred_acks(c.ctx);
 	test_expect(test_type_of(test_sent) == TEST_ST_STATE && test_ack_of(test_sent) == c.peer_seq,
 		"DATA acks FIN %s: acked", peer->name);
@@ -182,10 +174,10 @@ static void check_data_before_held_fin_acks_fin(const struct test_peer *peer)
 	uint16 const our_fin = c.peer_ack;
 	uint16 const fin = (uint16)(c.peer_seq + 1);
 	c.peer_ack = (uint16)(our_fin - 1);
-	send_seq(&c, TEST_ST_FIN, fin, NULL);
+	test_send_str(&c, TEST_ST_FIN, fin, NULL);
 	c.peer_ack = our_fin;
 	size_t const before = test_sent_count;
-	send_seq(&c, TEST_ST_DATA, c.peer_seq, "ab");
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq, "ab");
 	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE
 		&& test_ack_of(test_sent) == fin,
 		"DATA before a held FIN acks FIN %s: the held FIN is acked at once", peer->name);
@@ -201,14 +193,14 @@ static void check_early_fin_acks_fin(const struct test_peer *peer, int arrives)
 		? "early FIN acks FIN, then DATA" : "early FIN acks FIN, no DATA";
 	struct test_conn c = closed_conn(peer);
 	uint16 const fin = (uint16)(c.peer_seq + 1);
-	send_seq(&c, TEST_ST_FIN, fin, NULL);
+	test_send_str(&c, TEST_ST_FIN, fin, NULL);
 	utp_issue_deferred_acks(c.ctx);
 	test_expect(test_type_of(test_sent) == TEST_ST_STATE
 		&& test_ack_of(test_sent) == (uint16)(fin - 2)
 		&& test_sent[1] == 1 && test_be32(test_sent + TEST_HEADER + 2) == 0x01000000,
 		"%s %s: a selective ACK of the FIN", what, peer->name);
 	if (arrives) {
-		send_seq(&c, TEST_ST_DATA, c.peer_seq, "ab");
+		test_send_str(&c, TEST_ST_DATA, c.peer_seq, "ab");
 		test_expect(test_type_of(test_sent) == TEST_ST_STATE && test_ack_of(test_sent) == fin,
 			"%s %s: the FIN is acked", what, peer->name);
 	}
@@ -220,13 +212,13 @@ static void check_early_fin_acks_fin(const struct test_peer *peer, int arrives)
 static void check_error_after_fins(const struct test_peer *peer, int icmp)
 {
 	struct test_conn c = closed_conn(peer);
-	send_seq(&c, TEST_ST_FIN, c.peer_seq, NULL);
+	test_send_str(&c, TEST_ST_FIN, c.peer_seq, NULL);
 	if (icmp)
 		test_expect(utp_process_icmp_error(c.ctx, test_sent, test_sent_len,
 			(const struct sockaddr *)&peer->ss, peer->len) == 1,
 			"ICMP error after both FINs %s: recognised", peer->name);
 	else
-		send_seq(&c, TEST_ST_RESET, (uint16)(c.peer_seq + 1), NULL);
+		test_send_str(&c, TEST_ST_RESET, (uint16)(c.peer_seq + 1), NULL);
 	expect_gone(&c, icmp ? "ICMP error after both FINs" : "RESET after both FINs");
 }
 

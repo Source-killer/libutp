@@ -165,6 +165,8 @@ struct test_pkt {
 };
 struct test_pkt test_pkt(int type, uint16 conn_id, uint16 seq_nr, uint16 ack_nr);
 void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const struct test_pkt *p);
+// The TEST_HEADER bytes of `p`'s header, with `ext` as the first extension's type.
+void test_put_header(byte *pkt, const struct test_pkt *p, int ext);
 
 // A packet's seq_nr.
 uint16 test_seq_of(const byte *pkt);
@@ -213,6 +215,9 @@ struct test_pkt test_conn_pkt(const struct test_conn *c, int type, uint16 seq);
 // sizeof test_data. This does not advance c->peer_seq, and libutp drops a
 // test_conn_ack() as old once it has read the DATA of that number.
 void test_send_seq(struct test_conn *c, uint16 seq, size_t len);
+// The peer sends a packet of `type` numbered `seq`, with the string `data` as
+// its payload; NULL for none.
+void test_send_str(struct test_conn *c, int type, uint16 seq, const char *data);
 // A STATE packet from the peer that acks up to `ack_nr` and selectively
 // acks `sack` (4 bytes of bits, 0 for none).
 void test_conn_sack(struct test_conn *c, uint16 ack_nr, uint32 sack);

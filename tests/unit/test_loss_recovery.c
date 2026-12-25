@@ -80,6 +80,14 @@ static void check_selective_ack(void)
 	utp_destroy(c.ctx);
 }
 
+// `ms` later, the timeout check resends `seq`, as the `sent`th packet.
+static void expect_resend(struct test_conn *c, uint64 ms, size_t sent, uint16 seq, const char *what)
+{
+	test_now_ms += ms;
+	utp_check_timeouts(c->ctx);
+	test_expect(test_sent_count == sent && test_seq_of(test_sent) == seq, "%s", what);
+}
+
 // `timeouts`: how many timeouts the spike lasts.
 static void check_spurious_timeout(int repeat_sack, int timeouts)
 {
@@ -98,20 +106,10 @@ static void check_spurious_timeout(int repeat_sack, int timeouts)
 	}
 
 	size_t const before = test_sent_count;
-	test_now_ms += 300;
-	utp_check_timeouts(c.ctx);
-	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == first,
-		"tail loss probe resends the first packet");
-	test_now_ms += 300;
-	utp_check_timeouts(c.ctx);
-	test_expect(test_sent_count == before + 2 && test_seq_of(test_sent) == first,
-		"timeout retransmits the first packet");
-	if (timeouts > 1) {
-		test_now_ms += 600; // the backed-off timeout
-		utp_check_timeouts(c.ctx);
-		test_expect(test_sent_count == before + 3 && test_seq_of(test_sent) == first,
-			"second timeout retransmits the first packet");
-	}
+	expect_resend(&c, 300, before + 1, first, "tail loss probe resends the first packet");
+	expect_resend(&c, 300, before + 2, first, "timeout retransmits the first packet");
+	if (timeouts > 1) // after the backed-off timeout
+		expect_resend(&c, 600, before + 3, first, "second timeout retransmits the first packet");
 	if (repeat_sack)
 		test_conn_sack(&c, prior_ack, sack);
 
@@ -141,15 +139,10 @@ static void check_probe_then_timeout(void)
 	uint16 const first = send_two(&c);
 
 	size_t const before = test_sent_count;
-	test_now_ms += 100;
-	utp_check_timeouts(c.ctx);
+	expect_resend(&c, 100, before + 1, first, "tail loss probe resends the first packet");
 	uint64 const probe_sent_ms = test_now_ms;
-	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == first,
-		"tail loss probe resends the first packet");
-	test_now_ms += 300; // The probe restarted the 250 ms timeout.
-	utp_check_timeouts(c.ctx);
-	test_expect(test_sent_count == before + 2 && test_seq_of(test_sent) == first,
-		"timeout resends the first packet");
+	// The probe restarted the 250 ms timeout.
+	expect_resend(&c, 300, before + 2, first, "timeout resends the first packet");
 
 	test_now_ms += 1; // Soon after the timeout's resend, but a round trip after the probe.
 	// The probe arrived just now: the peer's reply_micro is its delay since we sent it.

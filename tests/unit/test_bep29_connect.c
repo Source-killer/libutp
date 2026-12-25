@@ -108,10 +108,7 @@ static void check_repeated_syn(const struct test_peer *peer)
 	test_receive_pkt(c.ctx, peer, &other);
 	test_expect(test_sent_count == sent, "repeated syn %s: a SYN with another seq_nr is not answered", peer->name);
 
-	struct test_pkt data = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
-	data.data = (const byte *)"hello";
-	data.len = 5;
-	test_receive_pkt(c.ctx, peer, &data);
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq, "hello");
 	test_expect(test_read_len == 5, "repeated syn %s: DATA connects", peer->name);
 	test_receive_pkt(c.ctx, peer, &syn);
 	test_expect(test_sent_count == sent, "repeated syn %s: the SYN after DATA is not answered", peer->name);
@@ -138,10 +135,7 @@ static void check_repeated_syn_limit(const struct test_peer *peer)
 	test_expect(test_sent_count == 1 + 4, "repeated syn limit %s: 4 more SYN-ACKs, got %zu", peer->name,
 		test_sent_count - 1);
 
-	struct test_pkt data = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
-	data.data = (const byte *)"hello";
-	data.len = 5;
-	test_receive_pkt(c.ctx, peer, &data);
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq, "hello");
 	(void)utp_write(c.s, test_data, 10);
 	uint16 const seq = test_seq_of(test_sent);
 	test_now_ms += 5000;
