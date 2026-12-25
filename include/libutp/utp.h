@@ -244,7 +244,7 @@ enum {
 typedef struct {
 	const byte *buffer;			// our packet's UDP payload, as the report quotes it
 	size_t len;
-	const struct sockaddr *to;	// our packet's destination
+	const struct sockaddr *to;	// our packet's destination; link-local IPv6 with its scope ID
 	socklen_t tolen;
 	const struct sockaddr *offender;	// the report's sender (Linux: SO_EE_OFFENDER); NULL or
 									// an address not AF_INET or AF_INET6 if unknown
@@ -314,6 +314,8 @@ void*			utp_set_userdata				(utp_socket *s, void *userdata);
 void*			utp_get_userdata				(utp_socket *s);
 int				utp_setsockopt					(utp_socket *s, int opt, int val);
 int				utp_getsockopt					(utp_socket *s, int opt);
+// A link-local IPv6 peer needs its sin6_scope_id, the one recvfrom() reports for its packets:
+// libutp tells such peers apart by it.
 int				utp_connect						(utp_socket *s, const struct sockaddr *to, socklen_t tolen);
 // Writing. Each socket writes one way, chosen before its first write. Both send the same bytes
 // on the wire and resend lost packets the same way; they differ in who keeps the bytes until the
