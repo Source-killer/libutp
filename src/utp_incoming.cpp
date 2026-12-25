@@ -435,20 +435,21 @@ static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const
 	const bool newer_ack = !wrapping_compare_less(pk_ack_nr, conn->window_ack_nr, ACK_NR_MASK);
 	// A keepalive acks one packet less than the peer has (send_keep_alive()). Once the peer
 	// has acked all we sent, it may be the only packet that tells us a window too small for
-	// one packet has opened, and an older ACK one behind it can be larger only by the last
-	// packet we sent. Take its window, but keep window_ack_nr.
+	// one packet has opened. Take its window, but keep window_ack_nr.
 	const bool keepalive = pk_flags == ST_STATE && !newer_ack
 		&& conn->cur_window_packets == 0
 		&& pk_ack_nr == ((conn->seq_nr - 2) & ACK_NR_MASK);
 	// ACKs with the same ack_nr are not ordered by it: while the peer waits for a hole to
 	// fill, its SACKs share one ack_nr and its window shrinks, and the network can swap two
-	// of them. A packet's timestamp is when it was last sent, so skip an ACK-only packet a
-	// little older than the packet the window came from (WINDOW_REORDER_USEC).
+	// of them. Nor does ack_nr tell a keepalive from an older ACK that the network reordered.
+	// A packet's timestamp is when it was last sent, so skip such an ACK-only packet a little
+	// older than the packet the window came from (WINDOW_REORDER_USEC).
 	const uint32 pk_usec = pf1->tv_usec;
-	const bool reordered = pk_ack_nr == conn->window_ack_nr && pk_usec != conn->window_usec
+	const bool reordered = (pk_ack_nr == conn->window_ack_nr || keepalive)
+		&& pk_usec != conn->window_usec
 		&& (uint32)(conn->window_usec - pk_usec) <= WINDOW_REORDER_USEC;
 	const bool current = pk_flags == ST_STATE
-		? (newer_ack && !reordered) || keepalive
+		? (newer_ack || keepalive) && !reordered
 		: !overtaken && !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
 			&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
 	if (current) {
