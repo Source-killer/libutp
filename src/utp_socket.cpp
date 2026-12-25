@@ -125,6 +125,8 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->state					= CS_UNINITIALIZED;
 	conn->ctx					= ctx;
 	conn->userdata				= NULL;
+	// the log of a socket that is closed before utp_connect() prints it
+	conn->conn_id_recv			= 0;
 	conn->reorder_count			= 0;
 	conn->reorder_bytes			= 0;
 	conn->duplicate_ack			= 0;
@@ -406,14 +408,18 @@ void utp_close(UTPSocket *conn)
 	assert(conn);
 	if (!conn) return;
 
-	assert(conn->state != CS_UNINITIALIZED
-		&& conn->state != CS_DESTROY_DELAY
+	assert(conn->state != CS_DESTROY_DELAY
 		&& conn->state != CS_FIN_SENT
 		&& conn->state != CS_DESTROY);
 
 	UTP_DEBUG_LOG(conn->log, "UTP_Close in state:%s", statenames[conn->state]);
 
 	switch(conn->state) {
+	case CS_UNINITIALIZED:
+		// not in utp_sockets, so utp_check_timeouts() cannot free it
+		delete conn;
+		break;
+
 	case CS_CONNECTED:
 	case CS_CONNECTED_FULL:
 		utp_update_clock(conn->ctx);
