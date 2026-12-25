@@ -87,6 +87,7 @@ add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     src/utp_timeout.cpp
     src/utp_utils.cpp
     src/utp_utils.h
+    src/utp_write.cpp
     ${LIBUTP_ADD_SOURCES})
 
 if(NOT LIBUTP_STANDALONE_BUILD)

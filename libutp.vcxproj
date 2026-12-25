@@ -61,6 +61,7 @@
     <ClCompile Include="src\utp_send.cpp" />
     <ClCompile Include="src\utp_timeout.cpp" />
     <ClCompile Include="src\utp_utils.cpp" />
+    <ClCompile Include="src\utp_write.cpp" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{5984D5CD-6ADD-4EB7-82E7-A555888FBBBD}</ProjectGuid>
