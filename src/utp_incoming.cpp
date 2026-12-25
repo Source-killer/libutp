@@ -475,6 +475,40 @@ static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const
 	}
 }
 
+// Returns true if this packet completes a connection we opened.
+static bool complete_connect(UTPSocket *conn, const uint16 pk_ack_nr, const uint8 pk_flags)
+{
+	bool connected = false;
+
+	// Respond to connect message
+	// Switch to CONNECTED state.
+	// If this is an ack and we're in still handshaking
+	// transition over to the connected state.
+
+	// Incoming connection completion: the peer's first DATA, or its FIN if it
+	// closes before sending any. The SYN's source address may be spoofed, so the
+	// FIN must ack our SYN-ACK; the ack_nr check in utp_process_incoming() lets through a few older ones.
+	if (conn->state == CS_SYN_RECV && (pk_flags == ST_DATA
+		|| (pk_flags == ST_FIN && pk_ack_nr == ((conn->seq_nr - 1) & ACK_NR_MASK)))) {
+		conn->state = CS_CONNECTED;
+		conn->max_window = conn->initial_window();
+		// it counted the SYN-ACKs resent
+		conn->retransmit_count = 0;
+		conn->timeout_resent = false;
+		// clear the half-open timeout: the first packet written starts the retransmit timeout
+		conn->rto_timeout = 0;
+	}
+
+	// Outgoing connection completion
+	if (pk_flags == ST_STATE && conn->state == CS_SYN_SENT)	{
+		conn->state = CS_CONNECTED;
+		conn->max_window = conn->initial_window();
+		connected = true;
+	}
+
+	return connected;
+}
+
 // Process an incoming packet
 // syn is true if this is the first packet received. It will cut off parsing
 // as soon as the header is done
@@ -653,31 +687,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	if (acks <= conn->cur_window_packets) {
 		update_peer_window(conn, pf1, pk_seq_nr, pk_ack_nr, pk_flags, overtaken, acks);
 
-		// Respond to connect message
-		// Switch to CONNECTED state.
-		// If this is an ack and we're in still handshaking
-		// transition over to the connected state.
-
-		// Incoming connection completion: the peer's first DATA, or its FIN if it
-		// closes before sending any. The SYN's source address may be spoofed, so the
-		// FIN must ack our SYN-ACK; the check above lets through a few older ack_nr.
-		if (conn->state == CS_SYN_RECV && (pk_flags == ST_DATA
-			|| (pk_flags == ST_FIN && pk_ack_nr == ((conn->seq_nr - 1) & ACK_NR_MASK)))) {
-			conn->state = CS_CONNECTED;
-			conn->max_window = conn->initial_window();
-			// it counted the SYN-ACKs resent
-			conn->retransmit_count = 0;
-			conn->timeout_resent = false;
-			// clear the half-open timeout: the first packet written starts the retransmit timeout
-			conn->rto_timeout = 0;
-		}
-
-		// Outgoing connection completion
-		if (pk_flags == ST_STATE && conn->state == CS_SYN_SENT)	{
-			conn->state = CS_CONNECTED;
-			conn->max_window = conn->initial_window();
-			connected = true;
-		}
+		connected = complete_connect(conn, pk_ack_nr, pk_flags);
 
 		ack_sent_packets(conn, pf1, pk_ack_nr, time, acks, credit);
 	}
