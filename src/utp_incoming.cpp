@@ -509,6 +509,163 @@ static bool complete_connect(UTPSocket *conn, const uint16 pk_ack_nr, const uint
 	return connected;
 }
 
+// Delivers an in-order packet, and what waited for it in the reorder buffer.
+static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len)
+{
+	size_t count = len;
+	if (count > 0 && conn->state != CS_FIN_SENT) {
+
+		#if UTP_DEBUG_LOGGING
+		conn->log(UTP_LOG_DEBUG, "Got Data len:%u (rb:%u)", (uint)count, (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
+		#endif
+
+		// Post bytes to the upper layer
+		conn->deliver_payload(data, count);
+	}
+	conn->ack_nr++;
+
+	// Check if the next packet has been received too, but waiting
+	// in the reorder buffer.
+	for (;;) {
+
+		if (conn->got_fin && conn->eof_pkt == conn->ack_nr) {
+			// Nothing past eof_pkt is delivered. The FIN dropped what was held past
+			// it, and later out-of-order packets are rejected, so only a callback
+			// that re-entered utp_process_udp() can have left an entry.
+			conn->clear_reorder_buffer();
+
+			// on_read may have closed or aborted the connection: then no EOF follows
+			if (conn->state == CS_CONNECTED || conn->state == CS_CONNECTED_FULL) {
+				conn->state = CS_GOT_FIN;
+				conn->rto_timeout = conn->ctx->current_ms + std::min<uint>(conn->rto * 3, 60);
+
+
+				#if UTP_DEBUG_LOGGING
+				conn->log(UTP_LOG_DEBUG, "Posting EOF");
+				#endif
+
+				utp_call_on_state_change(conn->ctx, conn, UTP_STATE_EOF);
+			}
+
+			// if the other end wants to close, ack, at the time after
+			// the callbacks so far (delay sample, read, EOF)
+			utp_update_clock(conn->ctx, conn);
+			conn->send_ack();
+		}
+
+		// Quick get-out in case there is nothing to reorder
+		if (conn->reorder_count == 0)
+			break;
+
+		// Check if there are additional buffers in the reorder buffers
+		// that need delivery.
+		byte *const pp = (byte*)conn->take_reorder_entry(conn->ack_nr + 1);
+		if (pp == NULL)
+			break;
+		count = *(uint*)pp;
+		if (count > 0 && conn->state != CS_FIN_SENT) {
+			// Pass the bytes to the upper layer
+			conn->deliver_payload(pp + sizeof(uint), count);
+		}
+		conn->ack_nr++;
+
+		// Free the element from the reorder buffer
+		free_inbuf_entry(pp);
+	}
+
+	// a packet flush_packets() sends carries the ACK (send_packet())
+	conn->schedule_ack();
+	// on_read and on_state_change above may have closed the socket
+	if (conn->state != CS_DESTROY) conn->flush_packets();
+	conn->notify_writable();
+}
+
+// Getting an out of order packet.
+// The packet needs to be remembered and rearranged later.
+// Returns len if it keeps the packet, and 0 if it drops it.
+static size_t hold_out_of_order(UTPSocket *conn, const uint16 pk_seq_nr, const uint seqnr, const byte *data,
+	const size_t len)
+{
+	// if we have received a FIN packet, and the EOF-sequence number
+	// is lower than the sequence number of the packet we just received
+	// something is wrong.
+	if (conn->got_fin && wrapping_compare_less(conn->eof_pkt, pk_seq_nr, SEQ_NR_MASK)) {
+
+		#if UTP_DEBUG_LOGGING
+		conn->log(UTP_LOG_DEBUG, "Got an invalid packet sequence number, past EOF "
+			"reorder_count:%u len:%u (rb:%u)",
+			conn->reorder_count, (uint)len, (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
+		#endif
+		return 0;
+	}
+
+	// we need to grow the circle buffer before we
+	// check if the packet is already in here, so that
+	// we don't end up looking at an older packet (since
+	// the indices wraps around).
+	// The peer sets seqnr: the REORDER_BUFFER_MAX_SIZE check in receive_payload() limits the growth.
+	conn->inbuf.ensure_size(pk_seq_nr + 1, seqnr + 1);
+
+	// Has this packet already been received? (i.e. a duplicate)
+	// If that is the case, just discard it.
+	if (conn->inbuf.get(pk_seq_nr) != NULL) {
+		++conn->_stats.nduprecv;
+
+		return 0;
+	}
+
+	// In CS_FIN_SENT nothing more is read, so track only the sequence number.
+	const size_t held = conn->state == CS_FIN_SENT ? 0 : len;
+
+	// Drop a payload past the cap without SACKing it, so the peer resends it.
+	if (held > 0 && conn->reorder_bytes + held > conn->reorder_cap()) {
+
+		#if UTP_DEBUG_LOGGING
+		conn->log(UTP_LOG_DEBUG, "Got out of order data past reorder buffer cap "
+			"reorder_count:%u reorder_bytes:%u len:%u", conn->reorder_count,
+			(uint)conn->reorder_bytes, (uint)held);
+		#endif
+		conn->schedule_ack();
+		return 0;
+	}
+
+	// Allocate memory to fit the packet that needs to re-ordered, or store
+	// the empty sentinel when no payload bytes need to be kept.
+	void *mem = &reorder_empty_marker;
+	if (held > 0) {
+		byte *const buf = (byte*)malloc(held + sizeof(uint));
+		if (buf == NULL) {
+			conn->schedule_ack();
+			return 0;
+		}
+		*(uint*)buf = (uint)held;
+		memcpy(buf + sizeof(uint), data, held);
+		mem = buf;
+	}
+
+	// Insert into reorder buffer and increment the count
+	// of # of packets to be reordered.
+	// we add one to seqnr in order to leave the last
+	// entry empty, that way the assert in send_state
+	// is valid. we have to add one to seqnr too, in order
+	// to make the circular buffer grow around the correct
+	// point (which is conn->ack_nr + 1).
+	assert(conn->inbuf.get(pk_seq_nr) == NULL);
+	assert((pk_seq_nr & conn->inbuf.mask) != ((conn->ack_nr+1) & conn->inbuf.mask));
+	conn->inbuf.put(pk_seq_nr, mem);
+	conn->reorder_count++;
+	conn->reorder_bytes += held;
+
+	#if UTP_DEBUG_LOGGING
+	conn->log(UTP_LOG_DEBUG, "Got out of order data reorder_count:%u len:%u (rb:%u)",
+		conn->reorder_count, (uint)held, (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
+	#endif
+
+	conn->schedule_ack();
+
+	return len;
+}
+
 static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uint8 pk_flags,
 	const uint seqnr, const byte *data, const byte *packet_end)
 {
@@ -546,157 +703,10 @@ static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uin
 		conn->drop_reorder_past_eof();
 	}
 
-	// Getting an in-order packet?
-	if (seqnr == 0) {
-		size_t count = packet_end - data;
-		if (count > 0 && conn->state != CS_FIN_SENT) {
-
-			#if UTP_DEBUG_LOGGING
-			conn->log(UTP_LOG_DEBUG, "Got Data len:%u (rb:%u)", (uint)count, (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
-			#endif
-
-			// Post bytes to the upper layer
-			conn->deliver_payload(data, count);
-		}
-		conn->ack_nr++;
-
-		// Check if the next packet has been received too, but waiting
-		// in the reorder buffer.
-		for (;;) {
-
-			if (conn->got_fin && conn->eof_pkt == conn->ack_nr) {
-				// Nothing past eof_pkt is delivered. The FIN dropped what was held past
-				// it, and later out-of-order packets are rejected, so only a callback
-				// that re-entered utp_process_udp() can have left an entry.
-				conn->clear_reorder_buffer();
-
-				// on_read may have closed or aborted the connection: then no EOF follows
-				if (conn->state == CS_CONNECTED || conn->state == CS_CONNECTED_FULL) {
-					conn->state = CS_GOT_FIN;
-					conn->rto_timeout = conn->ctx->current_ms + std::min<uint>(conn->rto * 3, 60);
-
-
-					#if UTP_DEBUG_LOGGING
-					conn->log(UTP_LOG_DEBUG, "Posting EOF");
-					#endif
-
-					utp_call_on_state_change(conn->ctx, conn, UTP_STATE_EOF);
-				}
-
-				// if the other end wants to close, ack, at the time after
-				// the callbacks so far (delay sample, read, EOF)
-				utp_update_clock(conn->ctx, conn);
-				conn->send_ack();
-			}
-
-			// Quick get-out in case there is nothing to reorder
-			if (conn->reorder_count == 0)
-				break;
-
-			// Check if there are additional buffers in the reorder buffers
-			// that need delivery.
-			byte *const pp = (byte*)conn->take_reorder_entry(conn->ack_nr + 1);
-			if (pp == NULL)
-				break;
-			count = *(uint*)pp;
-			if (count > 0 && conn->state != CS_FIN_SENT) {
-				// Pass the bytes to the upper layer
-				conn->deliver_payload(pp + sizeof(uint), count);
-			}
-			conn->ack_nr++;
-
-			// Free the element from the reorder buffer
-			free_inbuf_entry(pp);
-		}
-
-		// a packet flush_packets() sends carries the ACK (send_packet())
-		conn->schedule_ack();
-		// on_read and on_state_change above may have closed the socket
-		if (conn->state != CS_DESTROY) conn->flush_packets();
-		conn->notify_writable();
-	} else {
-		// Getting an out of order packet.
-		// The packet needs to be remembered and rearranged later.
-
-		// if we have received a FIN packet, and the EOF-sequence number
-		// is lower than the sequence number of the packet we just received
-		// something is wrong.
-		if (conn->got_fin && wrapping_compare_less(conn->eof_pkt, pk_seq_nr, SEQ_NR_MASK)) {
-
-			#if UTP_DEBUG_LOGGING
-			conn->log(UTP_LOG_DEBUG, "Got an invalid packet sequence number, past EOF "
-				"reorder_count:%u len:%u (rb:%u)",
-				conn->reorder_count, (uint)(packet_end - data), (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
-			#endif
-			return 0;
-		}
-
-		// we need to grow the circle buffer before we
-		// check if the packet is already in here, so that
-		// we don't end up looking at an older packet (since
-		// the indices wraps around).
-		// The peer sets seqnr: the REORDER_BUFFER_MAX_SIZE check above limits the growth.
-		conn->inbuf.ensure_size(pk_seq_nr + 1, seqnr + 1);
-
-		// Has this packet already been received? (i.e. a duplicate)
-		// If that is the case, just discard it.
-		if (conn->inbuf.get(pk_seq_nr) != NULL) {
-			++conn->_stats.nduprecv;
-
-			return 0;
-		}
-
-		// In CS_FIN_SENT nothing more is read, so track only the sequence number.
-		const size_t held = conn->state == CS_FIN_SENT ? 0 : (size_t)(packet_end - data);
-
-		// Drop a payload past the cap without SACKing it, so the peer resends it.
-		if (held > 0 && conn->reorder_bytes + held > conn->reorder_cap()) {
-
-			#if UTP_DEBUG_LOGGING
-			conn->log(UTP_LOG_DEBUG, "Got out of order data past reorder buffer cap "
-				"reorder_count:%u reorder_bytes:%u len:%u", conn->reorder_count,
-				(uint)conn->reorder_bytes, (uint)held);
-			#endif
-			conn->schedule_ack();
-			return 0;
-		}
-
-		// Allocate memory to fit the packet that needs to re-ordered, or store
-		// the empty sentinel when no payload bytes need to be kept.
-		void *mem = &reorder_empty_marker;
-		if (held > 0) {
-			byte *const buf = (byte*)malloc(held + sizeof(uint));
-			if (buf == NULL) {
-				conn->schedule_ack();
-				return 0;
-			}
-			*(uint*)buf = (uint)held;
-			memcpy(buf + sizeof(uint), data, held);
-			mem = buf;
-		}
-
-		// Insert into reorder buffer and increment the count
-		// of # of packets to be reordered.
-		// we add one to seqnr in order to leave the last
-		// entry empty, that way the assert in send_state
-		// is valid. we have to add one to seqnr too, in order
-		// to make the circular buffer grow around the correct
-		// point (which is conn->ack_nr + 1).
-		assert(conn->inbuf.get(pk_seq_nr) == NULL);
-		assert((pk_seq_nr & conn->inbuf.mask) != ((conn->ack_nr+1) & conn->inbuf.mask));
-		conn->inbuf.put(pk_seq_nr, mem);
-		conn->reorder_count++;
-		conn->reorder_bytes += held;
-
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "Got out of order data reorder_count:%u len:%u (rb:%u)",
-			conn->reorder_count, (uint)held, (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
-		#endif
-
-		conn->schedule_ack();
-	}
-
-	return (size_t)(packet_end - data);
+	const size_t len = (size_t)(packet_end - data);
+	if (seqnr != 0) return hold_out_of_order(conn, pk_seq_nr, seqnr, data, len);
+	deliver_in_order(conn, data, len);
+	return len;
 }
 
 // Process an incoming packet
