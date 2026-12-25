@@ -16,7 +16,8 @@ foreach(source IN LISTS LIBUTP_TEST_SOURCES)
     get_filename_component(name ${source} NAME_WE)
     add_executable(unit_${name} ${source})
     target_link_libraries(unit_${name} PRIVATE utp_unit_test)
-    add_test(NAME unit.${name} COMMAND unit_${name})
+    # Windows looks for a DLL in the working directory, so a shared build's tests run beside it.
+    add_test(NAME unit.${name} COMMAND unit_${name} WORKING_DIRECTORY $<TARGET_FILE_DIR:libutp>)
     # each test runs in well under a second: a hung one fails rather than holding up CI
     set_tests_properties(unit.${name} PROPERTIES TIMEOUT 30)
 endforeach()

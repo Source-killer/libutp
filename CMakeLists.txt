@@ -111,6 +111,7 @@ target_compile_definitions(libutp
     PRIVATE
         $<$<BOOL:${WIN32}>:_WINSOCK_DEPRECATED_NO_WARNINGS>
     PUBLIC
+        $<$<BOOL:${LIBUTP_SHARED}>:UTP_DLL>
         $<$<BOOL:${WIN32}>:WIN32>
         $<$<NOT:$<BOOL:${WIN32}>>:POSIX>)
 
@@ -159,10 +160,7 @@ if(LIBUTP_BUILD_PROGRAMS AND NOT MSVC)
     endif()
 endif()
 
-# A Windows DLL of libutp exports nothing (utp.h has no dllexport), so the tests have nothing to link to.
-if(LIBUTP_BUILD_TESTS AND WIN32 AND LIBUTP_SHARED)
-    message(STATUS "${PROJECT_NAME}: no tests for a shared build on Windows")
-elseif(LIBUTP_BUILD_TESTS)
+if(LIBUTP_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()

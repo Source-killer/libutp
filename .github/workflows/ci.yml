@@ -26,6 +26,7 @@ jobs:
           - { os: linux, arch: arm64, cmake: latest, runner: ubuntu-24.04-arm }
           - { os: windows, arch: x86, cmake: latest, runner: windows-latest, cmake_args: -A Win32 }
           - { os: windows, arch: x64, cmake: latest, runner: windows-latest, cmake_args: -A x64 }
+          - { os: windows, arch: x64 dll, cmake: latest, runner: windows-latest, cmake_args: -A x64 -DBUILD_SHARED_LIBS=ON }
           - { os: macos, arch: x64, cmake: latest, runner: macos-15-intel }
     steps:
       - name: Checkout
