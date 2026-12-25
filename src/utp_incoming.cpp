@@ -271,7 +271,8 @@ static void fast_timeout_retry(UTPSocket *conn, const int acks)
 	// Fast timeout-retry. Only an ACK of a packet of the timed-out flight moves it on. A
 	// duplicate ACK changes nothing here; let through, it would end the mode whenever
 	// fast_resend_seq_nr has moved past the oldest packet.
-	if (conn->fast_timeout && acks > 0) {
+	// An ended connection resends nothing (send_packet()), so it counts no resend either.
+	if (conn->fast_timeout && acks > 0 && conn->state < CS_RESET) {
 
 		#if UTP_DEBUG_LOGGING
 		conn->log(UTP_LOG_DEBUG, "Fast timeout %u,%u,%u?", (uint)conn->cur_window, conn->seq_nr - conn->timeout_seq_nr, conn->timeout_seq_nr);
