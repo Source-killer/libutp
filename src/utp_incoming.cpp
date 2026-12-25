@@ -77,6 +77,158 @@ static void utp_register_recv_packet(UTPSocket *conn, size_t len)
 }
 
 
+static void update_average_delay(UTPSocket *conn, const uint32 actual_delay)
+{
+	// this is keeping an average of the delay samples
+	// we've recevied within the last 5 seconds. We sum
+	// all the samples and increase the count in order to
+	// calculate the average every 5 seconds. The samples
+	// are based off of the average_delay_base to deal with
+	// wrapping counters.
+	if (conn->average_delay_base == 0) conn->average_delay_base = actual_delay;
+	int64 average_delay_sample = 0;
+	// distance walking from lhs to rhs, downwards
+	const uint32 dist_down = conn->average_delay_base - actual_delay;
+	// distance walking from lhs to rhs, upwards
+	const uint32 dist_up = actual_delay - conn->average_delay_base;
+
+	if (dist_down > dist_up) {
+//			assert(dist_up < INT_MAX / 4);
+		// average_delay_base < actual_delay, we should end up
+		// with a positive sample
+		average_delay_sample = dist_up;
+	} else {
+//			assert(-int64(dist_down) < INT_MAX / 4);
+		// average_delay_base >= actual_delay, we should end up
+		// with a negative sample
+		average_delay_sample = -int64(dist_down);
+	}
+	conn->current_delay_sum += average_delay_sample;
+	++conn->current_delay_samples;
+
+	if (conn->ctx->current_ms > conn->average_sample_time) {
+
+		int32 prev_average_delay = conn->average_delay;
+
+		assert(conn->current_delay_sum / conn->current_delay_samples < INT_MAX);
+		assert(conn->current_delay_sum / conn->current_delay_samples > -INT_MAX);
+		// write the new average
+		conn->average_delay = (int32)(conn->current_delay_sum / conn->current_delay_samples);
+		// each slot represents 5 seconds
+		conn->average_sample_time += 5000;
+
+		conn->current_delay_sum = 0;
+		conn->current_delay_samples = 0;
+
+		// this makes things very confusing when logging the average delay
+//#if !g_log_utp
+		// normalize the average samples
+		// since we're only interested in the slope
+		// of the curve formed by the average delay samples,
+		// we can cancel out the actual offset to make sure
+		// we won't have problems with wrapping.
+		int min_sample = std::min<int32>(prev_average_delay, conn->average_delay);
+		int max_sample = std::max<int32>(prev_average_delay, conn->average_delay);
+
+		// normalize around zero. Try to keep the min <= 0 and max >= 0
+		int adjust = 0;
+		if (min_sample > 0) {
+			// adjust all samples (and the baseline) down by min_sample
+			adjust = -min_sample;
+		} else if (max_sample < 0) {
+			// adjust all samples (and the baseline) up by -max_sample
+			adjust = -max_sample;
+		}
+		if (adjust) {
+			conn->average_delay_base -= adjust;
+			conn->average_delay += adjust;
+			prev_average_delay += adjust;
+		}
+//#endif
+
+		// update the clock drift estimate
+		// the unit is microseconds per 5 seconds
+		// what we're doing is just calculating the average of the
+		// difference between each slot. Since each slot is 5 seconds
+		// and the timestamps unit are microseconds, we'll end up with
+		// the average slope across our history. If there is a consistent
+		// trend, it will show up in this value
+
+		//int64 slope = 0;
+		int32 drift = conn->average_delay - prev_average_delay;
+
+		// clock_drift is a rolling average
+		conn->clock_drift = (int64(conn->clock_drift) * 7 + drift) / 8;
+		conn->clock_drift_raw = drift;
+	}
+}
+
+// Takes the delay samples of a packet, both ways. Returns the peer's sample of our delay, or 0.
+static uint32 update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const uint64 time, const int64 min_rtt)
+{
+	uint64 p = pf1->tv_usec;
+
+	conn->last_measured_delay = conn->ctx->current_ms;
+
+	// get delay in both directions
+	// record the delay to report back
+	const uint32 their_delay = (uint32)(p == 0 ? 0 : time - p);
+	conn->reply_micro = their_delay;
+	uint32 prev_delay_base = conn->their_hist.delay_base;
+	if (their_delay != 0) conn->their_hist.add_sample(their_delay, conn->ctx->current_ms);
+
+	// if their new delay base is less than their previous one
+	// we should shift our delay base in the other direction in order
+	// to take the clock skew into account
+	if (prev_delay_base != 0 &&
+		wrapping_compare_less(conn->their_hist.delay_base, prev_delay_base, TIMESTAMP_MASK)) {
+		// never adjust more than 10 milliseconds
+		if (prev_delay_base - conn->their_hist.delay_base <= 10000) {
+			conn->our_hist.shift(prev_delay_base - conn->their_hist.delay_base);
+		}
+	}
+
+	const uint32 actual_delay = (uint32(pf1->reply_micro)==INT_MAX?0:uint32(pf1->reply_micro));
+
+	// if the actual delay is 0, it means the other end
+	// hasn't received a sample from us yet, and doesn't
+	// know what it is. We can't update out history unless
+	// we have a true measured sample
+	if (actual_delay != 0) {
+		conn->our_hist.add_sample(actual_delay, conn->ctx->current_ms);
+
+		update_average_delay(conn, actual_delay);
+	}
+
+	// if our new delay base is less than our previous one
+	// we should shift the other end's delay base in the other
+	// direction in order to take the clock skew into account
+	// This is commented out because it creates bad interactions
+	// with our adjustment in the other direction. We don't really
+	// need our estimates of the other peer to be very accurate
+	// anyway. The problem with shifting here is that we're more
+	// likely shift it back later because of a low latency. This
+	// second shift back would cause us to shift our delay base
+	// which then get's into a death spiral of shifting delay bases
+/*	if (prev_delay_base != 0 &&
+		wrapping_compare_less(conn->our_hist.delay_base, prev_delay_base)) {
+		// never adjust more than 10 milliseconds
+		if (prev_delay_base - conn->our_hist.delay_base <= 10000) {
+			conn->their_hist.Shift(prev_delay_base - conn->our_hist.delay_base);
+		}
+	}
+*/
+
+	// if the delay estimate exceeds the RTT, adjust the base_delay to
+	// compensate
+	assert(min_rtt >= 0);
+	if (int64(conn->our_hist.get_value()) > min_rtt) {
+		conn->our_hist.shift((uint32)(conn->our_hist.get_value() - min_rtt));
+	}
+
+	return actual_delay;
+}
+
 // Process an incoming packet
 // syn is true if this is the first packet received. It will cut off parsing
 // as soon as the header is done
@@ -332,146 +484,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		seqnr, (uint)conn->max_window, (uint)(min_rtt / 1000), conn->rtt_ms());
 	#endif
 
-	uint64 p = pf1->tv_usec;
-
-	conn->last_measured_delay = conn->ctx->current_ms;
-
-	// get delay in both directions
-	// record the delay to report back
-	const uint32 their_delay = (uint32)(p == 0 ? 0 : time - p);
-	conn->reply_micro = their_delay;
-	uint32 prev_delay_base = conn->their_hist.delay_base;
-	if (their_delay != 0) conn->their_hist.add_sample(their_delay, conn->ctx->current_ms);
-
-	// if their new delay base is less than their previous one
-	// we should shift our delay base in the other direction in order
-	// to take the clock skew into account
-	if (prev_delay_base != 0 &&
-		wrapping_compare_less(conn->their_hist.delay_base, prev_delay_base, TIMESTAMP_MASK)) {
-		// never adjust more than 10 milliseconds
-		if (prev_delay_base - conn->their_hist.delay_base <= 10000) {
-			conn->our_hist.shift(prev_delay_base - conn->their_hist.delay_base);
-		}
-	}
-
-	const uint32 actual_delay = (uint32(pf1->reply_micro)==INT_MAX?0:uint32(pf1->reply_micro));
-
-	// if the actual delay is 0, it means the other end
-	// hasn't received a sample from us yet, and doesn't
-	// know what it is. We can't update out history unless
-	// we have a true measured sample
-	if (actual_delay != 0) {
-		conn->our_hist.add_sample(actual_delay, conn->ctx->current_ms);
-
-		// this is keeping an average of the delay samples
-		// we've recevied within the last 5 seconds. We sum
-		// all the samples and increase the count in order to
-		// calculate the average every 5 seconds. The samples
-		// are based off of the average_delay_base to deal with
-		// wrapping counters.
-		if (conn->average_delay_base == 0) conn->average_delay_base = actual_delay;
-		int64 average_delay_sample = 0;
-		// distance walking from lhs to rhs, downwards
-		const uint32 dist_down = conn->average_delay_base - actual_delay;
-		// distance walking from lhs to rhs, upwards
-		const uint32 dist_up = actual_delay - conn->average_delay_base;
-
-		if (dist_down > dist_up) {
-//			assert(dist_up < INT_MAX / 4);
-			// average_delay_base < actual_delay, we should end up
-			// with a positive sample
-			average_delay_sample = dist_up;
-		} else {
-//			assert(-int64(dist_down) < INT_MAX / 4);
-			// average_delay_base >= actual_delay, we should end up
-			// with a negative sample
-			average_delay_sample = -int64(dist_down);
-		}
-		conn->current_delay_sum += average_delay_sample;
-		++conn->current_delay_samples;
-
-		if (conn->ctx->current_ms > conn->average_sample_time) {
-
-			int32 prev_average_delay = conn->average_delay;
-
-			assert(conn->current_delay_sum / conn->current_delay_samples < INT_MAX);
-			assert(conn->current_delay_sum / conn->current_delay_samples > -INT_MAX);
-			// write the new average
-			conn->average_delay = (int32)(conn->current_delay_sum / conn->current_delay_samples);
-			// each slot represents 5 seconds
-			conn->average_sample_time += 5000;
-
-			conn->current_delay_sum = 0;
-			conn->current_delay_samples = 0;
-
-			// this makes things very confusing when logging the average delay
-//#if !g_log_utp
-			// normalize the average samples
-			// since we're only interested in the slope
-			// of the curve formed by the average delay samples,
-			// we can cancel out the actual offset to make sure
-			// we won't have problems with wrapping.
-			int min_sample = std::min<int32>(prev_average_delay, conn->average_delay);
-			int max_sample = std::max<int32>(prev_average_delay, conn->average_delay);
-
-			// normalize around zero. Try to keep the min <= 0 and max >= 0
-			int adjust = 0;
-			if (min_sample > 0) {
-				// adjust all samples (and the baseline) down by min_sample
-				adjust = -min_sample;
-			} else if (max_sample < 0) {
-				// adjust all samples (and the baseline) up by -max_sample
-				adjust = -max_sample;
-			}
-			if (adjust) {
-				conn->average_delay_base -= adjust;
-				conn->average_delay += adjust;
-				prev_average_delay += adjust;
-			}
-//#endif
-
-			// update the clock drift estimate
-			// the unit is microseconds per 5 seconds
-			// what we're doing is just calculating the average of the
-			// difference between each slot. Since each slot is 5 seconds
-			// and the timestamps unit are microseconds, we'll end up with
-			// the average slope across our history. If there is a consistent
-			// trend, it will show up in this value
-
-			//int64 slope = 0;
-			int32 drift = conn->average_delay - prev_average_delay;
-
-			// clock_drift is a rolling average
-			conn->clock_drift = (int64(conn->clock_drift) * 7 + drift) / 8;
-			conn->clock_drift_raw = drift;
-		}
-	}
-
-	// if our new delay base is less than our previous one
-	// we should shift the other end's delay base in the other
-	// direction in order to take the clock skew into account
-	// This is commented out because it creates bad interactions
-	// with our adjustment in the other direction. We don't really
-	// need our estimates of the other peer to be very accurate
-	// anyway. The problem with shifting here is that we're more
-	// likely shift it back later because of a low latency. This
-	// second shift back would cause us to shift our delay base
-	// which then get's into a death spiral of shifting delay bases
-/*	if (prev_delay_base != 0 &&
-		wrapping_compare_less(conn->our_hist.delay_base, prev_delay_base)) {
-		// never adjust more than 10 milliseconds
-		if (prev_delay_base - conn->our_hist.delay_base <= 10000) {
-			conn->their_hist.Shift(prev_delay_base - conn->our_hist.delay_base);
-		}
-	}
-*/
-
-	// if the delay estimate exceeds the RTT, adjust the base_delay to
-	// compensate
-	assert(min_rtt >= 0);
-	if (int64(conn->our_hist.get_value()) > min_rtt) {
-		conn->our_hist.shift((uint32)(conn->our_hist.get_value() - min_rtt));
-	}
+	const uint32 actual_delay = update_delays(conn, pf1, time, min_rtt);
 
 	// UTP_ON_DELAY_SAMPLE and UTP_ON_CONNECT wait for ack_packet() and
 	// selective_ack(): utp_get_rtt() in them reads this ACK's sample
