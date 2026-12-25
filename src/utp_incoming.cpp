@@ -269,6 +269,122 @@ static void count_duplicate_ack(UTPSocket *conn, const PacketFormatV1 *pf1, cons
 	}
 }
 
+static void fast_timeout_retry(UTPSocket *conn, const int acks)
+{
+	// Fast timeout-retry. Only an ACK of a packet of the timed-out flight moves it on. A
+	// duplicate ACK changes nothing here; let through, it would end the mode whenever
+	// fast_resend_seq_nr has moved past the oldest packet.
+	if (conn->fast_timeout && acks > 0) {
+
+		#if UTP_DEBUG_LOGGING
+		conn->log(UTP_LOG_DEBUG, "Fast timeout %u,%u,%u?", (uint)conn->cur_window, conn->seq_nr - conn->timeout_seq_nr, conn->timeout_seq_nr);
+		#endif
+
+		const uint16 oldest = (conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK;
+		// Resend the oldest packet while it is the next one this mode resends. Once the
+		// timeout's flight is acked, the mode ends.
+		if (oldest == conn->fast_resend_seq_nr
+			&& wrapping_compare_less(oldest, conn->timeout_seq_nr, ACK_NR_MASK)) {
+			// Resend the oldest packet if the timeout marked it and nothing has resent it
+			// since: the timeout itself resent the oldest, and flush_packets() resends the
+			// rest of the flight as the window opens. A resend clears need_resend.
+			// Only check_timeouts() marks packets, so new data sent after the timeout is
+			// never resent here.
+			// This moves fast_resend_seq_nr only past a packet it resends. If a resend by
+			// flush_packets() is lost, three duplicate ACKs without a selective ACK must
+			// still be able to resend the packet.
+			OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(oldest);
+			if (pkt && pkt->transmissions > 0 && pkt->need_resend) {
+
+				#if UTP_DEBUG_LOGGING
+				conn->log(UTP_LOG_DEBUG, "Packet %u fast timeout-retry.", oldest);
+				#endif
+
+				++conn->_stats.fastrexmit;
+
+				conn->fast_resend_seq_nr++;
+				conn->send_packet(pkt);
+			}
+		} else {
+			conn->fast_timeout = false;
+		}
+	}
+}
+
+static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
+	const uint64 time, const int acks, UTPSocket::DelayCredit &credit)
+{
+	// Update fast resend counter
+	conn->skip_fast_resend_past(pk_ack_nr);
+
+	#if UTP_DEBUG_LOGGING
+	conn->log(UTP_LOG_DEBUG, "fast_resend_seq_nr:%u", conn->fast_resend_seq_nr);
+	#endif
+
+	for (int i = 0; i < acks; ++i) {
+		int ack_status = conn->ack_packet(conn->seq_nr - conn->cur_window_packets, time, pf1->tv_usec, pf1->reply_micro, credit);
+		// if ack_status is 0, the packet was acked.
+		// if acl_stauts is 1, it means that the packet had already been acked
+		// if it's 2, the packet has not been sent yet
+		// We need to break this loop in the latter case. This could potentially
+		// happen if we get an ack_nr that does not exceed what we have stuffed
+		// into the outgoing buffer, but does exceed what we have sent
+		if (ack_status == 2) {
+			#ifdef _DEBUG
+			OutgoingPacket* pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
+			assert(pkt->transmissions == 0);
+			#endif
+
+			break;
+		}
+		conn->cur_window_packets--;
+
+		#if UTP_DEBUG_LOGGING
+		conn->log(UTP_LOG_DEBUG, "decementing cur_window_packets:%u", conn->cur_window_packets);
+		#endif
+
+	}
+
+	#ifdef _DEBUG
+	if (conn->cur_window_packets == 0)
+		assert(conn->cur_window == 0);
+	#endif
+
+	// packets in front of this may have been acked by a
+	// selective ack (EACK). Keep decreasing the window packet size
+	// until we hit a packet that is still waiting to be acked
+	// in the send queue
+	// this is especially likely to happen when the other end
+	// has the EACK send bug older versions of uTP had
+	while (conn->cur_window_packets > 0 && !conn->outbuf.get(conn->seq_nr - conn->cur_window_packets)) {
+		conn->cur_window_packets--;
+
+		#if UTP_DEBUG_LOGGING
+		conn->log(UTP_LOG_DEBUG, "decementing cur_window_packets:%u", conn->cur_window_packets);
+		#endif
+
+	}
+
+	#ifdef _DEBUG
+	if (conn->cur_window_packets == 0)
+		assert(conn->cur_window == 0);
+	#endif
+
+	// this invariant should always be true
+	assert(conn->cur_window_packets == 0 || conn->outbuf.get(conn->seq_nr - conn->cur_window_packets));
+
+	// flush Nagle
+	if (conn->cur_window_packets == 1) {
+		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - 1);
+		// do we still have quota?
+		if (pkt->transmissions == 0) {
+			conn->send_packet(pkt);
+		}
+	}
+
+	fast_timeout_retry(conn, acks);
+}
+
 // Process an incoming packet
 // syn is true if this is the first packet received. It will cut off parsing
 // as soon as the header is done
@@ -514,112 +630,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			connected = true;
 		}
 
-		// Update fast resend counter
-		conn->skip_fast_resend_past(pk_ack_nr);
-
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "fast_resend_seq_nr:%u", conn->fast_resend_seq_nr);
-		#endif
-
-		for (int i = 0; i < acks; ++i) {
-			int ack_status = conn->ack_packet(conn->seq_nr - conn->cur_window_packets, time, pf1->tv_usec, pf1->reply_micro, credit);
-			// if ack_status is 0, the packet was acked.
-			// if acl_stauts is 1, it means that the packet had already been acked
-			// if it's 2, the packet has not been sent yet
-			// We need to break this loop in the latter case. This could potentially
-			// happen if we get an ack_nr that does not exceed what we have stuffed
-			// into the outgoing buffer, but does exceed what we have sent
-			if (ack_status == 2) {
-				#ifdef _DEBUG
-				OutgoingPacket* pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
-				assert(pkt->transmissions == 0);
-				#endif
-
-				break;
-			}
-			conn->cur_window_packets--;
-
-			#if UTP_DEBUG_LOGGING
-			conn->log(UTP_LOG_DEBUG, "decementing cur_window_packets:%u", conn->cur_window_packets);
-			#endif
-
-		}
-
-		#ifdef _DEBUG
-		if (conn->cur_window_packets == 0)
-			assert(conn->cur_window == 0);
-		#endif
-
-		// packets in front of this may have been acked by a
-		// selective ack (EACK). Keep decreasing the window packet size
-		// until we hit a packet that is still waiting to be acked
-		// in the send queue
-		// this is especially likely to happen when the other end
-		// has the EACK send bug older versions of uTP had
-		while (conn->cur_window_packets > 0 && !conn->outbuf.get(conn->seq_nr - conn->cur_window_packets)) {
-			conn->cur_window_packets--;
-
-			#if UTP_DEBUG_LOGGING
-			conn->log(UTP_LOG_DEBUG, "decementing cur_window_packets:%u", conn->cur_window_packets);
-			#endif
-
-		}
-
-		#ifdef _DEBUG
-		if (conn->cur_window_packets == 0)
-			assert(conn->cur_window == 0);
-		#endif
-
-		// this invariant should always be true
-		assert(conn->cur_window_packets == 0 || conn->outbuf.get(conn->seq_nr - conn->cur_window_packets));
-
-		// flush Nagle
-		if (conn->cur_window_packets == 1) {
-			OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - 1);
-			// do we still have quota?
-			if (pkt->transmissions == 0) {
-				conn->send_packet(pkt);
-			}
-		}
-
-		// Fast timeout-retry. Only an ACK of a packet of the timed-out flight moves it on. A
-		// duplicate ACK changes nothing here; let through, it would end the mode whenever
-		// fast_resend_seq_nr has moved past the oldest packet.
-		if (conn->fast_timeout && acks > 0) {
-
-			#if UTP_DEBUG_LOGGING
-			conn->log(UTP_LOG_DEBUG, "Fast timeout %u,%u,%u?", (uint)conn->cur_window, conn->seq_nr - conn->timeout_seq_nr, conn->timeout_seq_nr);
-			#endif
-
-			const uint16 oldest = (conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK;
-			// Resend the oldest packet while it is the next one this mode resends. Once the
-			// timeout's flight is acked, the mode ends.
-			if (oldest == conn->fast_resend_seq_nr
-				&& wrapping_compare_less(oldest, conn->timeout_seq_nr, ACK_NR_MASK)) {
-				// Resend the oldest packet if the timeout marked it and nothing has resent it
-				// since: the timeout itself resent the oldest, and flush_packets() resends the
-				// rest of the flight as the window opens. A resend clears need_resend.
-				// Only check_timeouts() marks packets, so new data sent after the timeout is
-				// never resent here.
-				// This moves fast_resend_seq_nr only past a packet it resends. If a resend by
-				// flush_packets() is lost, three duplicate ACKs without a selective ACK must
-				// still be able to resend the packet.
-				OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(oldest);
-				if (pkt && pkt->transmissions > 0 && pkt->need_resend) {
-
-					#if UTP_DEBUG_LOGGING
-					conn->log(UTP_LOG_DEBUG, "Packet %u fast timeout-retry.", oldest);
-					#endif
-
-					++conn->_stats.fastrexmit;
-
-					conn->fast_resend_seq_nr++;
-					conn->send_packet(pkt);
-				}
-			} else {
-				conn->fast_timeout = false;
-			}
-		}
+		ack_sent_packets(conn, pf1, pk_ack_nr, time, acks, credit);
 	}
 
 	// Process selective acknowledgent
