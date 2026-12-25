@@ -419,11 +419,12 @@ void UTPSocket::mtu_too_big(uint16 quoted_seq, uint32 reported)
 // `max_ceiling`: a ceiling an earlier ICMP report gave
 void UTPSocket::mtu_reset(uint32 max_ceiling)
 {
-	mtu_ceiling = std::min<uint32>(get_udp_mtu(), max_ceiling);
-	// get_packet_size() is the floor less the uTP header, and the floor is at
-	// most the ceiling: a smaller ceiling (0 when UTP_GET_UDP_MTU is unset)
-	// would wrap around
-	assert(mtu_ceiling > get_header_size());
+	// The callback's value is unchecked, and 0 when UTP_GET_UDP_MTU is unset.
+	// With no room for payload after the header, get_packet_size() would be 0
+	// or wrap around
+	uint32 udp_mtu = get_udp_mtu();
+	if (udp_mtu <= get_header_size()) udp_mtu = mtu_family_floor();
+	mtu_ceiling = std::min(udp_mtu, max_ceiling);
 	// Keep the size the last search confirmed, so packets stay that size and
 	// the search probes only above it, unless the host's MTU for this route
 	// is now smaller.
@@ -433,6 +434,5 @@ void UTPSocket::mtu_reset(uint32 max_ceiling)
 	// reported ceiling the host's MTU does not lower is still the report's.
 	mtu_search_from_ceiling(mtu_family_floor(), mtu_ceiling == max_ceiling);
 	mtu_log("RESET");
-	assert(mtu_floor <= mtu_ceiling);
 	mtu_discover_time = utp_socket_milliseconds(ctx, this) + 30 * 60 * 1000;
 }

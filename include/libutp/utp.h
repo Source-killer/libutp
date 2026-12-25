@@ -132,8 +132,9 @@ enum {
 	UTP_GET_READ_BUFFER_SIZE,
 	UTP_ON_DELAY_SAMPLE,
 	// The largest UDP payload the MTU search may probe, for a peer. The
-	// default is 1402 for IPv4 and 1232 for IPv6. A host that sends
-	// UTP_UDP_DONTFRAG datagrams as that flag asks can set
+	// default is 1402 for IPv4 and 1232 for IPv6. For 20 or less, the size of
+	// the uTP header, libutp uses 576 for IPv4 and 1232 for IPv6. A host
+	// that sends UTP_UDP_DONTFRAG datagrams as that flag asks can set
 	// utp_route_udp_mtu() here.
 	UTP_GET_UDP_MTU,
 	UTP_GET_UDP_OVERHEAD,

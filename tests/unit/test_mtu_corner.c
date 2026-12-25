@@ -179,29 +179,39 @@ static void check_zero_window(const struct test_peer *peer, int floor)
 }
 
 // Host UDP MTUs far from 1500: a tiny one, the IPv6 minimum's payload
-// exactly, and one far above Ethernet. The search starts within them, and
-// a transfer runs without tripping libutp's asserts. A UDP MTU below the
-// 20-byte header is not tried: mtu_reset() does not reject it yet, and the
-// packet size wraps. A probe is not waited for: at 100 and 1232 bytes the
+// exactly, and one far above Ethernet. One with no room for payload after the
+// 20-byte header is not used: the search keeps to the family's floor. The
+// search starts within `ceiling`, and a transfer runs without tripping
+// libutp's asserts. A probe is not waited for: at 100 and 1232 bytes the
 // floor is the ceiling and none comes. Each write is about 64 packets, which
 // makes a probe at 9000 bytes and keeps the tiny MTU's queue short.
-static void check_host_mtu(const struct test_peer *peer, uint64 udp_mtu)
+static void check_host_mtu(const struct test_peer *peer, uint64 udp_mtu, int ceiling)
 {
 	struct test_conn c = test_connected(peer, udp_mtu, 0, 1000);
 	struct test_mtu const reset = test_last_mtu("RESET");
-	test_expect(reset.seen && reset.floor <= reset.ceiling && reset.ceiling == (int)udp_mtu,
+	test_expect(reset.seen && reset.floor <= reset.ceiling && reset.ceiling == ceiling,
 		"host mtu %u %s: floor %d, ceiling %d", (unsigned)udp_mtu, peer->name, reset.floor, reset.ceiling);
-	size_t const len = udp_mtu * 64 < sizeof test_data ? (size_t)udp_mtu * 64 : sizeof test_data;
+	size_t const len = (size_t)ceiling * 64 < sizeof test_data ? (size_t)ceiling * 64 : sizeof test_data;
 	for (int round = 0; round < 20; round++) {
 		(void)utp_write(c.s, test_data, len);
 		test_now_ms += 10;
 		test_conn_ack(&c, test_seq_of(test_sent));
 	}
 	struct test_mtu const last = test_last_mtu("ACK");
-	test_expect(!last.seen || (last.floor <= last.ceiling && last.ceiling <= (int)udp_mtu),
+	test_expect(!last.seen || (last.floor <= last.ceiling && last.ceiling <= ceiling),
 		"host mtu %u %s: the search stays within it (floor %d, ceiling %d)", (unsigned)udp_mtu, peer->name,
 		last.floor, last.ceiling);
 	utp_destroy(c.ctx);
+}
+
+// With no UTP_GET_UDP_MTU callback libutp reads a UDP MTU of 0
+static void check_unset_host_mtu(const struct test_peer *peer, int floor)
+{
+	utp_context *ctx = test_context(1452);
+	utp_set_callback(ctx, UTP_GET_UDP_MTU, NULL);
+	(void)test_connect(ctx, peer);
+	test_expect_mtu("no UTP_GET_UDP_MTU", peer, "RESET", floor, floor, -1);
+	utp_destroy(ctx);
 }
 
 int main(void)
@@ -213,9 +223,12 @@ int main(void)
 		check_probe_loss_keeps_window(f->peer, f->floor);
 		check_close_with_probe_out(f->peer, f->floor);
 		check_zero_window(f->peer, f->floor);
-		check_host_mtu(f->peer, 100);
-		check_host_mtu(f->peer, 1232);
-		check_host_mtu(f->peer, 9000);
+		check_unset_host_mtu(f->peer, f->floor);
+		check_host_mtu(f->peer, 20, f->floor);
+		check_host_mtu(f->peer, 21, 21);
+		check_host_mtu(f->peer, 100, 100);
+		check_host_mtu(f->peer, 1232, 1232);
+		check_host_mtu(f->peer, 9000, 9000);
 	}
 	return test_result();
 }
