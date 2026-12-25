@@ -85,8 +85,8 @@ that time, up to 15 s, until the peer acks a packet or has room for a full one.
 Behind a small window the probe is a new packet cut to fit. Behind a zero window
 it is an ACK and a copy of the last packet acked, with one byte in place of the
 payload: the peer drops the copy and acks it again. Without an answer, it goes
-out again with the backoff of the RTO. The first data of the side that connects
-is one new byte instead, after 15 s: until then the peer may be half open.
+out again with the backoff of the RTO. The side that connects sends one new byte
+instead, after 15 s, while the peer may be half open: neither side has sent data.
 
 **LEDBAT**:
 Congestion control that keeps the queueing delay that a connection adds

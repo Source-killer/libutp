@@ -880,6 +880,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	UTPSocket::DelayCredit credit;
 	const size_t prev_peer_window = conn->max_window_user;
 
+	// Before the window is taken: a peer that has sent data is not half open (peer_half_open()).
+	if (pk_flags == ST_DATA || pk_flags == ST_FIN) conn->peer_sent_data = true;
+
 	// sanity check, the other end should never ack packets
 	// past the point we've sent
 	if (acks <= conn->cur_window_packets) {
