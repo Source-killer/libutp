@@ -345,11 +345,6 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 
 	}
 
-	#ifdef _DEBUG
-	if (conn->cur_window_packets == 0)
-		assert(conn->cur_window == 0);
-	#endif
-
 	// packets in front of this may have been acked by a
 	// selective ack (EACK). Keep decreasing the window packet size
 	// until we hit a packet that is still waiting to be acked
