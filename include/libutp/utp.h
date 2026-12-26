@@ -30,6 +30,16 @@ extern "C" {
 #include <stdarg.h>
 #include "utp_types.h"
 
+// Marks the public API, which is all that a Windows DLL of libutp exports. CMake defines
+// libutp_EXPORTS while it builds the DLL, and UTP_DLL for the code that links to it.
+#if defined(_WIN32) && defined(libutp_EXPORTS)
+	#define UTP_API __declspec(dllexport)
+#elif defined(_WIN32) && defined(UTP_DLL)
+	#define UTP_API __declspec(dllimport)
+#else
+	#define UTP_API
+#endif
+
 typedef struct UTPSocket					utp_socket;
 typedef struct struct_utp_context			utp_context;
 
@@ -102,7 +112,7 @@ enum {
 	UTP_STATE_DESTROYING = 4
 };
 
-extern const char *utp_state_names[];
+UTP_API extern const char *utp_state_names[];
 
 // Errors codes that can be passed to UTP_ON_ERROR callback
 enum {
@@ -114,7 +124,7 @@ enum {
 	UTP_ENETUNREACH
 };
 
-extern const char *utp_error_code_names[];
+UTP_API extern const char *utp_error_code_names[];
 
 enum {
 	// callback names
@@ -159,7 +169,7 @@ enum {
 	UTP_ARRAY_SIZE	// must be last
 };
 
-extern const char *utp_callback_names[];
+UTP_API extern const char *utp_callback_names[];
 
 typedef struct {
 	utp_context *context;
@@ -256,11 +266,11 @@ typedef struct {
 } utp_icmp_report;
 
 // Public Functions
-utp_context*	utp_init						(int version);
+UTP_API	utp_context*	utp_init						(int version);
 // Not from a callback: it frees the context and its sockets, which libutp still uses after the
 // callback returns.
-void			utp_destroy						(utp_context *ctx);
-void			utp_set_callback				(utp_context *ctx, int callback_name, utp_callback_t *proc);
+UTP_API	void			utp_destroy						(utp_context *ctx);
+UTP_API	void			utp_set_callback				(utp_context *ctx, int callback_name, utp_callback_t *proc);
 // A UTP_GET_UDP_MTU callback: where the system tells it, the MTU of the
 // local route to the peer, capped at Ethernet's; elsewhere the default. Linux
 // and Windows (10 version 1703 or later) give it for a connected socket, macOS
@@ -271,12 +281,12 @@ void			utp_set_callback				(utp_context *ctx, int callback_name, utp_callback_t 
 // own (FreeBSD SO_SETFIB, OpenBSD SO_RTABLE), and waits for the routing
 // reply on the caller's thread. A pledged OpenBSD process cannot use it:
 // pledge() allows neither socket(AF_ROUTE) nor SIOCGIFMTU.
-uint64			utp_route_udp_mtu				(utp_callback_arguments *args);
-void*			utp_context_set_userdata		(utp_context *ctx, void *userdata);
-void*			utp_context_get_userdata		(utp_context *ctx);
-int				utp_context_set_option			(utp_context *ctx, int opt, int val);
-int				utp_context_get_option			(utp_context *ctx, int opt);
-int				utp_process_udp					(utp_context *ctx, const byte *buf, size_t len, const struct sockaddr *to, socklen_t tolen);
+UTP_API	uint64			utp_route_udp_mtu				(utp_callback_arguments *args);
+UTP_API	void*			utp_context_set_userdata		(utp_context *ctx, void *userdata);
+UTP_API	void*			utp_context_get_userdata		(utp_context *ctx);
+UTP_API	int				utp_context_set_option			(utp_context *ctx, int opt, int val);
+UTP_API	int				utp_context_get_option			(utp_context *ctx, int opt);
+UTP_API	int				utp_process_udp					(utp_context *ctx, const byte *buf, size_t len, const struct sockaddr *to, socklen_t tolen);
 // Like utp_process_udp(), for a packet that arrived at received_us, such as from a kernel receive
 // timestamp, in the clock of the UTP_GET_MICROSECONDS callback. The default is C++'s
 // std::chrono::steady_clock in microseconds since its epoch: in C, clock_gettime() with
@@ -285,39 +295,39 @@ int				utp_process_udp					(utp_context *ctx, const byte *buf, size_t len, const
 // meanwhile, uses the current time. A clock behind received_us, such as a time held from before
 // the packet arrived, is raised to it, so no ACK is stamped before the packet it answers arrived.
 // received_us 0 means the arrival time is unknown, as with utp_process_udp().
-int				utp_process_udp_received		(utp_context *ctx, const byte *buf, size_t len, const struct sockaddr *to, socklen_t tolen, uint64 received_us);
+UTP_API	int				utp_process_udp_received		(utp_context *ctx, const byte *buf, size_t len, const struct sockaddr *to, socklen_t tolen, uint64 received_us);
 // Deprecated: utp_process_icmp() takes every ICMP and ICMPv6 report, and
 // decides itself what each one means
-int				utp_process_icmp_error			(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen);
+UTP_API	int				utp_process_icmp_error			(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen);
 // Deprecated, as utp_process_icmp_error().
 // next_hop_mtu: the MTU an ICMP "fragmentation needed" or ICMPv6 "packet too big" reports, an IP size
-int				utp_process_icmp_fragmentation	(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16 next_hop_mtu);
-int				utp_process_icmp				(utp_context *ctx, const utp_icmp_report *report);
+UTP_API	int				utp_process_icmp_fragmentation	(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint16 next_hop_mtu);
+UTP_API	int				utp_process_icmp				(utp_context *ctx, const utp_icmp_report *report);
 // Not from a callback: it frees closed sockets, which libutp may still use after the callback
 // returns.
-void			utp_check_timeouts				(utp_context *ctx);
-void			utp_issue_deferred_acks			(utp_context *ctx);
+UTP_API	void			utp_check_timeouts				(utp_context *ctx);
+UTP_API	void			utp_issue_deferred_acks			(utp_context *ctx);
 // Until utp_context_clear_time(), libutp takes now_ms and now_us as the current time instead of
 // calling the clock callbacks: for a caller that handles many packets at once, one clock read per
 // batch instead of several per packet. The times are in the clocks of the UTP_GET_MILLISECONDS and
 // UTP_GET_MICROSECONDS callbacks; utp_process_udp_received() names the default. A time earlier than
 // one libutp already used is raised to it. Returns 1, or 0 and changes nothing if a time is
 // already held, so only the caller that got 1 calls utp_context_clear_time().
-int				utp_context_set_time			(utp_context *ctx, uint64 now_ms, uint64 now_us);
+UTP_API	int				utp_context_set_time			(utp_context *ctx, uint64 now_ms, uint64 now_us);
 // Reads the context's clocks and holds them like utp_context_set_time(). A custom clock must accept
 // a NULL socket here.
-int				utp_context_hold_time			(utp_context *ctx);
+UTP_API	int				utp_context_hold_time			(utp_context *ctx);
 // A libutp call in progress keeps the held time until it reads the clock again.
-void			utp_context_clear_time			(utp_context *ctx);
-utp_context_stats* utp_get_context_stats		(utp_context *ctx);
-utp_socket*		utp_create_socket				(utp_context *ctx);
-void*			utp_set_userdata				(utp_socket *s, void *userdata);
-void*			utp_get_userdata				(utp_socket *s);
-int				utp_setsockopt					(utp_socket *s, int opt, int val);
-int				utp_getsockopt					(utp_socket *s, int opt);
+UTP_API	void			utp_context_clear_time			(utp_context *ctx);
+UTP_API	utp_context_stats* utp_get_context_stats		(utp_context *ctx);
+UTP_API	utp_socket*		utp_create_socket				(utp_context *ctx);
+UTP_API	void*			utp_set_userdata				(utp_socket *s, void *userdata);
+UTP_API	void*			utp_get_userdata				(utp_socket *s);
+UTP_API	int				utp_setsockopt					(utp_socket *s, int opt, int val);
+UTP_API	int				utp_getsockopt					(utp_socket *s, int opt);
 // A link-local IPv6 peer needs its sin6_scope_id, the one recvfrom() reports for its packets:
 // libutp tells such peers apart by it.
-int				utp_connect						(utp_socket *s, const struct sockaddr *to, socklen_t tolen);
+UTP_API	int				utp_connect						(utp_socket *s, const struct sockaddr *to, socklen_t tolen);
 // Writing. Each socket writes one way, chosen before its first write. Both send the same bytes
 // on the wire and resend lost packets the same way; they differ in who keeps the bytes until the
 // peer ACKs them, since a resend needs them again.
@@ -345,8 +355,8 @@ int				utp_connect						(utp_socket *s, const struct sockaddr *to, socklen_t tol
 //
 // UTP_SENDTO may write to any socket. If it writes to the socket whose write called it, the new
 // bytes can land between the bytes of that write.
-ssize_t			utp_write						(utp_socket *s, void *buf, size_t count);
-ssize_t			utp_writev						(utp_socket *s, struct utp_iovec *iovec, size_t num_iovecs);
+UTP_API	ssize_t			utp_write						(utp_socket *s, void *buf, size_t count);
+UTP_API	ssize_t			utp_writev						(utp_socket *s, struct utp_iovec *iovec, size_t num_iovecs);
 // Callers test it to use utp_write_ref*(), UTP_WRITE_REF and UTP_UDP_BY_REFERENCE.
 #define UTP_HAS_WRITE_REF 1
 // Appends up to count stream bytes that the caller keeps, without copying them, and returns how
@@ -357,26 +367,26 @@ ssize_t			utp_writev						(utp_socket *s, struct utp_iovec *iovec, size_t num_io
 // utp_write_ref_acked() passes it, utp_write_ref_copy() returns 0, the socket reports
 // UTP_STATE_DESTROYING, or utp_destroy() returns. A caller that queues the UTP_SENDTO pointers
 // instead of sending them in the callback keeps the bytes until that queue is sent, too.
-ssize_t			utp_write_ref					(utp_socket *s, size_t count);
+UTP_API	ssize_t			utp_write_ref					(utp_socket *s, size_t count);
 // The stream offset below which the peer has ACKed every byte. It moves only while libutp
 // processes incoming packets (utp_process_udp()), and no callback reports it.
-uint64			utp_write_ref_acked				(utp_socket *s);
+UTP_API	uint64			utp_write_ref_acked				(utp_socket *s);
 // Hands libutp a copy of the stream from utp_write_ref_acked() to its end, as the iovecs in order,
 // so that no packet refers to the caller's bytes any more. libutp may move packet buffers, so a
 // caller that queues UTP_SENDTO pointers sends that queue first. Returns 0, or -1 if the iovecs do
 // not hold exactly that many bytes or the socket does not write by reference.
 // Not from UTP_SENDTO, UTP_LOG, UTP_ON_OVERHEAD_STATISTICS or a UTP_GET_* callback: libutp calls
 // those while it writes or sends a packet, and goes on with that packet after they return.
-int				utp_write_ref_copy				(utp_socket *s, const struct utp_iovec *iovec, size_t num_iovecs);
-int				utp_getpeername					(utp_socket *s, struct sockaddr *addr, socklen_t *addrlen);
-void			utp_read_drained				(utp_socket *s);
-int				utp_get_delays					(utp_socket *s, uint32 *ours, uint32 *theirs, uint32 *age);
+UTP_API	int				utp_write_ref_copy				(utp_socket *s, const struct utp_iovec *iovec, size_t num_iovecs);
+UTP_API	int				utp_getpeername					(utp_socket *s, struct sockaddr *addr, socklen_t *addrlen);
+UTP_API	void			utp_read_drained				(utp_socket *s);
+UTP_API	int				utp_get_delays					(utp_socket *s, uint32 *ours, uint32 *theirs, uint32 *age);
 // The smoothed round trip time in microseconds, from ACKs of packets sent
 // once, in *rtt_us. Returns -1 before the first such ACK.
-int				utp_get_rtt						(utp_socket *s, uint32 *rtt_us);
-utp_socket_stats* utp_get_stats					(utp_socket *s);
-utp_context*	utp_get_context					(utp_socket *s);
-void			utp_close						(utp_socket *s);
+UTP_API	int				utp_get_rtt						(utp_socket *s, uint32 *rtt_us);
+UTP_API	utp_socket_stats* utp_get_stats					(utp_socket *s);
+UTP_API	utp_context*	utp_get_context					(utp_socket *s);
+UTP_API	void			utp_close						(utp_socket *s);
 
 #ifdef __cplusplus
 }
