@@ -57,11 +57,14 @@
     <ClCompile Include="src\utp_clock.cpp" />
     <ClCompile Include="src\utp_hash.cpp" />
     <ClCompile Include="src\utp_icmp.cpp" />
-    <ClCompile Include="src\utp_internal.cpp" />
+    <ClCompile Include="src\utp_incoming.cpp" />
     <ClCompile Include="src\utp_mtu.cpp" />
     <ClCompile Include="src\utp_packedsockaddr.cpp" />
+    <ClCompile Include="src\utp_reorder.cpp" />
     <ClCompile Include="src\utp_send.cpp" />
+    <ClCompile Include="src\utp_socket.cpp" />
     <ClCompile Include="src\utp_timeout.cpp" />
+    <ClCompile Include="src\utp_udp.cpp" />
     <ClCompile Include="src\utp_utils.cpp" />
     <ClCompile Include="src\utp_write.cpp" />
   </ItemGroup>

@@ -882,6 +882,16 @@ static inline void removeSocketFromAckList(UTPSocket *conn)
 }
 
 UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint32 const id);
+size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, bool syn, uint64 received_us);
+void utp_initialize_socket(utp_socket *conn, const struct sockaddr *addr, socklen_t addrlen, bool need_seed_gen, uint16 conn_seed, uint16 conn_id_recv, uint16 conn_id_send);
+
+extern uint reorder_empty_marker;
+
+static inline void free_inbuf_entry(void *const entry) noexcept
+{
+	if (entry != &reorder_empty_marker)
+		free(entry);
+}
 
 static const uint32 PROBE_PADDING_MIN = (2 + 8) + 2;
 

@@ -77,16 +77,19 @@ add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     src/utp_hash.cpp
     src/utp_hash.h
     src/utp_icmp.cpp
-    src/utp_internal.cpp
+    src/utp_incoming.cpp
     src/utp_internal.h
     src/utp_mtu.cpp
     src/utp_packedsockaddr.cpp
     src/utp_packedsockaddr.h
     src/utp_packet.h
+    src/utp_reorder.cpp
     src/utp_send.cpp
+    src/utp_socket.cpp
     src/utp_socket.h
     src/utp_templates.h
     src/utp_timeout.cpp
+    src/utp_udp.cpp
     src/utp_utils.cpp
     src/utp_utils.h
     src/utp_write.cpp

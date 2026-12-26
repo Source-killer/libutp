@@ -231,7 +231,7 @@ inline bool struct_utp_context::would_log(int level)
 }
 
 // Called for every packet sent or received: defined here, after struct_utp_context, so that
-// utp_internal.cpp can inline them.
+// their callers can inline them.
 inline size_t utp_call_get_read_buffer_size(utp_context *ctx, utp_socket *socket)
 {
 	utp_callback_arguments args;
