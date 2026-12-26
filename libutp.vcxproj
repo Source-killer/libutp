@@ -36,7 +36,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\utp_templates.h" />
-    <ClInclude Include="utp.h" />
+    <ClInclude Include="include\libutp\utp.h" />
     <ClInclude Include="src\utp_callbacks.h" />
     <ClInclude Include="src\utp_clock.h" />
     <ClInclude Include="src\utp_hash.h" />
@@ -45,7 +45,7 @@
     <ClInclude Include="src\utp_packet.h" />
     <ClInclude Include="src\utp_socket.h" />
     <ClInclude Include="src\utp_utils.h" />
-    <ClInclude Include="utp_types.h" />
+    <ClInclude Include="include\libutp\utp_types.h" />
     <ClInclude Include="src\libutp_inet_ntop.h" />
   </ItemGroup>
   <ItemGroup>
@@ -163,6 +163,11 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>include\libutp;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
