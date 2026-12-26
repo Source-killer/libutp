@@ -799,6 +799,11 @@ struct UTPSocket {
 	#endif
 
 	void abort_connection(int err);
+	// The steps of check_timeouts(). A false return: the connection was aborted.
+	bool probe_closed_window();
+	void send_tail_loss_probe();
+	void cut_window_on_timeout(int packet_size);
+	bool retransmit_on_timeout();
 	void check_timeouts();
 	// The payload in one ACK whose delay may shrink the window: what the window does not answer
 	// for already, less late ACKs of an earlier copy, which say nothing of the last one's window.

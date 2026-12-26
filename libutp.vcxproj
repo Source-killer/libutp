@@ -58,6 +58,7 @@
     <ClCompile Include="src\utp_internal.cpp" />
     <ClCompile Include="src\utp_mtu.cpp" />
     <ClCompile Include="src\utp_packedsockaddr.cpp" />
+    <ClCompile Include="src\utp_timeout.cpp" />
     <ClCompile Include="src\utp_utils.cpp" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
