@@ -46,7 +46,7 @@ bool PackedSockAddr::operator==(const PackedSockAddr& rhs) const
 {
 	if (&rhs == this)
 		return true;
-	if (_port != rhs._port)
+	if (_port != rhs._port || _scope_id != rhs._scope_id)
 		return false;
 	return memcmp(_sin6, rhs._sin6, sizeof(_sin6)) == 0;
 }
@@ -74,11 +74,15 @@ void PackedSockAddr::set(const SOCKADDR_STORAGE* sa, socklen_t len)
 		_sin6w[4] = 0;
 		_sin6w[5] = 0xffff;
 		_sin4 = sin->sin_addr.s_addr;
+		_scope_id = 0;
 		_port = ntohs(sin->sin_port);
 	} else {
 		assert(len >= (socklen_t)sizeof(sockaddr_in6));
 		const sockaddr_in6 *sin6 = (sockaddr_in6*)sa;
 		_in._in6addr = sin6->sin6_addr;
+		// Only a link-local address needs one. An application can leave anything in the
+		// scope ID of another address, and recvfrom() gives 0 there.
+		_scope_id = IN6_IS_ADDR_LINKLOCAL(&sin6->sin6_addr) ? sin6->sin6_scope_id : 0;
 		_port = ntohs(sin6->sin6_port);
 	}
 }
@@ -110,6 +114,7 @@ socklen_t PackedSockAddr::to_sockaddr(PeerSockAddr *out) const
 	out->sin6.sin6_family = family;
 	out->sin6.sin6_addr = _in._in6addr;
 	out->sin6.sin6_port = htons(_port);
+	out->sin6.sin6_scope_id = _scope_id;
 	return sizeof(sockaddr_in6);
 }
 

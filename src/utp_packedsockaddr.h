@@ -42,6 +42,9 @@ struct PACKED_ATTRIBUTE PackedSockAddr {
 		in6_addr _in6addr;	// For convenience
 	} _in;
 
+	// The interface of a link-local IPv6 address, as in sockaddr_in6; 0 for any other
+	uint32 _scope_id;
+
 	// Host byte order
 	uint16 _port;
 
