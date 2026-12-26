@@ -485,8 +485,8 @@ struct UTPSocket {
 	// of the next probe
 	uint32 mtu_ceiling, mtu_floor, mtu_last;
 	// we only ever have a single probe in flight at any given time: this
-	// packet, or NULL. ack_packet() clears it before it frees the packet,
-	// and utp_write_ref_copy() moves it to the copy that replaces it
+	// packet, or NULL. mtu_probe_acked() clears it before ack_packet() frees
+	// the packet, and utp_write_ref_copy() moves it to the copy that replaces it
 	OutgoingPacket *mtu_probe;
 	// probes lost in a row at mtu_probe_losses_size or less
 	uint32 mtu_probe_losses, mtu_probe_losses_size;
@@ -595,6 +595,9 @@ struct UTPSocket {
 	void mtu_search_update();
 	void mtu_probe_lost();
 	void mtu_probe_mark_lost();
+	// `pkt`, the packet numbered `seq`, was acked: it may show that a probe size gets through
+	void mtu_probe_acked(const OutgoingPacket *pkt, uint16 seq, uint32 peer_time,
+		uint32 peer_reply_micro);
 	void mtu_packet_lost(const OutgoingPacket *pkt, const char *tag);
 	bool mtu_timeout();
 	void packets_after(uint16 seq, bool &acked, bool &unacked) const;

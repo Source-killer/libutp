@@ -166,32 +166,7 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 	}
 	outbuf.put(seq, NULL);
 
-	// The probe arrived at its padded size: a cumulative or a selective ACK.
-	// A resent probe is no longer the probe (send_packet()). A probe counted
-	// lost arrived too, if the ACK's timestamps echo the padded copy and not
-	// the resend: a late ACK must not lower the ceiling below a size that fits.
-	// The peer echoes the last packet it took, not the one acked: a packet of
-	// ours sent before the resend and reordered behind it, or a peer whose ACK
-	// clock lags the arrival time it measures, makes the resend's ACK echo an
-	// earlier copy too. A lone probe's resend comes a whole timeout after it:
-	// only an echo older than the resend by half the timeout is the padded
-	// copy's. Else the floor would rise to a size the path dropped.
-	uint32 const arrived = pkt == mtu_probe ? pkt->probe_size
-		: pkt->lost_for_size && seq == mtu_lost_seq && pkt->transmissions == 2
-			&& has_timestamps(peer_time, peer_reply_micro)
-			&& !echoes_send_since(pkt->time_sent - uint64(rto) * 500U, peer_time, peer_reply_micro)
-			? pkt->probe_size : 0;
-	if (pkt == mtu_probe) mtu_probe = NULL;
-	if (arrived > mtu_floor) {
-		mtu_floor = arrived;
-		mtu_ceiling = std::max(mtu_ceiling, mtu_floor);
-		mtu_search_update();
-		// One packet of the new size must fit: with nothing in flight, no ACK would grow the window.
-		// RFC 8899, section 3, forbids a raise in bytes, but LEDBAT's minimum window is a number
-		// of packets (RFC 6817, 2.4.2).
-		max_window = std::max(max_window, get_packet_size());
-		mtu_log("ACK");
-	}
+	mtu_probe_acked(pkt, seq, peer_time, peer_reply_micro);
 
 	// if we never re-sent the packet, update the RTT estimate
 	if (pkt->transmissions == 1) {
