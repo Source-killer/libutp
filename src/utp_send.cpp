@@ -204,25 +204,26 @@ void UTPSocket::send_keep_alive()
 
 // Ask the peer for its window, with nothing in flight: a copy of the last packet it acked, with
 // one byte in place of the payload (BEP 29: ST_DATA always has one). The peer drops the byte as a
-// duplicate, and its ACK carries the window. A new byte would be past the window: a peer that
-// drops it never acks it, and the timeouts would end a connection whose peer is alive.
+// duplicate, and its ACK carries the window. A new byte would be past a window of 0: a peer that
+// drops it never acks it, and the timeouts would end a connection whose peer is alive. And a
+// queued packet already has the next number.
 // An ACK goes first: a libutp peer reads no ack_nr or window from a duplicate, and an ICMP error
 // about one counts as late (icmp_in_flight()).
 void UTPSocket::send_window_probe()
 {
-	assert(cur_window_packets == 0);
+	assert(cur_window == 0);
 
+	const uint16 next_seq_nr = seq_nr;
 	send_ack();
-	// A callback of the ACK's may have queued a packet: seq_nr - 1 is then not an acked one, and
-	// the peer would take the byte for data.
-	if (cur_window_packets > 0) return;
+	// A callback of the ACK's may have queued a packet, for example a FIN: no probe follows it.
+	if (seq_nr != next_seq_nr) return;
 
 	byte packet[sizeof(PacketFormatV1) + 1] = {};
 	PacketFormatV1 *const p1 = (PacketFormatV1*)packet;
 	p1->set_version_and_type(1, ST_DATA);
 	p1->connid = conn_id_send;
 	p1->windowsize = (uint32)last_rcv_win;
-	p1->seq_nr = (uint16)(seq_nr - 1);
+	p1->seq_nr = (uint16)(seq_nr - cur_window_packets - 1);
 	p1->ack_nr = ack_nr;
 
 	#if UTP_DEBUG_LOGGING
@@ -424,10 +425,14 @@ bool UTPSocket::is_full(size_t bytes, const bool resend)
 	// probe, and it must be acked before a new packet can be the oldest.
 	bool const lone_probe_waits = !resend && lone && cur_window > 0;
 
-	if (lone_probe_waits || cur_window + bytes + reserve > max_send) {
+	// A held packet waits for its window. After the MTU shrinks, a full packet may fit a window
+	// that the held one does not.
+	const bool held = window_holds_oldest();
+	if (held || lone_probe_waits || cur_window + bytes + reserve > max_send) {
 		last_maxed_out_window = ctx->current_ms;
 		// a lone probe waits for the MTU search, which is ours
-		set_send_limit(!lone_probe_waits && max_send == max_window_user ? SEND_LIMIT_RWND : SEND_LIMIT_CWND);
+		set_send_limit(held || (!lone_probe_waits && max_send == max_window_user)
+			? SEND_LIMIT_RWND : SEND_LIMIT_CWND);
 		return true;
 	}
 	set_send_limit(SEND_LIMIT_APP);

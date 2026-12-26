@@ -365,8 +365,8 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 	// this invariant should always be true
 	assert(conn->cur_window_packets == 0 || conn->outbuf.get(conn->seq_nr - conn->cur_window_packets));
 
-	// flush Nagle
-	if (conn->cur_window_packets == 1) {
+	// flush Nagle, unless the peer's window holds the packet
+	if (conn->cur_window_packets == 1 && !conn->window_holds_oldest()) {
 		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - 1);
 		// do we still have quota?
 		if (pkt->transmissions == 0) {
@@ -421,7 +421,7 @@ static void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint
 }
 
 static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_seq_nr,
-	const uint16 pk_ack_nr, const uint8 pk_flags, const bool overtaken, const int acks)
+	const uint16 pk_ack_nr, const uint8 pk_flags, const bool overtaken, const bool oldest_acked)
 {
 	// Take the window only from a packet no older than the one it last came from, as TCP
 	// does (RFC 9293, SND.WL1 and SND.WL2). A resent packet can carry the window from when
@@ -452,20 +452,33 @@ static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const
 		: !overtaken && !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
 			&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
 	if (current) {
+		const bool held = conn->window_holds_oldest();
+		const size_t prev_window = conn->max_window_user;
+		conn->max_window_user = pf1->windowsize;
+		const bool holds = conn->window_holds_oldest();
 		// A peer that takes data again gets the next probe soon. One that answers a probe with
-		// a window still closed gets it later each time.
-		if (acks > 0 || pf1->windowsize >= conn->get_packet_size())
+		// a window still too small gets it later each time.
+		if (oldest_acked || (!holds && pf1->windowsize >= conn->get_packet_size()))
 			conn->window_probe_backoff = 0;
-		else if (conn->window_probes > 0 && conn->window_probe_delay() < MAX_WINDOW_PROBE_DELAY)
+		else if (conn->window_probes > 0
+			&& (conn->window_probe_backoff == 0 || conn->window_probe_delay() < MAX_WINDOW_PROBE_DELAY))
 			++conn->window_probe_backoff;
 		// The window probe is due this long after the window falls below a full packet. An ACK
-		// of a packet puts it off whatever the window: ack_packet() in ack_sent_packets() may raise the packet
-		// size above it. A small window that repeats does not: a peer that sends it with data
-		// of its own would hold ours for good.
-		if (acks > 0 || pf1->windowsize == 0 || conn->max_window_user >= conn->get_packet_size())
+		// of a packet puts it off whatever the window: ack_packet() in ack_sent_packets() may
+		// raise the packet size above it. So does a probe's answer that still holds the queued
+		// packet. A repeated small window does not, nor a repeated 0 while a packet is held: a
+		// peer that sends it with data of its own would hold ours for good.
+		if (oldest_acked
+			|| (!held && (pf1->windowsize == 0 || prev_window >= conn->get_packet_size()))
+			|| (conn->window_probes > 0 && holds))
 			conn->zerowindow_time = conn->ctx->current_ms + conn->window_probe_delay();
 		conn->window_probes = 0;
-		conn->max_window_user = pf1->windowsize;
+		// The held packet goes out now, also into a window below a full packet (flush_packets()),
+		// and its RTO starts here, not at the last timeout check.
+		if (held && !holds) {
+			conn->zerowindow_time = conn->ctx->current_ms;
+			conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
+		}
 		conn->window_seq_nr = pk_seq_nr;
 		if (!keepalive)
 			conn->window_ack_nr = pk_ack_nr;
@@ -886,7 +899,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// sanity check, the other end should never ack packets
 	// past the point we've sent
 	if (acks <= conn->cur_window_packets) {
-		update_peer_window(conn, pf1, pk_seq_nr, pk_ack_nr, pk_flags, overtaken, acks);
+		update_peer_window(conn, pf1, pk_seq_nr, pk_ack_nr, pk_flags, overtaken, oldest_acked);
 
 		connected = complete_connect(conn, pk_ack_nr, pk_flags);
 
