@@ -240,6 +240,18 @@ uint16 test_ack_of(const byte *pkt) { return test_be16(pkt + 18); }
 static void put16(byte *p, uint16 v) { p[0] = (byte)(v >> 8); p[1] = (byte)v; }
 static void put32(byte *p, uint32 v) { put16(p, (uint16)(v >> 16)); put16(p + 2, (uint16)v); }
 
+void test_put_header(byte *pkt, const struct test_pkt *p, int ext)
+{
+	pkt[0] = (byte)(p->type << 4 | 1);
+	pkt[1] = (byte)ext;
+	put16(pkt + 2, p->conn_id);
+	put32(pkt + 4, p->tv_usec);
+	put32(pkt + 8, p->reply_micro);
+	put32(pkt + 12, p->window);
+	put16(pkt + 16, p->seq_nr);
+	put16(pkt + 18, p->ack_nr);
+}
+
 utp_socket *test_connect(utp_context *ctx, const struct test_peer *peer)
 {
 	utp_socket *s = utp_create_socket(ctx);
@@ -276,14 +288,7 @@ void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const stru
 	// 2-byte extension header, and up to all of test_data. Not static: a
 	// callback may receive another packet while libutp reads this one.
 	byte pkt[TEST_HEADER + 10 + 6 + sizeof test_data];
-	pkt[0] = (byte)(p->type << 4 | 1);
-	pkt[1] = p->sack_len ? 1 : (byte)p->ext;
-	put16(pkt + 2, p->conn_id);
-	put32(pkt + 4, p->tv_usec);
-	put32(pkt + 8, p->reply_micro);
-	put32(pkt + 12, p->window);
-	put16(pkt + 16, p->seq_nr);
-	put16(pkt + 18, p->ack_nr);
+	test_put_header(pkt, p, p->sack_len ? 1 : p->ext);
 	size_t len = TEST_HEADER;
 	if (p->sack_len) {
 		pkt[len++] = (byte)p->ext;
@@ -457,6 +462,14 @@ void test_send_seq(struct test_conn *c, uint16 seq, size_t len)
 	struct test_pkt p = test_conn_pkt(c, TEST_ST_DATA, seq);
 	p.data = payload;
 	p.len = len;
+	test_receive_pkt(c->ctx, c->peer, &p);
+}
+
+void test_send_str(struct test_conn *c, int type, uint16 seq, const char *data)
+{
+	struct test_pkt p = test_conn_pkt(c, type, seq);
+	p.data = (const byte *)data;
+	p.len = data ? strlen(data) : 0;
 	test_receive_pkt(c->ctx, c->peer, &p);
 }
 

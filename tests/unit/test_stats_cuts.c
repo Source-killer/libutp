@@ -70,7 +70,7 @@ static void check_timeout(const struct test_peer *peer, int spurious)
 static void check_delay(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
-	for (int i = 0; i < 5; i++) (void)test_conn_round_trip(&c, 10, 1000);
+	test_conn_grow(&c, 5);
 	utp_socket_stats const *st = utp_get_stats(c.s);
 	test_expect(st->delay_cut_bytes == 0, "delay %s: below target, %llu bytes cut (want 0)", peer->name,
 		(unsigned long long)st->delay_cut_bytes);

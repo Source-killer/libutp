@@ -40,23 +40,13 @@ static uint64 on_log(utp_callback_arguments *a)
 }
 #endif
 
-static void put16(byte *p, uint16 v) { p[0] = (byte)(v >> 8); p[1] = (byte)v; }
-static void put32(byte *p, uint32 v) { put16(p, (uint16)(v >> 16)); put16(p + 2, (uint16)v); }
-
 // The peer repeats its last ack_nr, with a selective ACK of `sack_len` bytes whose first `zeros`
 // bits are clear and the others set.
 static void receive_long_sack(const struct test_conn *c, int sack_len, int zeros)
 {
 	struct test_pkt const p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
 	byte pkt[TEST_HEADER + 2 + 255];
-	pkt[0] = (byte)(TEST_ST_STATE << 4 | 1);
-	pkt[1] = 1; // a selective ACK
-	put16(pkt + 2, p.conn_id);
-	put32(pkt + 4, p.tv_usec);
-	put32(pkt + 8, p.reply_micro);
-	put32(pkt + 12, p.window);
-	put16(pkt + 16, p.seq_nr);
-	put16(pkt + 18, p.ack_nr);
+	test_put_header(pkt, &p, 1); // a selective ACK
 	pkt[20] = 0; // no further extension
 	pkt[21] = (byte)sack_len;
 	memset(pkt + 22, 0xff, (size_t)sack_len);

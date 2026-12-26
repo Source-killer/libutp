@@ -34,7 +34,7 @@ static void check_below_target(const struct test_peer *peer)
 static void check_above_target(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
-	for (int i = 0; i < 5; i++) (void)test_conn_round_trip(&c, 10, 1000);
+	test_conn_grow(&c, 5);
 	// libutp's delay is the lowest of its last 3 samples: the window shrinks
 	// from the third round trip on
 	long w = 0;
