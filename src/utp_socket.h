@@ -83,7 +83,8 @@ static_assert(MAX_FLIGHT_PACKETS < OUTGOING_BUFFER_MAX_SIZE, "room for the FIN")
 // random loss from lowering the ceiling (0 of 300 simulated connections, 3 at
 // 3% loss), and each lost probe costs a resend of its data. Every size gets
 // this many: the ceiling's first try, and each common or grid size
-// (MTU_COMMON_SIZES, MTU_GRID).
+// (MTU_COMMON_SIZES, MTU_GRID). A probe that may only be late starts the
+// count again, once until the next mtu_search_update() (mtu_probe_late).
 #define MTU_PROBE_TRIES 2
 
 // The totals are derived from the following data:
@@ -490,6 +491,8 @@ struct UTPSocket {
 	OutgoingPacket *mtu_probe;
 	// probes lost in a row at mtu_probe_losses_size or less
 	uint32 mtu_probe_losses, mtu_probe_losses_size;
+	// a late probe started mtu_probe_losses again since mtu_search_update()
+	bool mtu_probe_late;
 	// the last probe counted lost: an ACK of its padded copy after the
 	// resend shows that size (its probe_size) gets through
 	uint32 mtu_lost_seq;
