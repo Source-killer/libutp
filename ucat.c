@@ -314,7 +314,10 @@ void send_packet(const utp_callback_arguments *a)
 		to = (const struct sockaddr *) &mapped;
 		tolen = sizeof(mapped);
 	}
-	sendto(fd, a->buf, a->len, 0, to, tolen);
+	// Linux: with IP_RECVERR, a pending ICMP error fails the next sendto(), which
+	// sends nothing and clears the error: send again
+	if (sendto(fd, a->buf, a->len, 0, to, tolen) < 0)
+		sendto(fd, a->buf, a->len, 0, to, tolen);
 }
 
 #ifdef __linux__
@@ -643,12 +646,17 @@ void network_loop(void)
 				addrlen = sizeof(src_addr);
 				len = recvfrom(fd, socket_data, sizeof(socket_data), MSG_DONTWAIT, (struct sockaddr *)&src_addr, &addrlen);
 				if (len < 0) {
-					if (errno == EAGAIN || errno == EWOULDBLOCK) {
-						utp_issue_deferred_acks(ctx);
-						break;
-					}
-					else
+					if (errno != EAGAIN && errno != EWOULDBLOCK) {
+						#ifdef __linux__
+						// IP_RECVERR: an ICMP error that came after poll() fails one
+						// recvfrom(). Its report is in the error queue
+						handle_icmp();
+						#else
 						pdie("recv");
+						#endif
+					}
+					utp_issue_deferred_acks(ctx);
+					break;
 				}
 
 				debug("Received %zd byte UDP packet from %s\n", len, addr_str((struct sockaddr *)&src_addr));
