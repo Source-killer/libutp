@@ -49,10 +49,16 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="src\utp_ack.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\utp_api.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\utp_callbacks.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\utp_ccontrol.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\utp_clock.cpp">

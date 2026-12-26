@@ -67,9 +67,11 @@ endif()
 add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     include/libutp/utp.h
     include/libutp/utp_types.h
+    src/utp_ack.cpp
     src/utp_api.cpp
     src/utp_callbacks.cpp
     src/utp_callbacks.h
+    src/utp_ccontrol.cpp
     src/utp_clock.cpp
     src/utp_clock.h
     src/utp_hash.cpp
