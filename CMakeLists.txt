@@ -81,11 +81,13 @@ add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     src/utp_packedsockaddr.cpp
     src/utp_packedsockaddr.h
     src/utp_packet.h
+    src/utp_send.cpp
     src/utp_socket.h
     src/utp_templates.h
     src/utp_timeout.cpp
     src/utp_utils.cpp
     src/utp_utils.h
+    src/utp_write.cpp
     ${LIBUTP_ADD_SOURCES})
 
 if(NOT LIBUTP_STANDALONE_BUILD)
