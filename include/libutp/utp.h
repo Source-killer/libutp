@@ -287,6 +287,8 @@ UTP_API	void*			utp_context_set_userdata		(utp_context *ctx, void *userdata);
 UTP_API	void*			utp_context_get_userdata		(utp_context *ctx);
 UTP_API	int				utp_context_set_option			(utp_context *ctx, int opt, int val);
 UTP_API	int				utp_context_get_option			(utp_context *ctx, int opt);
+// libutp reads buf until the call returns, also after the callbacks it makes meanwhile,
+// so a callback must not change or reuse buf.
 UTP_API	int				utp_process_udp					(utp_context *ctx, const byte *buf, size_t len, const struct sockaddr *to, socklen_t tolen);
 // Like utp_process_udp(), for a packet that arrived at received_us, such as from a kernel receive
 // timestamp, in the clock of the UTP_GET_MICROSECONDS callback. The default is C++'s
