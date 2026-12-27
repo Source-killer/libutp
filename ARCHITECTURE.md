@@ -76,7 +76,7 @@ delay sample to Congestion control.
 | From | Calls |
 |---|---|
 | Receive demux | Incoming, Lifecycle, Send, Callbacks |
-| Incoming | Reorder buffer, ACK, Congestion control, MTU search, Send, Callbacks |
+| Incoming | Reorder buffer, ACK, Congestion control, Send, Callbacks |
 | Reorder buffer | Callbacks |
 | ACK | Congestion control, MTU search, Send |
 | Write | Send |

@@ -929,4 +929,22 @@ static const uint32 PROBE_PADDING_MIN = (2 + 8) + 2;
 // Adds one delay sample of the peer to the average that gives the clock drift.
 void update_average_delay(UTPSocket *conn, const uint32 actual_delay);
 
+// utp_ack.cpp
+
+// What one ACK newly acks, cumulatively and selectively.
+struct AckCount {
+	int acks;
+	size_t acked_bytes;
+	int64 min_rtt;
+	bool oldest_acked, newly_acked, sack_empty;
+	uint64 max_sacked_send_nr;
+};
+
+void count_duplicate_ack(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
+	const uint8 pk_flags, const byte *selack_ptr, const AckCount &count, const uint64 time);
+void fast_timeout_retry(UTPSocket *conn, const int acks);
+void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
+	const uint8 pk_flags, const byte *selack_ptr, const uint64 time, const uint64 cut_send_nr,
+	UTPSocket::DelayCredit &credit);
+
 #endif //__UTP_SOCKET_H__
