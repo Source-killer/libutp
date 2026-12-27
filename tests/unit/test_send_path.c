@@ -13,7 +13,7 @@
 
 enum { HEADER = 20 };
 
-// MAX_FLIGHT_PACKETS in utp_internal.cpp
+// MAX_FLIGHT_PACKETS in utp_socket.h
 enum { MAX_FLIGHT = 1 + 124 * 8 };
 
 // Data packets seen by the hook, by seq_nr; length is the payload.

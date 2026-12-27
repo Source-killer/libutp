@@ -49,7 +49,7 @@ import traceback
 from pathlib import Path
 
 # 16 bytes: the MTU search ends once floor and ceiling are this close
-# (MTU_SEARCH_DONE_GAP in utp_internal.cpp)
+# (MTU_SEARCH_DONE_GAP in utp_mtu.cpp)
 DONE_GAP = 16
 
 # Case fields and the mtusim options they become

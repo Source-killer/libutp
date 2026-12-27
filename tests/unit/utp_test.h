@@ -272,7 +272,7 @@ struct test_conn test_done_at_ceiling(const struct test_peer *peer);
 // old floor are gone. A failed check after 50 ACKs. Returns
 // test_fragment_count.
 size_t test_ack_old_packets(struct test_conn *c);
-// The largest common link MTU (MTU_COMMON_SIZES in utp_internal.cpp) as UDP
+// The largest common link MTU (MTU_COMMON_SIZES in utp_mtu.cpp) as UDP
 // payload in [lo, hi), or 0 if there is none.
 int test_common_size(int ipv6, int lo, int hi);
 // The first probe after the ceiling try at test_context(1452)'s ceiling:

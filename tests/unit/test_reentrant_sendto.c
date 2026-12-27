@@ -13,7 +13,7 @@
 #include <string.h>
 
 enum { ID = 0x2000, DATA_LEN = 5, WRITE_LEN = 400, MAX_DEPTH = 3 };
-// KEEPALIVE_INTERVAL in utp_internal.cpp
+// KEEPALIVE_INTERVAL in utp_timeout.cpp
 enum { KEEPALIVE_MS = 29000 };
 
 static struct test_conn c;

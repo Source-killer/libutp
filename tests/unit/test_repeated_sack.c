@@ -10,7 +10,7 @@
 
 enum { UDP_MTU = 576, DATA_SIZE = UDP_MTU - TEST_HEADER, RTT_MS = 20 };
 enum { FLIGHT = 28, LOST = 21, LATE = 4, COPIES = 5 };
-enum { MAX_RESENDS_PER_SACK = 4 }; // selective_ack() in utp_internal.cpp
+enum { MAX_RESENDS_PER_SACK = 4 }; // selective_ack() in utp_ack.cpp
 
 // A flight of packets, and which of them the peer holds.
 struct flight {
