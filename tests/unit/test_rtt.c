@@ -65,6 +65,57 @@ static void check_sub_ms_rtt(void)
 	utp_destroy(c.ctx);
 }
 
+// Without ACK timestamps, the shortest round trip decides which copy it answers.
+static void check_resend_rtt(struct test_conn *c, uint64 ack_us, size_t repairs)
+{
+	(void)utp_write(c->s, test_data, 1000);
+	uint16 const seq = test_seq_of(test_sent);
+	// the tail loss probe resends it
+	size_t const sent = test_sent_count;
+	for (int ms = 0; ms < 1000 && test_sent_count == sent; ms++) {
+		test_now_ms++;
+		utp_check_timeouts(c->ctx);
+	}
+	test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == seq,
+		"rtt: %u is resent by the tail loss probe", seq);
+	test_now_extra_us += ack_us;
+	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
+	p.ack_nr = seq;
+	p.tv_usec = p.reply_micro = 0;
+	test_receive_pkt(c->ctx, c->peer, &p);
+	test_expect(test_tlp_repairs == repairs, "rtt: an ACK %llu us after the resend %s it",
+		(unsigned long long)ack_us, repairs ? "answers" : "does not answer");
+}
+
+static void check_shortest_rtt(void)
+{
+	struct {
+		uint64 sample_us;
+		uint64 ack_us;
+		size_t repairs;
+	} const cases[] = {
+		// An ACK before a 1.9 ms round trip ends answers the earlier copy.
+		{1900, 1500, 0},
+		{1900, 2500, 1},
+		// A sub-millisecond round trip also sets the resend threshold.
+		{700, 600, 0},
+		{700, 800, 1},
+	};
+	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+		struct test_conn c = test_connected(&test_ipv4, 1452, 2, 0x1001);
+		for (int j = 0; j < 20; j++) round_trip(&c, cases[i].sample_us);
+		check_resend_rtt(&c, cases[i].ack_us, cases[i].repairs);
+		utp_destroy(c.ctx);
+	}
+	// A round trip past 2^32 us does not wrap to a short one in the history.
+	struct test_conn c = test_connected(&test_ipv4, 1452, 2, 0x1001);
+	for (int i = 0; i < 20; i++) round_trip(&c, 1900);
+	round_trip(&c, 4294967296ULL + 500);
+	for (int i = 0; i < 200; i++) round_trip(&c, 1900);
+	check_resend_rtt(&c, 1000, 0);
+	utp_destroy(c.ctx);
+}
+
 static long rtt_at_connect;
 static void read_rtt_at_connect(utp_socket *s, int state)
 {
@@ -174,6 +225,7 @@ int main(void)
 	check_rtt();
 	check_short_rtt();
 	check_sub_ms_rtt();
+	check_shortest_rtt();
 	check_rtt_at_connect();
 	check_delay_sample_drift();
 	check_clock_back();
