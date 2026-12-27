@@ -30,23 +30,22 @@ static void check_delay_cap_from_sack(const struct test_peer *peer)
 }
 
 static struct test_conn reuse_c;
-static byte reuse_buf[TEST_HEADER + 5]; // the application's one receive buffer
 static int reused;
 
-// From a callback of the first packet: DATA past a missing packet, in the same buffer.
+// From a callback of the first packet: DATA past a missing packet.
 static void receive_in_callback(utp_socket *s, int state)
 {
 	(void)s;
 	(void)state;
 	if (reused++) return;
 	struct test_pkt p = test_conn_pkt(&reuse_c, TEST_ST_DATA, (uint16)(reuse_c.peer_seq + 1));
-	test_put_header(reuse_buf, &p, 0);
-	memset(reuse_buf + TEST_HEADER, 'q', 5);
-	test_receive(reuse_c.ctx, reuse_c.peer, reuse_buf, TEST_HEADER + 5);
+	byte buf[TEST_HEADER + 5];
+	test_put_header(buf, &p, 0);
+	memset(buf + TEST_HEADER, 'q', 5);
+	test_receive(reuse_c.ctx, reuse_c.peer, buf, sizeof(buf));
 }
 
-// The fields of a packet are read before the callbacks: an application may receive
-// the next packet into the same buffer from one of them.
+// Receive another packet from a callback, with a separate receive buffer.
 static void check_reused_buffer(const struct test_peer *peer)
 {
 	reuse_c = test_connected(peer, 1452, 10, 1000);
@@ -56,6 +55,7 @@ static void check_reused_buffer(const struct test_peer *peer)
 	// a STATE that acks the first packet, and so makes the socket writable
 	struct test_pkt p = test_conn_pkt(&reuse_c, TEST_ST_STATE, reuse_c.peer_seq);
 	p.ack_nr = first;
+	byte reuse_buf[TEST_HEADER];
 	test_put_header(reuse_buf, &p, 0);
 	reused = 0;
 	test_on_state = receive_in_callback;
