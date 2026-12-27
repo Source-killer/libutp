@@ -18,7 +18,7 @@
 
 enum { MTU = 1452, SYN_SEQ = 1000, FLIGHT = 5 };
 
-// SACK_MAX_BYTES in utp_internal.cpp, and the packets a mask of that length reports on: one for
+// SACK_MAX_BYTES in utp_packet.h, and the packets a mask of that length reports on: one for
 // each bit, and the one before them, which is missing.
 enum { LONGEST_MASK = 124, REACH = 1 + LONGEST_MASK * 8 };
 
