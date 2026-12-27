@@ -215,8 +215,9 @@ void UTPSocket::send_window_probe()
 
 	const uint16 next_seq_nr = seq_nr;
 	send_ack();
-	// A callback of the ACK's may have queued a packet, for example a FIN: no probe follows it.
-	if (seq_nr != next_seq_nr) return;
+	// A callback of the ACK's may have queued a packet, for example a FIN, or ended the
+	// connection: no probe follows either.
+	if (seq_nr != next_seq_nr || state >= CS_RESET) return;
 
 	byte packet[sizeof(PacketFormatV1) + 1] = {};
 	PacketFormatV1 *const p1 = (PacketFormatV1*)packet;
@@ -284,6 +285,9 @@ static byte *write_padding(byte *p, size_t pad)
 
 void UTPSocket::send_packet(OutgoingPacket *pkt)
 {
+	// An ended connection keeps its packets, and ACKs, timers and a send loop still reach them.
+	if (state >= CS_RESET) return;
+
 	// only count against the quota the first time we
 	// send the packet. Don't enforce quota when closing
 	// a socket. Only enforce the quota when we're sending
@@ -492,7 +496,7 @@ bool UTPSocket::flush_packets()
 	// send packets that are waiting on the pacer to be sent
 	// i has to be an unsigned 16 bit counter to wrap correctly
 	// signed types are not guaranteed to wrap the way you expect
-	for (uint16 i = first; i != seq_nr; ++i) {
+	for (uint16 i = first; i != seq_nr && state < CS_RESET; ++i) {
 		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(i);
 		if (pkt == 0 || (pkt->transmissions > 0 && pkt->need_resend == false)) {
 			if (flush_from == i) flush_from = i + 1;
