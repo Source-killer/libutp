@@ -379,8 +379,6 @@ struct UTPSocket {
 	bool got_fin:1;
 	// UTP_ICMP_SOFT: take every ICMP error as soft
 	bool icmp_soft:1;
-	// Timeout procedure
-	bool fast_timeout:1;
 	// A tail loss probe went out since the peer last acknowledged the oldest packet
 	bool probe_sent:1;
 	// A timeout has resent since the peer last acknowledged a packet (retransmit_count skips
@@ -442,10 +440,8 @@ struct UTPSocket {
 	// This is the sequence number for the next packet to be sent.
 	uint16 seq_nr;
 
-	uint16 timeout_seq_nr;
-
 	// The first packet that three duplicate ACKs without a selective ACK may resend, so that
-	// they resend each packet once, and the next one that the fast timeout-retry resends.
+	// they resend each packet once.
 	// selective_ack() and resend_lost_packets() do not check it: they go by send_nr and
 	// time_sent, and resend a packet again when its resend is lost.
 	uint16 fast_resend_seq_nr;

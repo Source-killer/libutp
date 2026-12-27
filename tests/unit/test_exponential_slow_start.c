@@ -480,34 +480,6 @@ static void check_repeat_timeout_not_undone(void)
 	utp_destroy(c.ctx);
 }
 
-// On a two-way connection, the peer's DATA can ACK ours and open the window. The resends that
-// go out then carry an ack_nr that already counts that DATA: a peer whose RACK reads a DATA
-// packet's ack_nr would take a stale one as a loss.
-static void check_flush_acks_incoming_data(void)
-{
-	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
-	test_conn_grow(&c, 2);
-	uint16 first;
-	size_t const flight = test_conn_fill(&c, &first);
-	probe_then_timeout(c.ctx);
-
-	// The peer's DATA acks the oldest packet: the window doubles, and the next ones go out again.
-	size_t const before = test_sent_count;
-	test_now_ms += 20;
-	c.peer_ack = first;
-	struct test_pkt data = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
-	data.data = test_data;
-	data.len = 10;
-	test_receive_pkt(c.ctx, c.peer, &data);
-	// The fast timeout-retry resends the next packet, and flush_packets() the rest, both after
-	// ack_nr counts the DATA. The last one is checked.
-	test_expect(flight > 3 && test_sent_count > before + 1 && test_type_of(test_sent) == TEST_ST_DATA &&
-		test_seq_of(test_sent) == (uint16)(first + test_sent_count - before) && test_ack_of(test_sent) == c.peer_seq,
-		"two-way: a flushed resend acks the peer's DATA (ack_nr %u, the DATA is %u)",
-		test_ack_of(test_sent), c.peer_seq);
-	utp_destroy(c.ctx);
-}
-
 // Since `from`, packets of `type` sent, and how many of them ack less than `ack_nr`.
 static size_t sent_of_type(size_t from, int type, uint16 ack_nr, size_t *stale)
 {
@@ -573,7 +545,8 @@ static struct test_conn timed_out_flight(uint16 *first)
 	return c;
 }
 
-// The resends that DATA lets out carry its ACK: no ST_STATE follows them.
+// The resends that DATA lets out carry its ACK: no ST_STATE follows them. A peer whose RACK reads
+// a DATA packet's ack_nr would take a stale one as a loss.
 static void check_no_extra_state(void)
 {
 	uint16 first;
@@ -581,8 +554,30 @@ static void check_no_extra_state(void)
 	size_t stale;
 	size_t const before = receive_acking_data(&c, first, c.peer_seq);
 	size_t const states = sent_of_type(before, TEST_ST_STATE, c.peer_seq, &stale);
-	test_expect(states == 0 && sent_of_type(before, TEST_ST_DATA, c.peer_seq, &stale) > 0,
-		"two-way: resends carry the ACK of the peer's DATA, %zu ST_STATE", states);
+	size_t const resends = sent_of_type(before, TEST_ST_DATA, c.peer_seq, &stale);
+	test_expect(states == 0 && resends > 1 && stale == 0,
+		"two-way: %zu of %zu resends do not ack the peer's DATA, %zu ST_STATE", stale, resends, states);
+	utp_destroy(c.ctx);
+}
+
+// Six packets are lost before a timeout, and a selective ACK resends four of them at once. The next
+// one acks those four and resends a later hole: the oldest packet goes too, past a closed window.
+static void check_oldest_resend_past_window(void)
+{
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+	test_conn_grow(&c, 3);
+	uint16 first;
+	(void)test_conn_fill(&c, &first);
+	test_peer_window = 0;
+	test_conn_sack(&c, (uint16)(first - 1), 0xE0); // holds first + 6 to + 8
+	probe_then_timeout(c.ctx);
+	size_t const before = test_sent_count;
+	test_conn_sack(&c, (uint16)(first + 3), 0xEE); // and first + 10 to + 12
+	int oldest = 0;
+	for (size_t i = before; i < test_sent_count; i++)
+		oldest += test_seq_of(test_sent_nth(i)->head) == (uint16)(first + 4);
+	test_expect(oldest == 1 && test_sent_count == before + 2,
+		"closed window: the oldest packet is resent %d times (%zu sent)", oldest, test_sent_count - before);
 	utp_destroy(c.ctx);
 }
 
@@ -872,8 +867,8 @@ int main(void)
 	check_batched_acks(20000);
 	check_batched_acks(300);
 	check_one_ack_doubles_at_most();
-	check_flush_acks_incoming_data();
 	check_no_extra_state();
+	check_oldest_resend_past_window();
 	check_later_timeout_cuts_again();
 	check_state_for_sack();
 	check_writable_after_ack_nr();

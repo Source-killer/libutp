@@ -334,8 +334,7 @@ static void check_lost_burst(void)
 		p.sack_len = 4;
 		test_receive_pkt(c.ctx, c.peer, &p);
 		// The next packet goes out again by this ACK at the latest. Slow start can open the window
-		// for flush_packets() to resend it on an earlier ACK, and then the fast timeout-retry
-		// skips it (#19).
+		// for flush_packets() to resend it on an earlier ACK (#19).
 		uint16 const next = (uint16)(first + i + 1);
 		int resent = 0;
 		for (size_t n = after_timeout; n < test_sent_count; ++n)

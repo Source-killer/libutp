@@ -32,9 +32,8 @@ int main(void)
 	utp_check_timeouts(c.ctx);
 	test_expect(test_sent_count == 9 && test_seq_of(test_sent) == 65534,
 		"timeout retransmits the oldest packet");
-	// The ACK doubles the window to two packets. The fast timeout path resends
-	// one packet per ACK, 65535, so 0 comes from flush_packets(), which has to
-	// find it across the wrap.
+	// The ACK doubles the window to two packets: flush_packets() resends 65535,
+	// and has to find 0 across the wrap.
 	test_now_ms += 80;
 	test_conn_ack(&c, 65534);
 	test_expect(test_sent_count == 11 && test_seq_of(test_sent_nth(9)->head) == 65535 &&

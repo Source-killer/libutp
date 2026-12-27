@@ -266,65 +266,6 @@ static void count_duplicate_ack(UTPSocket *conn, const PacketFormatV1 *pf1, cons
 	}
 }
 
-static void fast_timeout_retry(UTPSocket *conn, const int acks)
-{
-	// Fast timeout-retry. Only an ACK of a packet of the timed-out flight moves it on. A
-	// duplicate ACK changes nothing here; let through, it would end the mode whenever
-	// fast_resend_seq_nr has moved past the oldest packet.
-	if (conn->fast_timeout && acks > 0) {
-
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "Fast timeout %u,%u,%u?", (uint)conn->cur_window, conn->seq_nr - conn->timeout_seq_nr, conn->timeout_seq_nr);
-		#endif
-
-		const uint16 oldest = (conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK;
-		// Resend the oldest packet while it is the next one this mode resends. Once the
-		// timeout's flight is acked, the mode ends.
-		if (oldest == conn->fast_resend_seq_nr
-			&& wrapping_compare_less(oldest, conn->timeout_seq_nr, ACK_NR_MASK)) {
-			// Resend the oldest packet if the timeout marked it and nothing has resent it
-			// since: the timeout itself resent the oldest, and flush_packets() resends the
-			// rest of the flight as the window opens. A resend clears need_resend.
-			// Only check_timeouts() marks packets, so new data sent after the timeout is
-			// never resent here.
-			// This moves fast_resend_seq_nr only past a packet it resends. If a resend by
-			// flush_packets() is lost, three duplicate ACKs without a selective ACK must
-			// still be able to resend the packet.
-			OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(oldest);
-			if (pkt && pkt->transmissions > 0 && pkt->need_resend) {
-
-				#if UTP_DEBUG_LOGGING
-				conn->log(UTP_LOG_DEBUG, "Packet %u fast timeout-retry.", oldest);
-				#endif
-
-				++conn->_stats.fastrexmit;
-
-				conn->fast_resend_seq_nr++;
-				conn->send_packet(pkt);
-			}
-		} else {
-			conn->fast_timeout = false;
-		}
-	}
-}
-
-// The packets an ACK sends at once: the tail Nagle held, unless the peer's window holds it, and the
-// next resend after a timeout. They carry ack_nr. `nagle_tail`: the ACK left one packet in the
-// queue. That packet goes even if a callback has queued more behind it since.
-static void send_for_ack(UTPSocket *const conn, const int acks, const bool nagle_tail)
-{
-	// flush Nagle, unless the peer's window holds the packet
-	if (nagle_tail && conn->cur_window_packets > 0 && !conn->window_holds_oldest()) {
-		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
-		// do we still have quota?
-		if (pkt->transmissions == 0) {
-			conn->send_packet(pkt);
-		}
-	}
-
-	fast_timeout_retry(conn, acks);
-}
-
 static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
 	const uint64 time, const int acks, UTPSocket::DelayCredit &credit)
 {
@@ -381,6 +322,10 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 
 	// this invariant should always be true
 	assert(conn->cur_window_packets == 0 || conn->outbuf.get(conn->seq_nr - conn->cur_window_packets));
+
+	// The tail that Nagle held goes out now, also into a window below a full packet (flush_packets()).
+	if (conn->cur_window_packets == 1 && conn->cur_window == 0 && !conn->window_holds_oldest())
+		conn->zerowindow_time = conn->ctx->current_ms;
 }
 
 static void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
@@ -529,8 +474,7 @@ static bool complete_connect(UTPSocket *conn, const uint16 pk_ack_nr, const uint
 }
 
 // Delivers an in-order packet, and what waited for it in the reorder buffer.
-static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len, const int acks,
-	const bool nagle_tail)
+static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len)
 {
 	size_t count = len;
 	if (count > 0 && conn->state != CS_FIN_SENT) {
@@ -593,13 +537,7 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 		free_inbuf_entry(pp);
 	}
 
-	// on_read and on_state_change above may have closed the socket
-	if (conn->state != CS_DESTROY) send_for_ack(conn, acks, nagle_tail);
-	// After send_for_ack(): what that sends may be lost, so the ACK goes on its own too. A
-	// packet that flush_packets() sends carries it instead (send_packet()).
 	conn->schedule_ack();
-	if (conn->state != CS_DESTROY) conn->flush_packets();
-	conn->notify_writable();
 }
 
 // Getting an out of order packet.
@@ -689,7 +627,7 @@ static size_t hold_out_of_order(UTPSocket *conn, const uint16 pk_seq_nr, const u
 }
 
 static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uint8 pk_flags,
-	const uint seqnr, const byte *data, const byte *packet_end, const int acks, const bool nagle_tail)
+	const uint seqnr, const byte *data, const byte *packet_end)
 {
 	if (pk_flags == ST_STATE) {
 		// This is a state packet only.
@@ -727,7 +665,7 @@ static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uin
 
 	const size_t len = (size_t)(packet_end - data);
 	if (seqnr != 0) return hold_out_of_order(conn, pk_seq_nr, seqnr, data, len);
-	deliver_in_order(conn, data, len, acks, nagle_tail);
+	deliver_in_order(conn, data, len);
 	return len;
 }
 
@@ -847,7 +785,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		return 0;
 	}
 
-	uint seqnr = conn->past_expected(pk_seq_nr);
+	const uint seqnr = conn->past_expected(pk_seq_nr);
 
 	// Getting an invalid sequence number?
 	if (seqnr >= REORDER_BUFFER_MAX_SIZE) {
@@ -917,15 +855,6 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		ack_sent_packets(conn, pf1, pk_ack_nr, time, acks, credit);
 	}
 
-	// Read before the callbacks below, which may queue behind the tail (utp_close())
-	const bool nagle_tail = conn->cur_window_packets == 1;
-
-	// DATA and FIN send later, after any move of ack_nr. ST_STATE and a selective ACK cannot
-	// wait: the fast timeout-retry must go before resend_losses(), which can end fast-timeout mode.
-	// send_for_ack() runs once for a packet: a second run can end fast-timeout mode too.
-	const bool sends_now = pk_flags == ST_STATE || selack_ptr != NULL;
-	if (sends_now) send_for_ack(conn, acks, nagle_tail);
-
 	resend_losses(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, time, cut_send_nr, credit);
 
 	// only apply the congestion controller on acks
@@ -961,27 +890,13 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	// The callbacks so far may have handed us other packets of this connection, or a copy of
 	// this one, and so moved ack_nr.
-	seqnr = conn->past_expected(pk_seq_nr);
+	const size_t taken = receive_payload(conn, pk_seq_nr, pk_flags, conn->past_expected(pk_seq_nr),
+		data, packet_end);
 
-	// An ACK or a window update can make room for queued packets or
-	// retransmissions. flush_packets() skips packets already in flight.
-	// The packets carry ack_nr: an in-order DATA or FIN packet moves it
-	// below, so for one, flush once it has.
-	// The writable callback comes after that flush: a write in it goes behind the resends.
-	bool const moves_ack_nr = pk_flags != ST_STATE && seqnr == 0 && (conn->state == CS_CONNECTED
-		|| conn->state == CS_CONNECTED_FULL || conn->state == CS_FIN_SENT);
-	if (!moves_ack_nr) {
-		if (conn->state != CS_DESTROY) {
-			if (!sends_now) send_for_ack(conn, acks, nagle_tail);
-			conn->flush_packets();
-		}
-		// In case the ack dropped the current window below the max_window size
-		conn->notify_writable();
-		// as above: both call back
-		seqnr = conn->past_expected(pk_seq_nr);
-	}
-
-	const bool sends_later = moves_ack_nr && !sends_now;
-	return receive_payload(conn, pk_seq_nr, pk_flags, seqnr, data, packet_end,
-		sends_later ? acks : 0, sends_later && nagle_tail);
+	// An ACK or a window update can make room for queued packets or retransmissions. They go out
+	// here, once ack_nr counts this packet, and carry its ACK (send_packet()). The writable
+	// callback comes after them: a write in it goes behind the resends.
+	if (conn->state != CS_DESTROY) conn->flush_packets();
+	conn->notify_writable();
+	return taken;
 }

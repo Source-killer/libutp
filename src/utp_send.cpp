@@ -496,12 +496,12 @@ bool UTPSocket::flush_packets()
 			continue;
 		}
 		// have we run out of quota? Each packet waits for the room of a full one, until a window
-		// probe is due: then one that fits the window goes. With nothing in flight, one resend
-		// goes out even past the window: the peer's window may stay under one packet, and in
-		// CS_GOT_FIN no timeout resends.
+		// probe is due: then one that fits the window goes. A resend of the oldest packet goes out
+		// even past the window, as in TCP (RFC 6582, 3.2): the peer's window may stay under one
+		// packet, and in CS_GOT_FIN no timeout resends.
 		const bool resend = pkt->transmissions > 0;
 		const size_t room = window_probe_due() ? pkt->payload : packet_size;
-		if (is_full(room, resend) && !(resend && cur_window == 0)) return true;
+		if (is_full(room, resend) && !(resend && i == oldest)) return true;
 
 		// Nagle check
 		// don't send the last packet if we have one packet in-flight

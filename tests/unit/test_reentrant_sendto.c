@@ -40,10 +40,12 @@ static void hand_over_in_sendto(utp_callback_arguments *a)
 	test_send_seq(&c, handed_seq, DATA_LEN);
 }
 
-static void hand_over_and_ack_in_sendto(utp_callback_arguments *a)
+static uint64 hand_over_and_ack_in_delay_sample(utp_callback_arguments *a)
 {
+	utp_set_callback(a->context, UTP_ON_DELAY_SAMPLE, NULL);
 	hand_over_in_sendto(a);
 	utp_issue_deferred_acks(a->context);
+	return 0;
 }
 
 // Keep what is read, and write an answer to the DATA of handed_seq.
@@ -180,7 +182,7 @@ static void check_data_arrives_in_keepalive(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// The ACK in DATA makes libutp send, and UTP_SENDTO hands over a copy of the DATA and acks it.
+// The ACK in DATA gives a delay sample, and its callback hands over a copy of the DATA and acks it.
 // The DATA is then a duplicate: counted, and acked again, as the first ACK may be lost.
 static void check_duplicate_of_handed_over(const struct test_peer *peer)
 {
@@ -188,16 +190,16 @@ static void check_duplicate_of_handed_over(const struct test_peer *peer)
 	write_and_wait();
 	handed_seq = c.peer_seq;
 	uint32 const duplicates = utp_get_stats(c.s)->nduprecv;
-	test_sendto_hook = hand_over_and_ack_in_sendto;
+	utp_set_callback(c.ctx, UTP_ON_DELAY_SAMPLE, hand_over_and_ack_in_delay_sample);
 	receive_data();
-	test_expect(test_sendto_hook == NULL && utp_get_stats(c.s)->nduprecv == duplicates + 1,
-		"%s: DATA after its copy from UTP_SENDTO: %u duplicates counted, want 1", peer->name,
+	test_expect(utp_get_stats(c.s)->nduprecv == duplicates + 1,
+		"%s: DATA after its copy from UTP_ON_DELAY_SAMPLE: %u duplicates counted, want 1", peer->name,
 		utp_get_stats(c.s)->nduprecv - duplicates);
 	size_t const before = test_sent_count;
 	utp_issue_deferred_acks(c.ctx);
 	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE
 		&& test_ack_of(test_sent) == handed_seq,
-		"%s: DATA after its copy from UTP_SENDTO: %zu ACKs, want 1; the last packet acks %u, want %u",
+		"%s: DATA after its copy from UTP_ON_DELAY_SAMPLE: %zu ACKs, want 1; the last packet acks %u, want %u",
 		peer->name, test_sent_count - before, test_ack_of(test_sent), handed_seq);
 	utp_destroy(c.ctx);
 }
