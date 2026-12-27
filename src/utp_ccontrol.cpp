@@ -31,6 +31,9 @@
 // in one window have 0 delay, window size will increase by this number.
 // Typically it's less. TCP increases one MSS per RTT, which is 1500
 #define MAX_CWND_INCREASE_BYTES_PER_RTT 3000
+// An idle connection's window decays at a timeout only after this many ms without an ACK: the old
+// 1 s RTO floor, so a sender that pauses between bursts keeps its window as before MIN_RTO fell.
+#define MIN_IDLE_DECAY 1000
 
 size_t UTPSocket::delay_decrease(const DelayCredit& credit, const double overshoot) noexcept
 {
@@ -228,6 +231,88 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 			current_delay_sum, current_delay_samples, average_delay_base,
 			uint64(last_maxed_out_window), int(opt_sndbuf), uint64(ctx->current_ms));
 	return delay_sample_ms;
+}
+
+// The window cut of a timeout that is a loss of the path
+void UTPSocket::cut_window_on_timeout(const int packet_size)
+{
+	// On Timeout
+	duplicate_ack = 0;
+
+	if ((cur_window_packets == 0) && ((int)max_window > packet_size)) {
+		// we don't have any packets in-flight, even though
+		// we could. This implies that the connection is just
+		// idling. No need to be aggressive about resetting the
+		// congestion window. Just let it decay by a 3:rd.
+		// don't set it any lower than the packet size though
+		if ((int)(ctx->current_ms - last_acked) >= MIN_IDLE_DECAY)
+			max_window = std::max<size_t>(max_window * 2 / 3, size_t(packet_size));
+	} else {
+		// With packets in flight, the oldest is in outbuf (the resend below asserts
+		// it). Its timed_out bit tells a repeated timeout of these packets from the
+		// first. retransmit_count can't: any ACK, a selective one too, clears it, and
+		// an MTU probe's timeout counts in it.
+		const OutgoingPacket *oldest_pkt = cur_window_packets > 0
+			? (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets) : NULL;
+		const bool first_timeout = oldest_pkt != NULL && !oldest_pkt->timed_out;
+
+		// The first timeout of these packets may be spurious: a delay spike, not a
+		// loss. Keep the state it replaces, for the first ACK to judge. The timeouts
+		// after it, until an ACK, are the same spike's: the first ACK still judges.
+		// Not when a packet waits for a resend already: RACK or an earlier timeout
+		// found a loss, which an undo would take back.
+		if (first_timeout) {
+			undo_max_window = max_window;
+			undo_slow_start = slow_start;
+			undo_ssthresh = ssthresh;
+			undo_loss_cuts = _stats.loss_cuts;
+			undo_loss_cut_bytes = _stats.loss_cut_bytes;
+			undo_loss_cut_send_nr = loss_cut_send_nr;
+			bool loss_known = false;
+			for (int i = 0; i < cur_window_packets && !loss_known; ++i) {
+				const OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
+				loss_known = pkt != NULL && pkt->need_resend;
+			}
+			timeout_undo_pending = !loss_known;
+			if (timeout_undo_pending) {
+				// Judge only if it was resent once before (the tail loss probe, RACK, a
+				// selective ACK or an earlier timeout), which restarted the timeout, and
+				// measure from that resend: an ACK echoing an earlier copy answers the
+				// original. A probe lost for its size went out once more, unpadded, before
+				// any congestion resend. The peer echoes the last packet it took, not the one
+				// that filled the gap: measured from the timeout's own resend, a packet of
+				// ours reordered behind it would pass a real loss for a delay spike. Resent
+				// twice, the first resend's time is gone.
+				const uint first_sends = oldest_pkt->lost_for_size ? 2U : 1U;
+				timeout_undo_pending = oldest_pkt->transmissions == first_sends + 1;
+				undo_first_resend = oldest_pkt->time_sent;
+			}
+		}
+
+		// Packets in flight timed out, or the window is one packet or less:
+		// delay shrank it, or timeouts on an idle connection decayed it.
+		// Restart from one packet. Slow start doubles the window, so when data
+		// was lost, stop it at half of what was in flight, as TCP does (RFC
+		// 5681 3.1). With nothing in flight nothing was lost, so ssthresh
+		// stays, as on TCP's restart after idle (RFC 5681 4.1). A repeated
+		// timeout of the same packets keeps the ssthresh of the first: the
+		// window is already one packet, and halving that would end the next
+		// slow start after two. cur_window > 0, so there is an oldest packet.
+		if (cur_window > 0 && first_timeout) {
+			ssthresh = cur_window / 2;
+		}
+		// In each case, keep it at two packets of the current size or more (RFC
+		// 5681, equation 4): with less, the first ACK ends slow start before the
+		// window doubles.
+		ssthresh = std::max<size_t>(ssthresh, 2 * size_t(packet_size));
+		if ((size_t)packet_size < max_window) {
+			++_stats.loss_cuts;
+			_stats.loss_cut_bytes += max_window - packet_size;
+		}
+		max_window = packet_size;
+		slow_start = true;
+		loss_cut_send_nr = next_send_nr;
+	}
 }
 
 void update_average_delay(UTPSocket *conn, const uint32 actual_delay)
