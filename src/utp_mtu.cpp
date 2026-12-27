@@ -31,6 +31,9 @@
 // less: another probe would gain at most that, about 1% of a 1400-byte packet
 #define MTU_SEARCH_DONE_GAP 16
 
+// The time until the path MTU is searched again, as RFC 1191 (6.3) suggests 10 minutes or more
+#define MTU_SEARCH_INTERVAL_MS (30 * 60 * 1000)
+
 // The IPv4 search's floor, a UDP payload: a 604-byte datagram, 28 bytes over
 // IPV4_MIN_DATAGRAM
 #define MTU_IPV4_FLOOR 576
@@ -169,9 +172,8 @@ void UTPSocket::mtu_search_update()
 		mtu.last = mtu.floor;
 		mtu_log("DONE");
 		mtu.ceiling = mtu.floor;
-		assert(mtu.floor <= mtu.ceiling);
 		// Do another search in 30 minutes
-		mtu.discover_time = utp_socket_milliseconds(ctx, this) + 30 * 60 * 1000;
+		mtu.discover_time = utp_socket_milliseconds(ctx, this) + MTU_SEARCH_INTERVAL_MS;
 		return;
 	}
 	uint32 const grid = common != 0 ? 0 : mtu_grid_size(lo, mtu.ceiling);
@@ -486,5 +488,5 @@ void UTPSocket::mtu_reset(uint32 max_ceiling)
 	// reported ceiling the host's MTU does not lower is still the report's.
 	mtu_search_from_ceiling(mtu_family_floor(), mtu.ceiling == max_ceiling);
 	mtu_log("RESET");
-	mtu.discover_time = utp_socket_milliseconds(ctx, this) + 30 * 60 * 1000;
+	mtu.discover_time = utp_socket_milliseconds(ctx, this) + MTU_SEARCH_INTERVAL_MS;
 }
