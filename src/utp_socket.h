@@ -58,7 +58,7 @@
 #define MAX_WINDOW_DECAY 100 // ms
 
 #define REORDER_BUFFER_MAX_SIZE 2048
-#define OUTGOING_BUFFER_MAX_SIZE 1024
+#define OUTGOING_BUFFER_MAX_SIZE 2048
 
 // The most packets in flight: as many as the longest selective ACK libutp writes reports on.
 // That is one for each bit, and the packet before the first bit, which is always missing.

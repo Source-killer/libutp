@@ -194,8 +194,8 @@ static void check_ethernet_full_window(const struct test_peer *peer)
 		"ethernet %s: ack_nr still %d", peer->name, SEQ);
 	size_t sack_len;
 	size_t const sent_bits = test_sack_bit_count(&sack_len);
-	test_expect(sack_len == 124 && sent_bits == 992,
-		"ethernet %s: all 992 SACK bits set (len %zu, bits %zu)", peer->name, sack_len, sent_bits);
+	test_expect(sack_len == 128 && sent_bits == 1023,
+		"ethernet %s: all 1023 SACK bits set (len %zu, bits %zu)", peer->name, sack_len, sent_bits);
 
 	test_send_seq(&c, SEQ + 1, MAX_ETH_PAYLOAD);
 	test_expect(read_total == (size_t)1024 * MAX_ETH_PAYLOAD && !read_mismatch,

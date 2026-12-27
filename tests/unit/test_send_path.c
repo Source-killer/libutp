@@ -14,7 +14,7 @@
 enum { HEADER = 20 };
 
 // MAX_FLIGHT_PACKETS in utp_socket.h
-enum { MAX_FLIGHT = 1 + 124 * 8 };
+enum { MAX_FLIGHT = 1 + 252 * 8, FLIGHT_BUFFER = 4 << 20 };
 
 // Data packets seen by the hook, by seq_nr; length is the payload.
 static unsigned transmissions[65536];
@@ -288,14 +288,21 @@ static void check_write_onto_held_packet(void)
 	utp_destroy(ctx);
 }
 
+// Buffers for more than a full flight: the default UTP_SNDBUF and peer window are too small.
+static void take_full_flight(utp_socket *s)
+{
+	test_expect(utp_setsockopt(s, UTP_SNDBUF, FLIGHT_BUFFER) == 0, "UTP_SNDBUF is set");
+	test_peer_window = FLIGHT_BUFFER;
+}
+
 // A run stops at MAX_FLIGHT packets in flight, with no packet left waiting. An ACK of one packet
 // makes the socket writable, with room for one more.
 static void check_full_flight(void)
 {
 	utp_context *ctx;
-	// at the 576-byte MTU floor no MTU probe is sent, and a full flight fits the default
-	// UTP_SNDBUF and peer window
+	// at the 576-byte MTU floor no MTU probe is sent
 	utp_socket *s = open_connection(&ctx, 576);
+	take_full_flight(s);
 	size_t const packet = 576 - HEADER;
 
 	// ACK after 50 ms: max_send_window() then allows more than a full flight of packets.
@@ -344,6 +351,7 @@ static void check_full_unsent_queue(void)
 {
 	utp_context *ctx;
 	utp_socket *s = open_connection(&ctx, 576);
+	take_full_flight(s);
 	size_t const packet = 576 - HEADER;
 	for (int round = 0; round < 400 && test_max_window < (long)(MAX_FLIGHT * packet); round++) {
 		while (write_stream_bytes(s, 64 * packet) > 0) {
