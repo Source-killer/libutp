@@ -222,6 +222,8 @@ void test_send_str(struct test_conn *c, int type, uint16 seq, const char *data);
 // acks `sack` (4 bytes of bits, 0 for none).
 void test_conn_sack(struct test_conn *c, uint16 ack_nr, uint32 sack);
 void test_conn_ack(struct test_conn *c, uint16 ack_nr);
+// An ICMP port unreachable that quotes the header of `pkt`, a packet of `c`.
+void test_conn_icmp(const struct test_conn *c, const byte *pkt);
 
 // Send libutp's deferred ACK; returns whether there was one.
 int test_flush_ack(struct test_conn *c);
