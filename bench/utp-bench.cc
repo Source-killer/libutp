@@ -105,6 +105,7 @@ struct Options
     bool verify = false;
     size_t source_size = 0; // --source-mib; 0: write from one 64 KiB buffer
     size_t write_chunk = 64 * 1024; // --write-kib
+    double app_rate = 0; // --app-rate-mbit, bytes per ns; 0: the sender writes whenever libutp takes it
     // threads
     bool threaded = false;
     int cpus[2] = {}; // sender, receiver; parse() sets the default
@@ -208,6 +209,9 @@ OptionSpec const options[] = {
     { "--write-kib", "K", Scope::Any, nullptr,
       "bytes per write call (default 64; more needs --source-mib)",
       INT(1, 1 << 20, o.write_chunk = static_cast<size_t>(v) << 10) }, // up to 1 GiB
+    { "--app-rate-mbit", "R", Scope::Any, nullptr,
+      "the sender has R Mbit/s to send, written in whole --write-kib pieces after the next packet or 5 ms wait",
+      NUM(o.app_rate = mbit_to_bytes_per_ns(v)) },
     { "--threads", nullptr, Scope::Any, nullptr, "each context on its own pinned thread (adds each thread's CPU)",
       FLAG(o.threaded = true) },
     { "--cpus", "A,B", Scope::Any, "--threads", "the sender's and the receiver's CPU (default: the first two this process may run on)",
@@ -1630,12 +1634,21 @@ uint64_t bytes_sent = 0;
 unsigned char payload[64 * 1024];
 Clock::time_point end_time; // set by the thread that sets done, read after both have joined
 
-void fill_send_window()
+void fill_send_window(Clock::time_point start)
 {
-    while (writable && bytes_sent < opt.bytes_to_send)
+    uint64_t limit = opt.bytes_to_send;
+    if (opt.app_rate > 0)
+    {
+        double const due = opt.app_rate * since(start) * 1e9; // since() is in s, app_rate in bytes per ns
+        if (due < static_cast<double>(limit))                 // a huge or inf rate does not fit a uint64_t
+        {
+            limit = static_cast<uint64_t>(due) / opt.write_chunk * opt.write_chunk;
+        }
+    }
+    while (writable && bytes_sent < limit)
     {
         unsigned char* from = payload;
-        size_t want = std::min<uint64_t>(opt.write_chunk, opt.bytes_to_send - bytes_sent);
+        size_t want = std::min<uint64_t>(opt.write_chunk, limit - bytes_sent);
         if (source)
         {
             size_t const at = bytes_sent % opt.source_size;
@@ -1785,7 +1798,7 @@ void run_sender()
     double const c0 = clock_seconds(CLOCK_THREAD_CPUTIME_ID);
     for (;;)
     {
-        fill_send_window();
+        fill_send_window(series.start);
         net->flush(sender);
         if (done.load(std::memory_order_relaxed) || finished())
         {
@@ -1834,7 +1847,7 @@ void run_single()
 {
     for (;;)
     {
-        fill_send_window();
+        fill_send_window(series.start);
         net->flush(sender);
         if (finished())
         {
