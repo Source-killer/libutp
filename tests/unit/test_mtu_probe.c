@@ -410,7 +410,7 @@ static void check_icmp_invalid_about_probe(const struct test_peer *peer, int flo
 	utp_destroy(c.ctx);
 }
 
-// Floor and ceiling 20 bytes apart: mtu_last leaves a full packet no room for
+// Floor and ceiling 20 bytes apart: mtu.last leaves a full packet no room for
 // the padding, so the probe is the smallest size that has, and the search
 // ends. For IPv4 a grid size (620 bytes of IP) is in the gap: it goes first.
 static void check_small_gap(const struct test_peer *peer, int floor)

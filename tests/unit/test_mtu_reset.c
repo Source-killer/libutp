@@ -1,6 +1,6 @@
 /*
  * The MTU search restarts every 30 minutes (mtu_reset()) and re-reads the
- * host's UDP MTU. Every packet is mtu_floor bytes; "current" is the size of
+ * host's UDP MTU. Every packet is mtu.floor bytes; "current" is the size of
  * the next probe: the ceiling first, then the middle of floor and ceiling.
  */
 #include "utp_test.h"

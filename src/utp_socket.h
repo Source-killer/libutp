@@ -293,6 +293,33 @@ struct DelayHist {
 	}
 };
 
+// The path MTU search of one connection
+struct MtuSearch {
+	// time when we should restart the MTU discovery
+	uint64 discover_time = 0;
+	// ceiling and floor of binary search. floor is the largest size known
+	// to get through, and the size of every new packet. last is the size
+	// of the next probe
+	uint32 ceiling = 0, floor = 0, last = 0;
+	// we only ever have a single probe in flight at any given time: this
+	// packet, or NULL. mtu_probe_acked() clears it before ack_packet() frees
+	// the packet, and utp_write_ref_copy() moves it to the copy that replaces it
+	OutgoingPacket *probe = NULL;
+	// probes lost in a row at probe_losses_size or less
+	uint32 probe_losses = 0, probe_losses_size = 0;
+	// the last probe counted lost: an ACK of its padded copy after the
+	// resend shows that size (its probe_size) gets through
+	uint32 lost_seq = 0;
+	// the ceiling needs no probe before the search ends (mtu_probe_lost())
+	bool ceiling_probed = false;
+	// with no common size left between floor and ceiling, probe the grid
+	// (MTU_GRID) and bisect, instead of ending the search
+	bool grid_search = false;
+	// the ceiling is the next-hop MTU of an ICMP report: lost, it goes below
+	// its probe's size, not kept as at the first try (mtu_probe_lost())
+	bool ceiling_reported = false;
+};
+
 struct UTPSocket {
 	~UTPSocket();
 
@@ -477,30 +504,7 @@ struct UTPSocket {
 	// UTP_WRITE_REF: the caller writes only with utp_write_ref() and keeps the bytes
 	bool write_ref;
 
-	// MTU Discovery
-	// time when we should restart the MTU discovery
-	uint64 mtu_discover_time;
-	// ceiling and floor of binary search. floor is the largest size known
-	// to get through, and the size of every new packet. last is the size
-	// of the next probe
-	uint32 mtu_ceiling, mtu_floor, mtu_last;
-	// we only ever have a single probe in flight at any given time: this
-	// packet, or NULL. mtu_probe_acked() clears it before ack_packet() frees
-	// the packet, and utp_write_ref_copy() moves it to the copy that replaces it
-	OutgoingPacket *mtu_probe;
-	// probes lost in a row at mtu_probe_losses_size or less
-	uint32 mtu_probe_losses, mtu_probe_losses_size;
-	// the last probe counted lost: an ACK of its padded copy after the
-	// resend shows that size (its probe_size) gets through
-	uint32 mtu_lost_seq;
-	// the ceiling needs no probe before the search ends (mtu_probe_lost())
-	bool mtu_ceiling_probed;
-	// with no common size left between floor and ceiling, probe the grid
-	// (MTU_GRID) and bisect, instead of ending the search
-	bool mtu_grid_search;
-	// the ceiling is the next-hop MTU of an ICMP report: lost, it goes below
-	// its probe's size, not kept as at the first try (mtu_probe_lost())
-	bool mtu_ceiling_reported;
+	MtuSearch mtu;
 
 	// this is the average delay samples, as compared to the initial
 	// sample. It's averaged over 5 seconds
@@ -591,7 +595,7 @@ struct UTPSocket {
 	// FIN drops those past eof_pkt, so none are held once ack_nr reaches it.
 	[[nodiscard]] bool sends_selective_ack() const noexcept { return reorder_count != 0; }
 
-	// called every time mtu_floor or mtu_ceiling are adjusted
+	// called every time mtu.floor or mtu.ceiling are adjusted
 	void mtu_search_update();
 	void mtu_probe_lost();
 	void mtu_probe_mark_lost();
@@ -665,7 +669,7 @@ struct UTPSocket {
 	// 8899, section 3)
 	bool probe_lost_first_time(const OutgoingPacket *pkt) const
 	{
-		return pkt->transmissions == 1 && (pkt == mtu_probe || pkt->lost_for_size);
+		return pkt->transmissions == 1 && (pkt == mtu.probe || pkt->lost_for_size);
 	}
 
 	// The shortest round trip seen recently, in milliseconds
@@ -828,7 +832,7 @@ struct UTPSocket {
 		uint32 actual_delay, int64 min_rtt);
 	// returns the max number of bytes of payload the uTP
 	// connection is allowed to send
-	size_t get_packet_size() const { return mtu_floor - get_header_size(); }
+	size_t get_packet_size() const { return mtu.floor - get_header_size(); }
 	// The application's clock may be a 32-bit counter, and wrap (utp_clock_floor()).
 	[[nodiscard]] bool window_probe_due() const noexcept
 	{
