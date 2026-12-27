@@ -73,6 +73,11 @@ static void keepalive_reopens_window(void)
 	// The peer's buffer is full: it acks all we sent, with room for less
 	// than one packet.
 	receive_window(&c, last, 100);
+	// The ACK before it arrives after it, and acks one packet less, as a keepalive does. The peer
+	// sent it 1 ms earlier, or in the same tick of its clock.
+	for (uint32 age = 0; age <= 1000; age += 1000)
+		receive(&c, (struct peer_pkt){ TEST_ST_STATE, 100, (uint16)(last - 1), 1 << 20,
+			(uint32)(test_now_ms + 1) * 1000 - age, 0 }); // the harness clock is 1 ms ahead
 	size_t const before = test_sent_count;
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == 0 && test_sent_count == before,
 		"a window of 100 bytes holds back a full packet");
@@ -86,26 +91,6 @@ static void keepalive_reopens_window(void)
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == DATA_SIZE &&
 		test_sent_count == reopened + 1,
 		"a keepalive reopens a window lost with the peer's last ACK");
-
-	utp_destroy(c.ctx);
-}
-
-// The network swaps the ACKs of the last two packets. The older one acks one
-// packet less than we sent, as a keepalive does, but the peer sent it before
-// the newer one, or in the same tick of its clock: its timestamp `usec` says so.
-static void reordered_ack_keepalive_shape(uint32 usec)
-{
-	struct test_conn c = connected();
-	uint16 const acked = test_seq_of(c.syn);
-
-	test_expect(utp_write(c.s, test_data, 2 * DATA_SIZE) == 2 * DATA_SIZE, "two packets go out");
-	uint16 const last = test_seq_of(test_sent);
-	// The second packet fills the peer's buffer.
-	receive(&c, (struct peer_pkt){ TEST_ST_STATE, 100, last, 0, 2000, 0 });
-	size_t const before = test_sent_count;
-	receive(&c, (struct peer_pkt){ TEST_ST_STATE, 100, (uint16)(acked + 1), DATA_SIZE, usec, 0 });
-	test_expect(utp_write(c.s, test_data, DATA_SIZE) == 0 && test_sent_count == before,
-		"an ACK of one packet less, sent at %u us, cannot reopen a zero receive window", (unsigned)usec);
 
 	utp_destroy(c.ctx);
 }
@@ -194,7 +179,5 @@ int main(void)
 	keepalive_reopens_window();
 	resend_advertises_current_window();
 	reordered_sack();
-	reordered_ack_keepalive_shape(1000);
-	reordered_ack_keepalive_shape(2000);
 	return test_result();
 }

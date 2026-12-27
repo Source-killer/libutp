@@ -45,10 +45,9 @@
 // section 5.2.
 #define DATA_ACK_NR_ALLOWED_WINDOW OUTGOING_BUFFER_MAX_SIZE
 
-// How much older (µs) a peer's ACK, with the same ack_nr or the shape of a keepalive, may be and
-// still count as one the network reordered. Far longer than two ACKs sent close together get
-// swapped by; far shorter than the 71.6 minutes after which the 32-bit timestamp wraps and a
-// newer one looks older.
+// How much older (µs) a peer's ACK may be and still count as one the network reordered. Far
+// longer than two ACKs sent close together get swapped by; far shorter than the 71.6 minutes
+// after which the 32-bit timestamp wraps and a newer one looks older.
 #define WINDOW_REORDER_USEC 1000000
 
 
