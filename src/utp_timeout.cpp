@@ -253,6 +253,20 @@ void UTPSocket::check_timeouts()
 	}
 }
 
+void expire_rst_info(utp_context *ctx)
+{
+	auto& infos = ctx->rst_info;
+	for (size_t i = 0; i < infos.size(); i++) {
+		if ((int)(ctx->current_ms - infos[i].timestamp) >= RST_INFO_TIMEOUT) {
+			// fast-remove from `infos` by swapping w/last and resizing
+			std::swap(infos[i], infos.back());
+			infos.resize(infos.size() - 1U);
+			i--;
+		}
+	}
+	infos.shrink_to_fit();
+}
+
 // Should be called every 100ms
 void utp_check_timeouts(utp_context *ctx)
 {
@@ -266,16 +280,7 @@ void utp_check_timeouts(utp_context *ctx)
 
 	ctx->last_check = ctx->current_ms;
 
-	auto& infos = ctx->rst_info;
-	for (size_t i = 0; i < infos.size(); i++) {
-		if ((int)(ctx->current_ms - infos[i].timestamp) >= RST_INFO_TIMEOUT) {
-			// fast-remove from `infos` by swapping w/last and resizing
-			std::swap(infos[i], infos.back());
-			infos.resize(infos.size() - 1U);
-			i--;
-		}
-	}
-	infos.shrink_to_fit();
+	expire_rst_info(ctx);
 
 	ctx->utp_sockets.erase_if(
 		[](auto& item){
