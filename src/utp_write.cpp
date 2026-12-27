@@ -27,25 +27,6 @@
 
 #include "utp_socket.h"
 
-// Whether flush_packets() would send each full packet written from now on as soon as it is
-// written, while the window has room: no packet waits to be sent, except perhaps a partial last
-// packet, which the next write fills. Not while an MTU probe is due: is_full() then keeps room
-// for its padding, or holds new packets for a lone probe. Not when the next send_packet() resets
-// the MTU search: packets after it take the new packet size.
-bool UTPSocket::sends_each_new_packet()
-{
-	if (mtu_discover_time < utp_socket_milliseconds(ctx, this)) return false;
-	size_t const length = get_packet_size() + get_header_size();
-	// a probe only the oldest packet may carry counts too
-	bool lone;
-	if (mtu_probe_size_wanted(length, lone) != 0) return false;
-	if (flush_from == seq_nr) return true;
-	if (flush_from != uint16(seq_nr - 1)) return false;
-	const OutgoingPacket *last = (OutgoingPacket*)outbuf.get(seq_nr - 1);
-	return last == NULL
-		|| (last->transmissions > 0 ? !last->need_resend : last->payload < get_packet_size());
-}
-
 // @payload: number of bytes to send
 // @flags: either ST_DATA, or ST_FIN
 // @iovec: base address of iovec array, or NULL for bytes written with utp_write_ref()
