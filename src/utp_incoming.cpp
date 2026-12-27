@@ -45,9 +45,10 @@
 // section 5.2.
 #define DATA_ACK_NR_ALLOWED_WINDOW OUTGOING_BUFFER_MAX_SIZE
 
-// How much older (µs) a peer's ACK with the same ack_nr may be and still count as one the
-// network reordered. Far longer than two ACKs sent close together get swapped by; far shorter
-// than the 71.6 minutes after which the 32-bit timestamp wraps and a newer one looks older.
+// How much older (µs) a peer's ACK, with the same ack_nr or the shape of a keepalive, may be and
+// still count as one the network reordered. Far longer than two ACKs sent close together get
+// swapped by; far shorter than the 71.6 minutes after which the 32-bit timestamp wraps and a
+// newer one looks older.
 #define WINDOW_REORDER_USEC 1000000
 
 
@@ -308,6 +309,23 @@ static void fast_timeout_retry(UTPSocket *conn, const int acks)
 	}
 }
 
+// The packets an ACK sends at once: the tail Nagle held, unless the peer's window holds it, and the
+// next resend after a timeout. They carry ack_nr. `nagle_tail`: the ACK left one packet in the
+// queue. That packet goes even if a callback has queued more behind it since.
+static void send_for_ack(UTPSocket *const conn, const int acks, const bool nagle_tail)
+{
+	// flush Nagle, unless the peer's window holds the packet
+	if (nagle_tail && conn->cur_window_packets > 0 && !conn->window_holds_oldest()) {
+		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
+		// do we still have quota?
+		if (pkt->transmissions == 0) {
+			conn->send_packet(pkt);
+		}
+	}
+
+	fast_timeout_retry(conn, acks);
+}
+
 static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
 	const uint64 time, const int acks, UTPSocket::DelayCredit &credit)
 {
@@ -364,17 +382,6 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 
 	// this invariant should always be true
 	assert(conn->cur_window_packets == 0 || conn->outbuf.get(conn->seq_nr - conn->cur_window_packets));
-
-	// flush Nagle
-	if (conn->cur_window_packets == 1) {
-		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - 1);
-		// do we still have quota?
-		if (pkt->transmissions == 0) {
-			conn->send_packet(pkt);
-		}
-	}
-
-	fast_timeout_retry(conn, acks);
 }
 
 static void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
@@ -435,37 +442,50 @@ static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const
 	const bool newer_ack = !wrapping_compare_less(pk_ack_nr, conn->window_ack_nr, ACK_NR_MASK);
 	// A keepalive acks one packet less than the peer has (send_keep_alive()). Once the peer
 	// has acked all we sent, it may be the only packet that tells us a window too small for
-	// one packet has opened, and an older ACK one behind it can be larger only by the last
-	// packet we sent. Take its window, but keep window_ack_nr.
+	// one packet has opened. Take its window, but keep window_ack_nr.
 	const bool keepalive = pk_flags == ST_STATE && !newer_ack
 		&& conn->cur_window_packets == 0
 		&& pk_ack_nr == ((conn->seq_nr - 2) & ACK_NR_MASK);
 	// ACKs with the same ack_nr are not ordered by it: while the peer waits for a hole to
 	// fill, its SACKs share one ack_nr and its window shrinks, and the network can swap two
-	// of them. A packet's timestamp is when it was last sent, so skip an ACK-only packet a
-	// little older than the packet the window came from (WINDOW_REORDER_USEC).
+	// of them. Nor does ack_nr tell a keepalive from an older ACK that the network reordered.
+	// A packet's timestamp is when it was last sent, so skip such an ACK-only packet a little
+	// older than the packet the window came from (WINDOW_REORDER_USEC).
 	const uint32 pk_usec = pf1->tv_usec;
-	const bool reordered = pk_ack_nr == conn->window_ack_nr && pk_usec != conn->window_usec
+	const bool reordered = (pk_ack_nr == conn->window_ack_nr || keepalive)
+		&& pk_usec != conn->window_usec
 		&& (uint32)(conn->window_usec - pk_usec) <= WINDOW_REORDER_USEC;
 	const bool current = pk_flags == ST_STATE
-		? (newer_ack && !reordered) || keepalive
+		? (newer_ack || keepalive) && !reordered
 		: !overtaken && !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
 			&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
 	if (current) {
+		const bool held = conn->window_holds_oldest();
+		const size_t prev_window = conn->max_window_user;
+		conn->max_window_user = pf1->windowsize;
+		const bool holds = conn->window_holds_oldest();
 		// A peer that takes data again gets the next probe soon. One that answers a probe with
-		// a window still closed gets it later each time.
-		if (acks > 0 || pf1->windowsize >= conn->get_packet_size())
+		// a window still too small gets it later each time.
+		if (acks > 0 || (!holds && pf1->windowsize >= conn->get_packet_size()))
 			conn->window_probe_backoff = 0;
 		else if (conn->window_probes > 0 && conn->window_probe_delay() < MAX_WINDOW_PROBE_DELAY)
 			++conn->window_probe_backoff;
 		// The window probe is due this long after the window falls below a full packet. An ACK
-		// of a packet puts it off whatever the window: ack_packet() in ack_sent_packets() may raise the packet
-		// size above it. A small window that repeats does not: a peer that sends it with data
-		// of its own would hold ours for good.
-		if (acks > 0 || pf1->windowsize == 0 || conn->max_window_user >= conn->get_packet_size())
+		// of a packet puts it off whatever the window: ack_packet() in ack_sent_packets() may
+		// raise the packet size above it. So does a probe's answer that still holds the queued
+		// packet. A repeated small window does not, nor a repeated 0 while a packet is held: a
+		// peer that sends it with data of its own would hold ours for good.
+		if (acks > 0
+			|| (!held && (pf1->windowsize == 0 || prev_window >= conn->get_packet_size()))
+			|| (conn->window_probes > 0 && holds))
 			conn->zerowindow_time = conn->ctx->current_ms + conn->window_probe_delay();
 		conn->window_probes = 0;
-		conn->max_window_user = pf1->windowsize;
+		// The held packet goes out now, also into a window below a full packet (flush_packets()),
+		// and its RTO starts here, not at the last timeout check.
+		if (held && !holds) {
+			conn->zerowindow_time = conn->ctx->current_ms;
+			conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
+		}
 		conn->window_seq_nr = pk_seq_nr;
 		if (!keepalive)
 			conn->window_ack_nr = pk_ack_nr;
@@ -508,7 +528,8 @@ static bool complete_connect(UTPSocket *conn, const uint16 pk_ack_nr, const uint
 }
 
 // Delivers an in-order packet, and what waited for it in the reorder buffer.
-static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len)
+static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len, const int acks,
+	const bool nagle_tail)
 {
 	size_t count = len;
 	if (count > 0 && conn->state != CS_FIN_SENT) {
@@ -571,9 +592,11 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 		free_inbuf_entry(pp);
 	}
 
-	// a packet flush_packets() sends carries the ACK (send_packet())
-	conn->schedule_ack();
 	// on_read and on_state_change above may have closed the socket
+	if (conn->state != CS_DESTROY) send_for_ack(conn, acks, nagle_tail);
+	// After send_for_ack(): what that sends may be lost, so the ACK goes on its own too. A
+	// packet that flush_packets() sends carries it instead (send_packet()).
+	conn->schedule_ack();
 	if (conn->state != CS_DESTROY) conn->flush_packets();
 	conn->notify_writable();
 }
@@ -665,7 +688,7 @@ static size_t hold_out_of_order(UTPSocket *conn, const uint16 pk_seq_nr, const u
 }
 
 static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uint8 pk_flags,
-	const uint seqnr, const byte *data, const byte *packet_end)
+	const uint seqnr, const byte *data, const byte *packet_end, const int acks, const bool nagle_tail)
 {
 	if (pk_flags == ST_STATE) {
 		// This is a state packet only.
@@ -703,7 +726,7 @@ static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uin
 
 	const size_t len = (size_t)(packet_end - data);
 	if (seqnr != 0) return hold_out_of_order(conn, pk_seq_nr, seqnr, data, len);
-	deliver_in_order(conn, data, len);
+	deliver_in_order(conn, data, len, acks, nagle_tail);
 	return len;
 }
 
@@ -880,6 +903,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	UTPSocket::DelayCredit credit;
 	const size_t prev_peer_window = conn->max_window_user;
 
+	// Before the window is taken: a peer that has sent data is not half open (peer_half_open()).
+	if (pk_flags == ST_DATA || pk_flags == ST_FIN) conn->peer_sent_data = true;
+
 	// sanity check, the other end should never ack packets
 	// past the point we've sent
 	if (acks <= conn->cur_window_packets) {
@@ -889,6 +915,13 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 		ack_sent_packets(conn, pf1, pk_ack_nr, time, acks, credit);
 	}
+
+	// Read before the callbacks below, which may queue behind the tail (utp_close())
+	const bool nagle_tail = conn->cur_window_packets == 1;
+
+	// DATA and FIN send later, after any move of ack_nr. ST_STATE cannot wait: the fast
+	// timeout-retry must go before resend_losses(), which can end fast-timeout mode.
+	if (pk_flags == ST_STATE) send_for_ack(conn, acks, nagle_tail);
 
 	resend_losses(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, time, cut_send_nr, credit);
 
@@ -935,12 +968,15 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	bool const moves_ack_nr = pk_flags != ST_STATE && seqnr == 0 && (conn->state == CS_CONNECTED
 		|| conn->state == CS_CONNECTED_FULL || conn->state == CS_FIN_SENT);
 	if (!moves_ack_nr) {
-		if (conn->state != CS_DESTROY) conn->flush_packets();
+		if (conn->state != CS_DESTROY) {
+			if (pk_flags != ST_STATE) send_for_ack(conn, acks, nagle_tail);
+			conn->flush_packets();
+		}
 		// In case the ack dropped the current window below the max_window size
 		conn->notify_writable();
 		// as above: both call back
 		seqnr = conn->past_expected(pk_seq_nr);
 	}
 
-	return receive_payload(conn, pk_seq_nr, pk_flags, seqnr, data, packet_end);
+	return receive_payload(conn, pk_seq_nr, pk_flags, seqnr, data, packet_end, acks, nagle_tail);
 }
