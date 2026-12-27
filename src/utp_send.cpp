@@ -336,14 +336,9 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	if (pkt->transmissions > 0 && pkt == mtu.probe) {
 		// The probe is being resent, so it was lost. Its resend is
 		// unpadded, and an ACK of it must not confirm the probe's size.
-		// As at a timeout (mtu_timeout()), it was lost for its size only if a
-		// packet after it was acked or none was sent: else with the flight.
 		bool acked, unacked;
 		packets_after(pkt_seq_nr, acked, unacked);
-		if (acked || !unacked)
-			mtu_packet_lost(pkt, "PROBE-RESEND");
-		else
-			mtu.probe = NULL;
+		mtu_settle_probe(pkt, acked, unacked, "PROBE-RESEND");
 	}
 	size_t const probe_size = mtu_probe_size_for(pkt);
 	if (probe_size != 0) {

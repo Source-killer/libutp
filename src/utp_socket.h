@@ -603,6 +603,7 @@ struct UTPSocket {
 	void mtu_probe_acked(const OutgoingPacket *pkt, uint16 seq, uint32 peer_time,
 		uint32 peer_reply_micro);
 	void mtu_packet_lost(const OutgoingPacket *pkt, const char *tag);
+	void mtu_settle_probe(const OutgoingPacket *pkt, bool acked, bool unacked, const char *tag);
 	bool mtu_timeout();
 	void packets_after(uint16 seq, bool &acked, bool &unacked) const;
 	void mtu_too_big(uint16 quoted_seq, uint32 reported);

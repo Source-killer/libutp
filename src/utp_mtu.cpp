@@ -200,10 +200,7 @@ bool UTPSocket::mtu_timeout()
 	// its unpadded resend is lost too, or when other packets timed
 	// out with it: that loss is congestion's
 	bool const ignore_loss = first != NULL && !unacked && probe_lost_first_time(first);
-	if (first != NULL && (acked || !unacked))
-		mtu_packet_lost(first, "PROBE-TIMEOUT");
-	// we dropped the probe: allow a new one
-	mtu.probe = NULL;
+	mtu_settle_probe(first, acked, unacked, "PROBE-TIMEOUT");
 	log(UTP_LOG_MTU, "MTU [TIMEOUT]");
 
 	// Packets larger than the family floor, yet no larger than the
@@ -253,6 +250,16 @@ void UTPSocket::mtu_packet_lost(const OutgoingPacket *pkt, const char *tag)
 		mtu_probe_lost();
 		mtu_log(tag);
 	}
+}
+
+// `pkt`, sent before, was lost: count it lost for its size when a packet after
+// it was acked or none was sent. Settle the probe either way. A NULL `pkt`
+// must not reach mtu_packet_lost(): NULL would match an empty mtu.probe.
+void UTPSocket::mtu_settle_probe(const OutgoingPacket *pkt, bool acked, bool unacked, const char *tag)
+{
+	if (pkt != NULL && (acked || !unacked))
+		mtu_packet_lost(pkt, tag);
+	mtu.probe = NULL;
 }
 
 // The probe was lost: probe its size again, or lower the ceiling below it
