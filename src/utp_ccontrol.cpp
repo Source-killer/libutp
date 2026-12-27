@@ -245,25 +245,23 @@ void update_average_delay(UTPSocket *conn, const uint32 actual_delay)
 	const uint32 dist_up = actual_delay - conn->average_delay_base;
 
 	if (dist_down > dist_up) {
-//			assert(dist_up < INT_MAX / 4);
 		// average_delay_base < actual_delay, we should end up
 		// with a positive sample
 		average_delay_sample = dist_up;
 	} else {
-//			assert(-int64(dist_down) < INT_MAX / 4);
 		// average_delay_base >= actual_delay, we should end up
 		// with a negative sample
 		average_delay_sample = -int64(dist_down);
 	}
-	conn->current_delay_sum += average_delay_sample;
+	// The peer chooses actual_delay. A quarter of the int32 range leaves room for the average, its
+	// rebase and the drift between two windows to stay inside int32.
+	conn->current_delay_sum += clamp<int64>(average_delay_sample, -INT_MAX / 4, INT_MAX / 4);
 	++conn->current_delay_samples;
 
 	if (conn->ctx->current_ms > conn->average_sample_time) {
 
 		int32 prev_average_delay = conn->average_delay;
 
-		assert(conn->current_delay_sum / conn->current_delay_samples < INT_MAX);
-		assert(conn->current_delay_sum / conn->current_delay_samples > -INT_MAX);
 		// write the new average
 		conn->average_delay = (int32)(conn->current_delay_sum / conn->current_delay_samples);
 		// each slot represents 5 seconds
