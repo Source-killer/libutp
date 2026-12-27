@@ -29,7 +29,6 @@
 // How often utp_check_timeouts() checks a socket's timers, in ms: the timeout and the tail loss
 // probe fire at most this late, small next to MIN_RTO.
 #define	TIMEOUT_CHECK_INTERVAL	100
-#define RST_INFO_TIMEOUT 10000
 
 // 29 seconds determined from measuring many home NAT devices
 #define KEEPALIVE_INTERVAL 29000
@@ -251,20 +250,6 @@ void UTPSocket::check_timeouts()
 	case CS_DESTROY:
 		break;
 	}
-}
-
-void expire_rst_info(utp_context *ctx)
-{
-	auto& infos = ctx->rst_info;
-	for (size_t i = 0; i < infos.size(); i++) {
-		if ((int)(ctx->current_ms - infos[i].timestamp) >= RST_INFO_TIMEOUT) {
-			// fast-remove from `infos` by swapping w/last and resizing
-			std::swap(infos[i], infos.back());
-			infos.resize(infos.size() - 1U);
-			i--;
-		}
-	}
-	infos.shrink_to_fit();
 }
 
 // Should be called every 100ms
