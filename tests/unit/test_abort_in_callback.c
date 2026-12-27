@@ -18,13 +18,6 @@ static struct test_conn conn;
 static enum close_when closing;
 static int errors;
 
-// The peer's port is closed, says an ICMP error that quotes `pkt`.
-static void report_icmp(const byte *pkt)
-{
-	(void)utp_process_icmp_error(conn.ctx, pkt, TEST_HEADER,
-		(const struct sockaddr *)&conn.peer->ss, conn.peer->len);
-}
-
 static uint64 on_error(utp_callback_arguments *a)
 {
 	errors++;
@@ -37,13 +30,13 @@ static uint64 abort_on_read(utp_callback_arguments *a)
 	if (a->buf[0] != 'F') return 0;
 	(void)utp_write(a->socket, test_data, 1);
 	if (closing == CLOSE_BEFORE_ABORT) utp_close(a->socket); // the FIN waits for the DATA's ACK
-	report_icmp(test_sent);
+	test_conn_icmp(&conn, test_sent);
 	return 0;
 }
 
 static void abort_on_data_sent(utp_callback_arguments *a)
 {
-	if (test_data_seq(a) >= 0) report_icmp(a->buf);
+	if (test_data_seq(a) >= 0) test_conn_icmp(&conn, a->buf);
 }
 
 static void close_on_data_sent(utp_callback_arguments *a)
