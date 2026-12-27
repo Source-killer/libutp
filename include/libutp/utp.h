@@ -83,6 +83,7 @@ enum {
 	// - in the UTP_STATE_DESTROYING callback (set UTP_ON_STATE_CHANGE to get it).
 	// If libutp sends the packet again before then, it rewrites the header in place, and
 	// both sends carry the newer header.
+	// socket is NULL, except on a UTP_UDP_BY_REFERENCE send.
 	// Without this flag, buf is valid only during the callback. The address is valid only
 	// during the callback, with or without it.
 	UTP_UDP_STABLE_BUFFER = 8,
