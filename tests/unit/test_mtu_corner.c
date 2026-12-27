@@ -214,6 +214,21 @@ static void check_unset_host_mtu(const struct test_peer *peer, int floor)
 	utp_destroy(ctx);
 }
 
+// the retransmission timeout runs on with nothing in flight: no loss, nothing to log
+static void check_no_timeout_when_idle(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	(void)utp_write(c.s, test_data, 100);
+	test_conn_ack(&c, test_seq_of(test_sent));
+	for (int i = 0; i < 20; i++) {
+		test_now_ms += 600;
+		utp_check_timeouts(c.ctx);
+	}
+	test_expect(!test_last_mtu("TIMEOUT").seen,
+		"%s: no MTU timeout with nothing in flight", peer->name);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	for (const struct test_family *f = test_families; f < test_families + TEST_FAMILIES; f++) {
@@ -223,6 +238,7 @@ int main(void)
 		check_probe_loss_keeps_window(f->peer, f->floor);
 		check_close_with_probe_out(f->peer, f->floor);
 		check_zero_window(f->peer, f->floor);
+		check_no_timeout_when_idle(f->peer);
 		check_unset_host_mtu(f->peer, f->floor);
 		check_host_mtu(f->peer, 20, f->floor);
 		check_host_mtu(f->peer, 21, 21);

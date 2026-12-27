@@ -184,6 +184,9 @@ void UTPSocket::mtu_search_update()
 // response.
 bool UTPSocket::mtu_timeout()
 {
+	// Nothing in flight, nothing lost. Else outbuf holds the oldest packet.
+	if (cur_window_packets == 0) return false;
+
 	// The oldest packet not acked is the probe, and it was the only
 	// packet sent or a packet after it was selectively acked:
 	// everything else arrived, so it was most likely dropped for its
@@ -200,7 +203,7 @@ bool UTPSocket::mtu_timeout()
 	// resend immediately and don't reset the window size. Not when
 	// its unpadded resend is lost too, or when other packets timed
 	// out with it: that loss is congestion's
-	bool const ignore_loss = first != NULL && !unacked && probe_lost_first_time(first);
+	bool const ignore_loss = !unacked && probe_lost_first_time(first);
 	mtu_settle_probe(first, acked, unacked, "PROBE-TIMEOUT");
 	log(UTP_LOG_MTU, "MTU [TIMEOUT]");
 
@@ -254,11 +257,10 @@ void UTPSocket::mtu_packet_lost(const OutgoingPacket *pkt, const char *tag)
 }
 
 // `pkt`, sent before, was lost: count it lost for its size when a packet after
-// it was acked or none was sent. Settle the probe either way. A NULL `pkt`
-// must not reach mtu_packet_lost(): NULL would match an empty mtu.probe.
+// it was acked or none was sent. Settle the probe either way.
 void UTPSocket::mtu_settle_probe(const OutgoingPacket *pkt, bool acked, bool unacked, const char *tag)
 {
-	if (pkt != NULL && (acked || !unacked))
+	if (acked || !unacked)
 		mtu_packet_lost(pkt, tag);
 	mtu.probe = NULL;
 }
