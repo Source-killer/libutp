@@ -9,7 +9,7 @@ enum {
 	MTU = 576, SYN_SEQ = 0x1001, RTT_MS = 10, PEER_WINDOW = 20000,
 	EXIT_DELAY_US = 41000, // 40 ms over the base delay, more than a quarter of the target
 	EXIT_RTT_MS = 50, // libutp takes no delay longer than the round trip
-	EXIT_ROUNDS = 3 // CUR_DELAY_SIZE in utp_internal.cpp: libutp takes the lowest of so many delays
+	EXIT_ROUNDS = 3 // CUR_DELAY_SIZE in utp_socket.h: libutp takes the lowest of so many delays
 };
 
 static void check_growth(const struct test_peer *peer, int slow_start)

@@ -8,7 +8,7 @@
  */
 #include "utp_test.h"
 
-// ACK_NR_ALLOWED_WINDOW and DATA_ACK_NR_ALLOWED_WINDOW in utp_internal.cpp
+// ACK_NR_ALLOWED_WINDOW and DATA_ACK_NR_ALLOWED_WINDOW in utp_incoming.cpp
 enum { ACK_LIMIT = 3, DATA_LIMIT = 1024 };
 // The MTU search's floor for IPv4: every packet is full-size, and none is an MTU probe.
 enum { UDP_MTU = 576, DATA_SIZE = UDP_MTU - TEST_HEADER };

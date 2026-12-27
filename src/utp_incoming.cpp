@@ -167,7 +167,7 @@ static AckCount count_acked(UTPSocket *conn, const PacketFormatV1 *pf1, const ui
 	// this is the upper limit on the delay we get back
 	// from the other peer. Our delay cannot exceed
 	// the rtt of the packet. If it does, clamp it.
-	// this is done in apply_ledbat_ccontrol()
+	// update_delays() and apply_ccontrol() do this
 	int64 min_rtt = std::numeric_limits<int64_t>::max();
 
 	for (int i = 0; i < acks; ++i) {
