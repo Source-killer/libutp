@@ -96,15 +96,6 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 			unsigned char *p = pkt->data + header_size + pkt->payload;
 			size_t needed = added;
 
-			/*
-			while (needed) {
-				*p = *(char*)iovec[0].iov_base;
-				p++;
-				iovec[0].iov_base = (char *)iovec[0].iov_base + 1;
-				needed--;
-			}
-			*/
-
 			for (size_t i = 0; i < num_iovecs && needed; i++) {
 				if (iovec[i].iov_len == 0)
 					continue;
@@ -335,9 +326,6 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 	conn->log(UTP_LOG_DEBUG, "UTP_Write %u bytes = %s", (uint)bytes, full ? "false" : "true");
 	#endif
 
-	// returns whether or not the socket is still writable
-	// if the congestion window is not full, we can still write to it
-	//return !full;
 	return sent;
 }
 
@@ -352,7 +340,7 @@ void utp_read_drained(utp_socket *conn)
 	const size_t rcvwin = conn->get_rcv_window();
 
 	if (rcvwin > conn->last_rcv_win) {
-		// If last window was 0 send ACK immediately, otherwise should set timer
+		// If the last window was 0, send the ACK now; else schedule it
 		if (conn->last_rcv_win == 0) {
 			utp_update_clock(conn->ctx);
 			conn->send_ack();

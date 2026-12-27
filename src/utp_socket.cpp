@@ -319,7 +319,7 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	conn->log(UTP_LOG_NORMAL, "UTP_Connect conn_seed:%u packet_size:%u (B) "
 			"target_delay:%u (ms) delay_history:%u "
 			"delay_base_history:%u (minutes)",
-			conn->conn_seed, PACKET_SIZE, (uint)(conn->target_delay / 1000),
+			conn->conn_seed, (uint)conn->get_packet_size(), (uint)(conn->target_delay / 1000),
 			CUR_DELAY_SIZE, DELAY_BASE_HISTORY);
 
 	// Setup initial timeout timer.
@@ -342,13 +342,6 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	p1->windowsize = (uint32)conn->last_rcv_win;
 	p1->seq_nr = conn->seq_nr;
 	pkt->length = header_size;
-
-	/*
-	#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "Sending connect %s [%u].",
-			addrfmt(conn->addr, addrbuf), conn_seed);
-	#endif
-	*/
 
 	// Remember the message in the outgoing queue.
 	conn->outbuf.ensure_size(conn->seq_nr, conn->cur_window_packets);

@@ -32,7 +32,7 @@
 #define MTU_SEARCH_DONE_GAP 16
 
 // The IPv4 search's floor, a UDP payload: a 604-byte datagram, 28 bytes over
-// IPV4_MIN_DATAGRAM. The floor libutp has always used
+// IPV4_MIN_DATAGRAM
 #define MTU_IPV4_FLOOR 576
 
 // Common link MTUs (IP datagram bytes), largest first: jumbo, Ethernet,
@@ -169,8 +169,6 @@ void UTPSocket::mtu_search_update()
 		mtu.last = mtu.floor;
 		mtu_log("DONE");
 		mtu.ceiling = mtu.floor;
-		assert(mtu.floor <= mtu.ceiling);
-		// Do another search in 30 minutes
 		mtu.discover_time = ctx->current_ms + MTU_SEARCH_RESTART_MS;
 		return;
 	}

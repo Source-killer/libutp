@@ -23,9 +23,9 @@
  * THE SOFTWARE.
  */
 
-// About us linking the system inet_pton and inet_ntop symbols:
-// 1) These symbols are usually defined on POSIX systems
-// 2) They are not defined on Windows versions earlier than Vista
+// About us linking the system inet_ntop symbol:
+// 1) This symbol is usually defined on POSIX systems
+// 2) It is not defined on Windows versions earlier than Vista
 // Defined in:
 // ut_utils/src/sockaddr.cpp
 // libutp/win32_inet_ntop.obj
@@ -38,29 +38,21 @@
 
 #if defined(_WIN32_WINNT)
 #if _WIN32_WINNT >= 0x600 // Win32, post-XP
-#include <ws2tcpip.h> // for inet_ntop, inet_pton
+#include <ws2tcpip.h> // for inet_ntop
 #define INET_NTOP inet_ntop
-#define INET_PTON inet_pton
 #else
 #define INET_NTOP libutp::inet_ntop // Win32, pre-XP: Use ours
-#define INET_PTON libutp::inet_pton
 #endif
 #else // not WIN32
-#include <arpa/inet.h> // for inet_ntop, inet_pton
+#include <arpa/inet.h> // for inet_ntop
 #define INET_NTOP inet_ntop
-#define INET_PTON inet_pton
 #endif
 
-//######################################################################
-//######################################################################
 namespace libutp {
 
 
-//######################################################################
 const char *inet_ntop(int af, const void *src, char *dest, size_t length);
 
-//######################################################################
-int inet_pton(int af, const char* src, void* dest);
 
 
 } //namespace libutp

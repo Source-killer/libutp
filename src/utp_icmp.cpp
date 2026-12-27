@@ -37,7 +37,7 @@ static UTPSocket* parse_icmp_payload(utp_context *ctx, const byte *buffer, size_
 	const PackedSockAddr addr((const SOCKADDR_STORAGE*)to, tolen);
 
 	// ICMP packets are only required to quote the first 8 bytes of the layer4
-	// payload.  The UDP payload is 8 bytes, and the UTP header is another 20
+	// payload.  The UDP header is 8 bytes, and the UTP header is another 20
 	// bytes.  So, in order to find the entire UTP header, we need the ICMP
 	// packet to quote 28 bytes.
 	if (len < sizeof(PacketFormatV1)) {
