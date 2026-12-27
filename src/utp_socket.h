@@ -628,6 +628,9 @@ struct UTPSocket {
 
 	// Give the application the payload of the packet after ack_nr
 	void deliver_payload(const byte *data, size_t len);
+	// Give the application the held packet after ack_nr and free it. False: it is not held.
+	// The caller moves ack_nr.
+	[[nodiscard]] bool deliver_held_packet();
 	// How many packets past the next one expected packet `seq` is: 0 for that one, and close to
 	// SEQ_NR_MASK for one received before.
 	[[nodiscard]] uint past_expected(uint16 seq) const noexcept
@@ -637,9 +640,15 @@ struct UTPSocket {
 	// The most payload bytes the reorder buffer may hold: one receive window SACKed and
 	// another in flight behind the same hole, as get_rcv_window() ignores held bytes.
 	[[nodiscard]] size_t reorder_cap() const noexcept { return std::max(2 * opt_rcvbuf, REORDER_BUFFER_MIN_CAP); }
-	// Remove packet `seq` from the reorder buffer. Returns its entry, for the caller to pass
-	// to free_inbuf_entry(), or NULL if it is not held.
-	[[nodiscard]] void *take_reorder_entry(size_t seq) noexcept;
+	// What hold_out_of_order() did with a packet
+	enum class HoldResult : uint8 {
+		DROPPED, // past the peer's FIN, or held already: send no ACK
+		REFUSED, // over reorder_cap(), or no memory: send an ACK, which does not SACK it
+		HELD,    // send an ACK
+	};
+	// Hold the packet `seqnr` past the next one expected, until the ones before it arrive
+	[[nodiscard]] HoldResult hold_out_of_order(uint16 pk_seq_nr, uint seqnr, const byte *data,
+		size_t len);
 	// Free payloads held in the reorder buffer, keeping only sequence markers
 	void drop_reorder_payload() noexcept;
 	// Free all entries held in the reorder buffer
@@ -926,14 +935,6 @@ static inline void removeSocketFromAckList(UTPSocket *conn)
 UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint32 const id);
 size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, bool syn, uint64 received_us);
 void utp_initialize_socket(utp_socket *conn, const struct sockaddr *addr, socklen_t addrlen, bool need_seed_gen, uint16 conn_seed, uint16 conn_id_recv, uint16 conn_id_send);
-
-extern uint reorder_empty_marker;
-
-static inline void free_inbuf_entry(void *const entry) noexcept
-{
-	if (entry != &reorder_empty_marker)
-		free(entry);
-}
 
 static const uint32 PROBE_PADDING_MIN = (2 + 8) + 2;
 
