@@ -9,8 +9,7 @@
 // `len` bytes written, then every packet lost: `timeouts` timeouts in a row.
 static void lose_all(struct test_conn *c, size_t len, int timeouts)
 {
-	// 0 bytes would queue an empty DATA packet
-	if (len != 0) (void)utp_write(c->s, test_data, len);
+	(void)utp_write(c->s, test_data, len);
 	// a tail loss probe, if due, goes two round trips after the last ACK, before the 250 ms RTO
 	test_now_ms += 100;
 	utp_check_timeouts(c->ctx);
