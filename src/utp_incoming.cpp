@@ -510,15 +510,14 @@ static bool complete_connect(UTPSocket *conn, const uint16 pk_ack_nr, const uint
 // Delivers an in-order packet, and what waited for it in the reorder buffer.
 static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len)
 {
-	size_t count = len;
-	if (count > 0 && conn->state != CS_FIN_SENT) {
+	if (len > 0 && conn->state != CS_FIN_SENT) {
 
 		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "Got Data len:%u (rb:%u)", (uint)count, (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
+		conn->log(UTP_LOG_DEBUG, "Got Data len:%u (rb:%u)", (uint)len, (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
 		#endif
 
 		// Post bytes to the upper layer
-		conn->deliver_payload(data, count);
+		conn->deliver_payload(data, len);
 	}
 	conn->ack_nr++;
 
@@ -552,23 +551,9 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 		}
 
 		// Quick get-out in case there is nothing to reorder
-		if (conn->reorder_count == 0)
+		if (conn->reorder_count == 0 || !conn->deliver_held_packet())
 			break;
-
-		// Check if there are additional buffers in the reorder buffers
-		// that need delivery.
-		byte *const pp = (byte*)conn->take_reorder_entry(conn->ack_nr + 1);
-		if (pp == NULL)
-			break;
-		count = *(uint*)pp;
-		if (count > 0 && conn->state != CS_FIN_SENT) {
-			// Pass the bytes to the upper layer
-			conn->deliver_payload(pp + sizeof(uint), count);
-		}
 		conn->ack_nr++;
-
-		// Free the element from the reorder buffer
-		free_inbuf_entry(pp);
 	}
 
 	// a packet flush_packets() sends carries the ACK (send_packet())
