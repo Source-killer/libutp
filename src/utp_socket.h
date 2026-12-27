@@ -619,7 +619,7 @@ struct UTPSocket {
 	bool mtu_timeout();
 	void packets_after(uint16 seq, bool &acked, bool &unacked) const;
 	void mtu_too_big(uint16 quoted_seq, uint32 reported);
-	void mtu_reset(uint32 max_ceiling = UINT32_MAX);
+	void mtu_reset(uint32 max_ceiling = UINT32_MAX, uint32 first_probe = UINT32_MAX);
 	void mtu_search_from_ceiling(uint32 grid_floor, bool reported);
 	void mtu_log(const char *tag);
 	// Never started (0), or past the deadline: more time left than the whole wait.

@@ -158,7 +158,7 @@ static void check_lone_probe(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// The search had ended below the ceiling. After a black hole the ceiling
+// The search had ended below the ceiling. After a black hole the old floor
 // is the first probe. The packet Nagle held at the old floor, never sent,
 // fits under it with padding: it goes out with UTP_UDP_FRAGMENT, not as a
 // probe.
@@ -171,7 +171,7 @@ static void check_held_packet(const struct test_peer *peer)
 	size_t const tail = (size_t)old_floor - TEST_HEADER - 100;
 	(void)utp_write(c.s, test_data, 3 * (size_t)(old_floor - TEST_HEADER) + tail);
 	lose_all(&c, 0, 3);
-	test_expect_mtu("black hole below the ceiling", peer, "RESET", test_family_floor(peer), 1452, 1452);
+	test_expect_mtu("black hole below the ceiling", peer, "RESET", test_family_floor(peer), 1452, old_floor);
 	size_t const probes = test_dontfrag_count;
 	(void)test_ack_old_packets(&c);
 	test_expect(test_dontfrag_count == probes && test_fragment_len == TEST_HEADER + tail,
@@ -210,6 +210,40 @@ static void check_lost_syns(const struct test_peer *peer)
 	utp_destroy(ctx);
 }
 
+// The floor that stopped getting through is the first probe after a black
+// hole: lost ACKs time out too, and then the path still carries it.
+static void check_old_floor_probed_first(const struct test_peer *peer)
+{
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	test_conn_ack(&c, test_seq_of(test_sent));
+	int const old_floor = test_last_mtu("ACK").floor;
+	lose_all(&c, sizeof test_data, 3);
+	(void)test_ack_old_packets(&c);
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	test_expect(test_dontfrag_len == (size_t)old_floor,
+		"black hole %s: first probe %zu, old floor %d",
+		peer->name, test_dontfrag_len, old_floor);
+	// acked, it brings the old packet size back
+	test_now_ms += 10;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	test_expect(test_sent_len == (size_t)old_floor, "black hole %s: packets of %zu bytes, old floor %d",
+		peer->name, test_sent_len, old_floor);
+	// after another black hole the probe is lost each time: the search goes below
+	(void)test_ack_old_packets(&c);
+	lose_all(&c, sizeof test_data, 3);
+	int const lost_floor = test_last_mtu("BLACK-HOLE").floor;
+	(void)test_ack_old_packets(&c);
+	for (int i = 0; i < TEST_MTU_PROBE_TRIES; i++) {
+		(void)test_write_until_probe(&c, sizeof test_data, 1);
+		test_lose_probe_sack(&c);
+	}
+	int const ceiling = test_last_mtu("PROBE-RESEND").ceiling;
+	test_expect(ceiling == lost_floor - 1, "black hole %s: floor %d lost twice as a probe, ceiling %d",
+		peer->name, lost_floor, ceiling);
+	utp_destroy(c.ctx);
+}
+
 static void check_all(const struct test_peer *peer)
 {
 	int const floor = test_family_floor(peer);
@@ -223,6 +257,7 @@ static void check_all(const struct test_peer *peer)
 	check_lone_probe(peer);
 	check_held_packet(peer);
 	check_held_packet_host_mtu(peer);
+	check_old_floor_probed_first(peer);
 }
 
 int main(void)
