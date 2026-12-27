@@ -173,6 +173,7 @@ UTP_API extern const char *utp_callback_names[];
 
 typedef struct {
 	utp_context *context;
+	// UTP_SENDTO: NULL, except on a UTP_UDP_BY_REFERENCE send
 	utp_socket *socket;
 	size_t len;
 	uint32 flags;
