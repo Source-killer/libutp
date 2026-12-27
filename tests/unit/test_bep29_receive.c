@@ -295,15 +295,15 @@ static void check_duplicates(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// libutp holds packets up to 1023 ahead of the next one it expects.
+// libutp holds packets up to 2047 ahead of the next one it expects.
 static void check_far_ahead(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, ID, 1000);
-	test_send_seq(&c, 1001 + 1024, 10);
-	test_expect(!test_flush_ack(&c), "far ahead %s: 1024 ahead is dropped unacked", peer->name);
-	test_send_seq(&c, 1001 + 1023, 10);
+	test_send_seq(&c, 1001 + 2048, 10);
+	test_expect(!test_flush_ack(&c), "far ahead %s: 2048 ahead is dropped unacked", peer->name);
+	test_send_seq(&c, 1001 + 2047, 10);
 	test_expect(test_flush_ack(&c) && test_sent[1] == 1,
-		"far ahead %s: 1023 ahead is held", peer->name);
+		"far ahead %s: 2047 ahead is held", peer->name);
 	utp_destroy(c.ctx);
 }
 
