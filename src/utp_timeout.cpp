@@ -260,22 +260,6 @@ void UTPSocket::check_timeouts()
 	}
 }
 
-// Should be called each time the UDP socket is drained
-void utp_issue_deferred_acks(utp_context *ctx)
-{
-	assert(ctx);
-	if (!ctx) return;
-
-	// One default clock sample stamps the batch. A custom clock is read per send.
-	if (!ctx->ack_sockets.empty() && ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds)
-		utp_update_clock(ctx, NULL);
-	for (size_t i = 0; i < ctx->ack_sockets.size(); i++) {
-		UTPSocket *conn = ctx->ack_sockets[i];
-		conn->send_ack();
-		i--;
-	}
-}
-
 // Should be called every 100ms
 void utp_check_timeouts(utp_context *ctx)
 {
