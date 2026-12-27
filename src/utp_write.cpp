@@ -85,20 +85,8 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 			// Create the packet to send.
 			added = payload;
 			pkt = alloc_packet(ctx, header_size + (by_ref ? 0 : added));
-			pkt->payload = 0;
-			pkt->padding = 0;
-			pkt->send_nr = 0;
-			pkt->sent_window = 0;
-			pkt->transmissions = 0;
-			pkt->sacked_after = 0;
-			pkt->missing_reported = false;
-			pkt->last_send_reported_missing = false;
-			pkt->need_resend = false;
-			pkt->lost_for_size = false;
-			pkt->timed_out = false;
 			pkt->by_ref = by_ref && added > 0;
 			pkt->offset = write_offset;
-			pkt->probe_size = 0;
 		}
 
 		if (added && !by_ref) {
