@@ -170,6 +170,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->timeout_resent		= false;
 	conn->timeout_undo_pending	= false;
 	conn->peer_sent_sack		= false;
+	conn->peer_sent_data		= false;
 	conn->last_acked			= 0;
 	conn->latest_acked_send_time	= 0;
 	conn->next_send_nr			= 0;
@@ -447,6 +448,8 @@ void utp_close(UTPSocket *conn)
 	case CS_CONNECTED_FULL:
 		utp_update_clock(conn->ctx, conn);
 		conn->state = CS_FIN_SENT;
+		// The probes of a closed socket back off from here (probe_closed_window())
+		conn->window_probe_backoff = 0;
 		conn->drop_reorder_payload();
 		conn->write_outgoing_packet(0, ST_FIN, NULL, 0);
 		break;
