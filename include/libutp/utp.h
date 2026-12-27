@@ -210,7 +210,7 @@ typedef struct {
 	uint64 nbytes_recv;	// total bytes received
 	uint64 nbytes_xmit;	// total bytes transmitted
 	uint32 rexmit;		// packets resent, for any reason
-	uint32 fastrexmit;	// fast retransmit counter
+	uint32 fastrexmit;	// packets resent on an ACK after a timeout (fast timeout-retry)
 	uint32 nxmit;		// transmit counter
 	uint32 nrecv;		// receive counter (total)
 	uint32 nduprecv;	// copies of a packet already received
