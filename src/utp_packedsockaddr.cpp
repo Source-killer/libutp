@@ -118,7 +118,6 @@ socklen_t PackedSockAddr::to_sockaddr(PeerSockAddr *out) const
 	return sizeof(sockaddr_in6);
 }
 
-// #define addrfmt(x, s) x.fmt(s, sizeof(s))
 cstr PackedSockAddr::fmt(str s, size_t len) const
 {
 	memset(s, 0, len);

@@ -116,14 +116,6 @@ bool UTPSocket::retransmit_on_timeout()
 	int const packet_size = get_packet_size();
 	bool const ignore_loss = mtu_timeout();
 
-	/*
-	OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
-
-	// If there were a lot of retransmissions, force recomputation of round trip time
-	if (pkt->transmissions >= 4)
-		rtt = 0;
-	*/
-
 	// Increase RTO
 	const uint new_timeout = ignore_loss ? retransmit_timeout : retransmit_timeout * 2;
 

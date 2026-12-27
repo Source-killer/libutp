@@ -343,13 +343,6 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	p1->seq_nr = conn->seq_nr;
 	pkt->length = header_size;
 
-	/*
-	#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "Sending connect %s [%u].",
-			addrfmt(conn->addr, addrbuf), conn_seed);
-	#endif
-	*/
-
 	// Remember the message in the outgoing queue.
 	conn->outbuf.ensure_size(conn->seq_nr, conn->cur_window_packets);
 	conn->outbuf.put(conn->seq_nr, pkt);

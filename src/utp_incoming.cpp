@@ -34,8 +34,6 @@
 
 #include "utp_socket.h"
 
-#define REORDER_BUFFER_SIZE 32
-
 // How many packets a packet's ack_nr may be behind the last one acked. A packet further behind is
 // dropped: a sender with a spoofed address has to guess ack_nr. An ACK-only packet that late has
 // no news: newer ACKs overtook it.
@@ -50,8 +48,6 @@
 // after which the 32-bit timestamp wraps and a newer one looks older.
 #define WINDOW_REORDER_USEC 1000000
 
-
-#define DIV_ROUND_UP(num, denom) ((num + denom - 1) / denom)
 
 static void utp_register_recv_packet(UTPSocket *conn, size_t len)
 {
@@ -111,24 +107,8 @@ static uint32 update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const ui
 		update_average_delay(conn, actual_delay);
 	}
 
-	// if our new delay base is less than our previous one
-	// we should shift the other end's delay base in the other
-	// direction in order to take the clock skew into account
-	// This is commented out because it creates bad interactions
-	// with our adjustment in the other direction. We don't really
-	// need our estimates of the other peer to be very accurate
-	// anyway. The problem with shifting here is that we're more
-	// likely shift it back later because of a low latency. This
-	// second shift back would cause us to shift our delay base
-	// which then get's into a death spiral of shifting delay bases
-/*	if (prev_delay_base != 0 &&
-		wrapping_compare_less(conn->our_hist.delay_base, prev_delay_base)) {
-		// never adjust more than 10 milliseconds
-		if (prev_delay_base - conn->our_hist.delay_base <= 10000) {
-			conn->their_hist.Shift(prev_delay_base - conn->our_hist.delay_base);
-		}
-	}
-*/
+	// Their delay base is not shifted when ours falls: a later low delay would shift it back,
+	// which shifts ours again, and both bases spiral away.
 
 	// if the delay estimate exceeds the RTT, adjust the base_delay to
 	// compensate

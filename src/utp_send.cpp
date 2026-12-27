@@ -264,8 +264,6 @@ void UTPSocket::send_rst(utp_context *ctx,
 	pf1.windowsize = 0;
 	len = sizeof(PacketFormatV1);
 
-//	LOG_DEBUG("%s: Sending RST id:%u seq_nr:%u ack_nr:%u", addrfmt(addr, addrbuf), conn_id_send, seq_nr, ack_nr);
-//	LOG_DEBUG("send %s len:%u id:%u", addrfmt(addr, addrbuf), (uint)len, conn_id_send);
 	send_to_addr(ctx, (const byte*)&pf1, len, addr);
 }
 
@@ -329,9 +327,6 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	pkt->sacked_after = 0;
 	pkt->last_send_reported_missing = pkt->missing_reported;
 	pkt->missing_reported = false;
-
-	//socklen_t salen;
-	//SOCKADDR_STORAGE sa = addr.get_sockaddr_storage(&salen);
 
 	if (mtu_reset_due()) {
 		// it's time to reset our MTU assupmtions

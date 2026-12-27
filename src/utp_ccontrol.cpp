@@ -64,11 +64,6 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 	assert(our_delay >= 0);
 	const int delay_sample_ms = our_delay / 1000;
 
-	// This test the connection under heavy load from foreground
-	// traffic. Pretend that our delays are very high to force the
-	// connection to use sub-packet size window sizes
-	//our_delay *= 4;
-
 	// target is microseconds
 	int target = target_delay;
 
@@ -355,8 +350,6 @@ void update_average_delay(UTPSocket *conn, const uint32 actual_delay)
 		conn->current_delay_sum = 0;
 		conn->current_delay_samples = 0;
 
-		// this makes things very confusing when logging the average delay
-//#if !g_log_utp
 		// normalize the average samples
 		// since we're only interested in the slope
 		// of the curve formed by the average delay samples,
@@ -379,7 +372,6 @@ void update_average_delay(UTPSocket *conn, const uint32 actual_delay)
 			conn->average_delay += adjust;
 			prev_average_delay += adjust;
 		}
-//#endif
 
 		// update the clock drift estimate
 		// the unit is microseconds per 5 seconds
@@ -389,7 +381,6 @@ void update_average_delay(UTPSocket *conn, const uint32 actual_delay)
 		// the average slope across our history. If there is a consistent
 		// trend, it will show up in this value
 
-		//int64 slope = 0;
 		int32 drift = conn->average_delay - prev_average_delay;
 
 		// clock_drift is a rolling average
