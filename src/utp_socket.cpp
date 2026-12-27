@@ -35,9 +35,7 @@ char addrbuf[65];
 // index is the index in the list.
 UTPSocket::~UTPSocket()
 {
-	#if UTP_DEBUG_LOGGING
-	log(UTP_LOG_DEBUG, "Killing socket");
-	#endif
+	LOG_DEBUG(log, "Killing socket");
 
 	utp_call_on_state_change(ctx, this, UTP_STATE_DESTROYING);
 
@@ -116,9 +114,7 @@ void utp_initialize_socket(	utp_socket *conn,
 	// we need to fit one packet in the window when we start the connection
 	conn->max_window = conn->get_packet_size();
 
-	#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "UTP socket initialized");
-	#endif
+	LOG_DEBUG(conn->log, "UTP socket initialized");
 }
 
 utp_socket*	utp_create_socket(utp_context *ctx)
@@ -320,10 +316,8 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	pkt->length = header_size;
 
 	/*
-	#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "Sending connect %s [%u].",
-			addrfmt(conn->addr, addrbuf), conn_seed);
-	#endif
+	LOG_DEBUG(conn->log, "Sending connect %s [%u].",
+		addrfmt(conn->addr, addrbuf), conn_seed);
 	*/
 
 	// Remember the message in the outgoing queue.
@@ -332,9 +326,7 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	conn->seq_nr++;
 	conn->cur_window_packets++;
 
-	#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "incrementing cur_window_packets:%u", conn->cur_window_packets);
-	#endif
+	LOG_DEBUG(conn->log, "incrementing cur_window_packets:%u", conn->cur_window_packets);
 
 	conn->send_packet(pkt);
 	return 0;
@@ -396,9 +388,7 @@ void UTPSocket::abort_connection(int err)
 		case CS_IDLE:
 		case CS_RESET:
 		case CS_DESTROY:
-			#if UTP_DEBUG_LOGGING
-			log(UTP_LOG_DEBUG, "abort in state %s, ignoring", statenames[state]);
-			#endif
+			LOG_DEBUG(log, "abort in state %s, ignoring", statenames[state]);
 			return;
 
 		case CS_DESTROY_DELAY:
@@ -416,9 +406,7 @@ void UTPSocket::abort_connection(int err)
 
 	clear_reorder_buffer();
 
-	#if UTP_DEBUG_LOGGING
-	log(UTP_LOG_DEBUG, "abort, state %s, error %d", statenames[state], err);
-	#endif
+	LOG_DEBUG(log, "abort, state %s, error %d", statenames[state], err);
 	utp_call_on_error(ctx, this, err);
 }
 
@@ -434,9 +422,7 @@ void utp_close(UTPSocket *conn)
 		&& conn->state != CS_FIN_SENT
 		&& conn->state != CS_DESTROY);
 
-	#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "UTP_Close in state:%s", statenames[conn->state]);
-	#endif
+	LOG_DEBUG(conn->log, "UTP_Close in state:%s", statenames[conn->state]);
 
 	switch(conn->state) {
 	case CS_UNINITIALIZED:

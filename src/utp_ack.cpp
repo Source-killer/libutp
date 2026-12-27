@@ -114,29 +114,21 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 
 	// the packet has already been acked (or not sent)
 	if (pkt == NULL) {
-
-		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "got ack for:%u (already acked, or never sent)", seq);
-		#endif
+		LOG_DEBUG(log, "got ack for:%u (already acked, or never sent)", seq);
 
 		return 1;
 	}
 
 	// can't ack packets that haven't been sent yet!
 	if (pkt->transmissions == 0) {
-
-		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "got ack for:%u (never sent, pkt_size:%u need_resend:%u)",
+		LOG_DEBUG(log, "got ack for:%u (never sent, pkt_size:%u need_resend:%u)",
 			seq, (uint)pkt->payload, pkt->need_resend);
-		#endif
 
 		return 2;
 	}
 
-	#if UTP_DEBUG_LOGGING
-	log(UTP_LOG_DEBUG, "got ack for:%u (pkt_size:%u need_resend:%u)",
+	LOG_DEBUG(log, "got ack for:%u (pkt_size:%u need_resend:%u)",
 		seq, (uint)pkt->payload, pkt->need_resend);
-	#endif
 
 	// Whether the ACK answers the resend, or an earlier copy: then the resend's send time says
 	// nothing about what the peer has received (RFC 8985, step 2). The ACK's timestamps tell, however
@@ -190,10 +182,8 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 			const uint rtt_var_ms = (uint)((rtt_var_us + 500) / 1000);
 			rto = std::max<uint>(rtt_ms() + rtt_var_ms * 4U, MIN_RTO);
 
-			#if UTP_DEBUG_LOGGING
-			log(UTP_LOG_DEBUG, "rtt:%u avg:%u var:%u rto:%u",
+			LOG_DEBUG(log, "rtt:%u avg:%u var:%u rto:%u",
 				(uint)(ertt_us / 1000), rtt_ms(), rtt_var_ms, rto);
-			#endif
 		}
 
 	}
@@ -395,11 +385,8 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 		if (bit_set && (!pkt || pkt->transmissions > 0))
 			seen_acked = true;
 		if (!pkt || pkt->transmissions == 0) {
-
-			#if UTP_DEBUG_LOGGING
-			log(UTP_LOG_DEBUG, "skipping %u. pkt:%p transmissions:%u %s",
+			LOG_DEBUG(log, "skipping %u. pkt:%p transmissions:%u %s",
 				v, (void*)pkt, pkt?pkt->transmissions:0, pkt?"(not sent yet?)":"(already acked?)");
-			#endif
 			continue;
 		}
 
@@ -441,16 +428,10 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 			}
 			resends[nr++] = v;
 
-			#if UTP_DEBUG_LOGGING
-			log(UTP_LOG_DEBUG, "no ack for %u", v);
-			#endif
-
+			LOG_DEBUG(log, "no ack for %u", v);
 		} else {
-
-			#if UTP_DEBUG_LOGGING
-			log(UTP_LOG_DEBUG, "not resending %u sacked_after:%u dup_ack:%u fast_resend_seq_nr:%u",
+			LOG_DEBUG(log, "not resending %u sacked_after:%u dup_ack:%u fast_resend_seq_nr:%u",
 				v, pkt->sacked_after, duplicate_ack, fast_resend_seq_nr);
-			#endif
 		}
 	} while (--bits >= -1);
 
@@ -558,9 +539,7 @@ void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 p
 	// Update fast resend counter
 	conn->skip_fast_resend_past(pk_ack_nr);
 
-	#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "fast_resend_seq_nr:%u", conn->fast_resend_seq_nr);
-	#endif
+	LOG_DEBUG(conn->log, "fast_resend_seq_nr:%u", conn->fast_resend_seq_nr);
 
 	for (int i = 0; i < acks; ++i) {
 		int ack_status = conn->ack_packet(conn->oldest_seq(), time, pf1->tv_usec, pf1->reply_micro, credit);
@@ -580,10 +559,7 @@ void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 p
 		}
 		conn->cur_window_packets--;
 
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "decementing cur_window_packets:%u", conn->cur_window_packets);
-		#endif
-
+		LOG_DEBUG(conn->log, "decementing cur_window_packets:%u", conn->cur_window_packets);
 	}
 
 	// packets in front of this may have been acked by a
@@ -595,10 +571,7 @@ void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 p
 	while (conn->cur_window_packets > 0 && !conn->oldest_packet()) {
 		conn->cur_window_packets--;
 
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "decementing cur_window_packets:%u", conn->cur_window_packets);
-		#endif
-
+		LOG_DEBUG(conn->log, "decementing cur_window_packets:%u", conn->cur_window_packets);
 	}
 
 	#ifdef _DEBUG
@@ -679,10 +652,7 @@ void fast_timeout_retry(UTPSocket *conn, const int acks)
 	// fast_resend_seq_nr has moved past the oldest packet.
 	// An ended connection resends nothing (send_packet()), so it counts no resend either.
 	if (conn->fast_timeout && acks > 0 && conn->state < CS_RESET) {
-
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "Fast timeout %u,%u,%u?", (uint)conn->cur_window, conn->seq_nr - conn->timeout_seq_nr, conn->timeout_seq_nr);
-		#endif
+		LOG_DEBUG(conn->log, "Fast timeout %u,%u,%u?", (uint)conn->cur_window, conn->seq_nr - conn->timeout_seq_nr, conn->timeout_seq_nr);
 
 		const uint16 oldest = conn->oldest_seq();
 		// Resend the oldest packet while it is the next one this mode resends. Once the
@@ -699,10 +669,7 @@ void fast_timeout_retry(UTPSocket *conn, const int acks)
 			// still be able to resend the packet.
 			OutgoingPacket *pkt = conn->outbuf.get(oldest);
 			if (pkt && pkt->transmissions > 0 && pkt->need_resend) {
-
-				#if UTP_DEBUG_LOGGING
-				conn->log(UTP_LOG_DEBUG, "Packet %u fast timeout-retry.", oldest);
-				#endif
+				LOG_DEBUG(conn->log, "Packet %u fast timeout-retry.", oldest);
 
 				++conn->_stats.fastrexmit;
 

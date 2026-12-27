@@ -169,12 +169,9 @@ UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16 pk_seq_nr, const
 	// is lower than the sequence number of the packet we just received
 	// something is wrong.
 	if (got_fin && wrapping_compare_less(eof_pkt, pk_seq_nr, SEQ_NR_MASK)) {
-
-		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "Got an invalid packet sequence number, past EOF "
+		LOG_DEBUG(log, "Got an invalid packet sequence number, past EOF "
 			"reorder_count:%u len:%u (rb:%u)",
 			reorder_count, (uint)len, (uint)utp_call_get_read_buffer_size(ctx, this));
-		#endif
 		return HoldResult::DROPPED;
 	}
 
@@ -198,12 +195,9 @@ UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16 pk_seq_nr, const
 
 	// Drop a payload past the cap without SACKing it, so the peer resends it.
 	if (held > 0 && reorder_bytes + held > reorder_cap()) {
-
-		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "Got out of order data past reorder buffer cap "
+		LOG_DEBUG(log, "Got out of order data past reorder buffer cap "
 			"reorder_count:%u reorder_bytes:%u len:%u", reorder_count,
 			(uint)reorder_bytes, (uint)held);
-		#endif
 		return HoldResult::REFUSED;
 	}
 
@@ -233,10 +227,8 @@ UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16 pk_seq_nr, const
 	reorder_count++;
 	reorder_bytes += held;
 
-	#if UTP_DEBUG_LOGGING
-	log(UTP_LOG_DEBUG, "Got out of order data reorder_count:%u len:%u (rb:%u)",
+	LOG_DEBUG(log, "Got out of order data reorder_count:%u len:%u (rb:%u)",
 		reorder_count, (uint)held, (uint)utp_call_get_read_buffer_size(ctx, this));
-	#endif
 
 	return HoldResult::HELD;
 }

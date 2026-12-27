@@ -76,9 +76,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 	const PackedSockAddr addr((const SOCKADDR_STORAGE*)to, tolen);
 
 	if (len < sizeof(PacketFormatV1)) {
-		#if UTP_DEBUG_LOGGING
-		ctx->log(UTP_LOG_DEBUG, NULL, "recv %s len:%u too small", addrfmt(addr, addrbuf), (uint)len);
-		#endif
+		LOG_DEBUG(ctx->log, NULL, "recv %s len:%u too small", addrfmt(addr, addrbuf), (uint)len);
 		return 0;
 	}
 
@@ -87,41 +85,31 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 	const uint32 id = uint32(pf1->connid);
 
 	if (version != 1) {
-		#if UTP_DEBUG_LOGGING
-		ctx->log(UTP_LOG_DEBUG, NULL, "recv %s len:%u version:%u unsupported version", addrfmt(addr, addrbuf), (uint)len, version);
-		#endif
+		LOG_DEBUG(ctx->log, NULL, "recv %s len:%u version:%u unsupported version", addrfmt(addr, addrbuf), (uint)len, version);
 
 		return 0;
 	}
 
 	if (parse_extensions(buffer, len) == nullptr) {
-		#if UTP_DEBUG_LOGGING
-		ctx->log(UTP_LOG_DEBUG, NULL, "recv %s len:%u invalid extension chain", addrfmt(addr, addrbuf), (uint)len);
-		#endif
+		LOG_DEBUG(ctx->log, NULL, "recv %s len:%u invalid extension chain", addrfmt(addr, addrbuf), (uint)len);
 
 		return 0;
 	}
 
-	#if UTP_DEBUG_LOGGING
-	ctx->log(UTP_LOG_DEBUG, NULL, "recv %s len:%u id:%u", addrfmt(addr, addrbuf), (uint)len, id);
-	ctx->log(UTP_LOG_DEBUG, NULL, "recv id:%u seq_nr:%u ack_nr:%u", id, (uint)pf1->seq_nr, (uint)pf1->ack_nr);
-	#endif
+	LOG_DEBUG(ctx->log, NULL, "recv %s len:%u id:%u", addrfmt(addr, addrbuf), (uint)len, id);
+	LOG_DEBUG(ctx->log, NULL, "recv id:%u seq_nr:%u ack_nr:%u", id, (uint)pf1->seq_nr, (uint)pf1->ack_nr);
 
 	const byte flags = pf1->type();
 
 	if (flags == ST_RESET) {
 		if (auto* conn = LookupAdjacent(ctx, addr, id); conn != nullptr) {
-			#if UTP_DEBUG_LOGGING
-			ctx->log(UTP_LOG_DEBUG, NULL, "recv RST for existing connection");
-			#endif
+			LOG_DEBUG(ctx->log, NULL, "recv RST for existing connection");
 
 			report_received_overhead(conn, len, close_overhead);
 			conn->abort_connection((conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET);
 		}
 		else {
-			#if UTP_DEBUG_LOGGING
-			ctx->log(UTP_LOG_DEBUG, NULL, "recv RST for unknown connection");
-			#endif
+			LOG_DEBUG(ctx->log, NULL, "recv RST for unknown connection");
 		}
 		return 1;
 	}
@@ -135,10 +123,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		}
 
 		if (conn) {
-
-			#if UTP_DEBUG_LOGGING
-			ctx->log(UTP_LOG_DEBUG, NULL, "recv processing");
-			#endif
+			LOG_DEBUG(ctx->log, NULL, "recv processing");
 
 			const size_t read = utp_process_incoming(conn, buffer, len, false, received_us);
 			report_received_overhead(conn, len - read, header_overhead);
@@ -155,26 +140,19 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 			if ((info.connid == id) && (info.addr == addr) && (info.ack_nr == seq_nr)) {
 				info.timestamp = ctx->current_ms;
 
-				#if UTP_DEBUG_LOGGING
-				ctx->log(UTP_LOG_DEBUG, NULL, "recv not sending RST to non-SYN (stored)");
-				#endif
+				LOG_DEBUG(ctx->log, NULL, "recv not sending RST to non-SYN (stored)");
 
 				return 1;
 			}
 		}
 
 		if (ctx->rst_info.size() > RST_INFO_LIMIT) {
-
-			#if UTP_DEBUG_LOGGING
-			ctx->log(UTP_LOG_DEBUG, NULL, "recv not sending RST to non-SYN (limit at %tu stored)", std::size(ctx->rst_info));
-			#endif
+			LOG_DEBUG(ctx->log, NULL, "recv not sending RST to non-SYN (limit at %tu stored)", std::size(ctx->rst_info));
 
 			return 1;
 		}
 
-		#if UTP_DEBUG_LOGGING
-		ctx->log(UTP_LOG_DEBUG, NULL, "recv send RST to non-SYN (%tu stored)", std::size(ctx->rst_info));
-		#endif
+		LOG_DEBUG(ctx->log, NULL, "recv send RST to non-SYN (%tu stored)", std::size(ctx->rst_info));
 
 		ctx->rst_info.emplace_back(addr, id, seq_nr, ctx->current_ms);
 
@@ -188,10 +166,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		// to CS_CONNECTED, advances it. Answer it at most 4 times, the limit
 		// check_timeouts() puts on consecutive sends of a packet.
 		if (conn->state == CS_SYN_RECV && conn->ack_nr == seq_nr && conn->retransmit_count < 4) {
-
-			#if UTP_DEBUG_LOGGING
-			ctx->log(UTP_LOG_DEBUG, NULL, "recv repeated SYN, resend connect ACK");
-			#endif
+			LOG_DEBUG(ctx->log, NULL, "recv repeated SYN, resend connect ACK");
 
 			const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
 			report_received_overhead(conn, len - read, header_overhead);
@@ -201,33 +176,22 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 			return 1;
 		}
 
-		#if UTP_DEBUG_LOGGING
-		ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, connection already exists");
-		#endif
+		LOG_DEBUG(ctx->log, NULL, "rejected incoming connection, connection already exists");
 
 		return 1;
 	}
 
 	if (ctx->callbacks[UTP_ON_ACCEPT]) {
-
-		#if UTP_DEBUG_LOGGING
-		ctx->log(UTP_LOG_DEBUG, NULL, "Incoming connection from %s", addrfmt(addr, addrbuf));
-		#endif
+		LOG_DEBUG(ctx->log, NULL, "Incoming connection from %s", addrfmt(addr, addrbuf));
 
 		if (ctx->utp_sockets.size() > 3000) {
-
-			#if UTP_DEBUG_LOGGING
-			ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, too many uTP sockets %tu", std::size(ctx->utp_sockets));
-			#endif
+			LOG_DEBUG(ctx->log, NULL, "rejected incoming connection, too many uTP sockets %tu", std::size(ctx->utp_sockets));
 
 			return 1;
 		}
 		// true means yes, block connection.  false means no, don't block.
 		if (utp_call_on_firewall(ctx, to, tolen)) {
-
-			#if UTP_DEBUG_LOGGING
-			ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, firewall callback returned true");
-			#endif
+			LOG_DEBUG(ctx->log, NULL, "rejected incoming connection, firewall callback returned true");
 
 			return 1;
 		}
@@ -251,20 +215,14 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		// we report overhead after on_accept(), because the callbacks are setup now
 		report_received_overhead(conn, len - read, header_overhead); // SYN
 
-		#if UTP_DEBUG_LOGGING
-		ctx->log(UTP_LOG_DEBUG, NULL, "recv send connect ACK");
-		#endif
+		LOG_DEBUG(ctx->log, NULL, "recv send connect ACK");
 
 		// stamp it with the time after the callbacks above
 		utp_update_clock(ctx, conn);
 		conn->send_ack();
 	}
 	else {
-
-		#if UTP_DEBUG_LOGGING
-		ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, UTP_ON_ACCEPT callback not set");
-		#endif
-
+		LOG_DEBUG(ctx->log, NULL, "rejected incoming connection, UTP_ON_ACCEPT callback not set");
 	}
 
 	return 1;

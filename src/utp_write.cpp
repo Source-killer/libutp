@@ -265,9 +265,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 	#endif
 
 	if (conn->state != CS_CONNECTED) {
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "UTP_Write %u bytes = false (not CS_CONNECTED)", (uint)bytes);
-		#endif
+		LOG_DEBUG(conn->log, "UTP_Write %u bytes = false (not CS_CONNECTED)", (uint)bytes);
 		return 0;
 	}
 
@@ -292,14 +290,12 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 			bytes -= num_to_send;
 			sent  += num_to_send;
 
-			#if UTP_DEBUG_LOGGING
-			conn->log(UTP_LOG_DEBUG, "Writing packet %u of %u. seq_nr:%u ack_nr:%u wnd:%u/%u/%u rcv_win:%u size:%u cur_window_packets:%u",
+			LOG_DEBUG(conn->log, "Writing packet %u of %u. seq_nr:%u ack_nr:%u wnd:%u/%u/%u rcv_win:%u size:%u cur_window_packets:%u",
 				(uint)i, (uint)packets, conn->seq_nr, conn->ack_nr,
 				(uint)conn->cur_window,
 				(uint)conn->max_window, (uint)conn->max_window_user,
 				(uint)conn->last_rcv_win, (uint)num_to_send,
 				conn->cur_window_packets);
-			#endif
 			conn->write_outgoing_packet(num_to_send, ST_DATA, iovec, num_iovecs, i == packets);
 		}
 		// The sendto callback may have closed or aborted the connection, or filled the window.
@@ -310,9 +306,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 		num_to_send = std::min(bytes, packet_size);
 
 		if (num_to_send == 0) {
-			#if UTP_DEBUG_LOGGING
-			conn->log(UTP_LOG_DEBUG, "UTP_Write %u bytes = true", (uint)param);
-			#endif
+			LOG_DEBUG(conn->log, "UTP_Write %u bytes = true", (uint)param);
 			return sent;
 		}
 	}
@@ -323,9 +317,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 		conn->state = CS_CONNECTED_FULL;
 	}
 
-	#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "UTP_Write %u bytes = %s", (uint)bytes, full ? "false" : "true");
-	#endif
+	LOG_DEBUG(conn->log, "UTP_Write %u bytes = %s", (uint)bytes, full ? "false" : "true");
 
 	// returns whether or not the socket is still writable
 	// if the congestion window is not full, we can still write to it
