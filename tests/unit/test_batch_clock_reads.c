@@ -65,6 +65,17 @@ static uint64 on_send(utp_callback_arguments *a)
 	return 0;
 }
 
+// Open a connection to `peer` on `ctx`, and ACK its SYN.
+static struct test_conn connect_on(utp_context *ctx, const struct test_peer *peer)
+{
+	// test_connected() would make its own context: build the connection on this one
+	struct test_conn c = { .ctx = ctx, .s = test_connect(ctx, peer), .peer = peer, .peer_seq = 100 };
+	memcpy(c.syn, test_sent, sizeof c.syn);
+	c.conn_id = test_conn_id_of(c.syn);
+	test_conn_ack(&c, test_seq_of(c.syn));
+	return c;
+}
+
 // A connection on a context with the native microsecond clock. on_connect,
 // if not NULL, is its UTP_ON_CONNECT callback.
 static struct test_conn default_clock_conn(utp_callback_t *on_connect)
@@ -77,12 +88,7 @@ static struct test_conn default_clock_conn(utp_callback_t *on_connect)
 	utp_set_callback(ctx, UTP_SENDTO, on_send);
 	if (on_connect)
 		utp_set_callback(ctx, UTP_ON_CONNECT, on_connect);
-	// test_connected() would make its own context: build the connection on this one
-	struct test_conn c = { .ctx = ctx, .s = test_connect(ctx, &test_ipv4), .peer = &test_ipv4, .peer_seq = 100 };
-	memcpy(c.syn, test_sent, sizeof c.syn);
-	c.conn_id = test_conn_id_of(c.syn);
-	test_conn_ack(&c, test_seq_of(c.syn));
-	return c;
+	return connect_on(ctx, &test_ipv4);
 }
 
 static void check_default_clock(void)
@@ -100,6 +106,37 @@ static void check_default_clock(void)
 	test_expect(packet_timestamp(test_sent_nth(before)->head) == packet_timestamp(test_sent_nth(before + 1)->head),
 		"the two packets share the default clock sample");
 	utp_destroy(ctx);
+}
+
+// The default clock is read once for a batch of deferred ACKs, when it is sent: not the sample of
+// the datagram before it.
+static void check_deferred_ack_clock(void)
+{
+	struct test_conn c = default_clock_conn(NULL);
+	struct test_peer const other = test_other_port(c.peer);
+	struct test_conn c2 = connect_on(c.ctx, &other);
+	struct test_pkt data = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
+	data.data = test_data;
+	data.len = 1;
+	test_receive_pkt(c.ctx, c.peer, &data);
+	utp_issue_deferred_acks(c.ctx);
+	uint32 const first = packet_timestamp(test_sent);
+	data.seq_nr = (uint16)(c.peer_seq + 1);
+	test_receive_pkt(c.ctx, c.peer, &data);
+	struct test_pkt data2 = test_conn_pkt(&c2, TEST_ST_DATA, c2.peer_seq);
+	data2.data = test_data;
+	data2.len = 1;
+	test_receive_pkt(c.ctx, c2.peer, &data2);
+	size_t const before = test_sent_count;
+	pause_send();
+	pause_next_send = 1;
+	utp_issue_deferred_acks(c.ctx);
+	uint32 const second = packet_timestamp(test_sent);
+	test_expect(test_sent_count == before + 2 && second - first >= SEND_PAUSE_MS * 1000,
+		"a deferred ACK is stamped when it is sent (%u us after the one before)", (unsigned)(second - first));
+	test_expect(packet_timestamp(test_sent_nth(before)->head) == second,
+		"the two sockets' deferred ACKs share the default clock sample");
+	utp_destroy(c.ctx);
 }
 
 static uint64 on_slow_connect(utp_callback_arguments *a)
@@ -267,6 +304,7 @@ static void check_custom_clock_reads(void)
 int main(void)
 {
 	check_default_clock();
+	check_deferred_ack_clock();
 	check_callback_then_send();
 	check_connect_then_send();
 	check_socket_clock();
