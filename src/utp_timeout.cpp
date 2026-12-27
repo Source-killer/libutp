@@ -38,42 +38,6 @@
 // 29 seconds determined from measuring many home NAT devices
 #define KEEPALIVE_INTERVAL 29000
 
-// End the connection on a RESET, an ICMP error or a timeout, and report
-// `err`. A socket the user closed goes to CS_DESTROY to be freed. A socket
-// already ended is left alone, so that its error is not repeated.
-void UTPSocket::abort_connection(int err)
-{
-	switch(state) {
-		case CS_UNINITIALIZED:
-		case CS_IDLE:
-		case CS_RESET:
-		case CS_DESTROY:
-			#if UTP_DEBUG_LOGGING
-			log(UTP_LOG_DEBUG, "abort in state %s, ignoring", statenames[state]);
-			#endif
-			return;
-
-		case CS_DESTROY_DELAY:
-		case CS_FIN_SENT:
-			state = CS_DESTROY;
-			// as in check_timeouts(): with nothing of ours in flight, the
-			// connection was done
-			if (cur_window_packets == 0) return;
-			break;
-
-		default:
-			state = CS_RESET;
-			break;
-	}
-
-	clear_reorder_buffer();
-
-	#if UTP_DEBUG_LOGGING
-	log(UTP_LOG_DEBUG, "abort, state %s, error %d", statenames[state], err);
-	#endif
-	utp_call_on_error(ctx, this, err);
-}
-
 // No data fits a window of 0: while a write waits for it to open, ask the peer for it.
 // Without an answer, ask again, and give up, when the timeouts below would for a packet.
 // False when the connection was aborted.
