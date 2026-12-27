@@ -2,9 +2,11 @@
  * The network reorders: packets sent after an MTU probe arrive first, so a
  * selective ACK counts the probe lost. A later ACK that echoes a packet older
  * than the probe's resend says the probe may only be late: it takes two more
- * losses to lower the ceiling. A peer whose ACK clock lags echoes so on every
- * resend: the ceiling still comes down. An echo of a packet sent just before the
- * resend is of one reordered behind it: the loss counts.
+ * losses to lower the ceiling. This works twice in one step of the search,
+ * since a path that reorders overtakes probe after probe. A peer whose ACK
+ * clock lags echoes so on every resend: the ceiling still comes down. An echo
+ * of a packet sent just before the resend is of one reordered behind it: the
+ * loss counts.
  */
 #include "utp_test.h"
 
@@ -41,7 +43,7 @@ static void lagging_peer(const struct test_peer *peer, uint32 echo_us, int want)
 }
 
 // Both probes of a size are lost, and one was only late: its ACK comes after the
-// ceiling is lowered. The first late probe below that ceiling is forgotten too.
+// ceiling is lowered. Late probes below that ceiling are forgotten all the same.
 static void stale_ack(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, UDP_MTU, 0, SYN_SEQ);
@@ -57,15 +59,18 @@ static void stale_ack(const struct test_peer *peer)
 	(void)test_write_until_probe(&c, sizeof test_data, 1);
 	size_t const size = test_dontfrag_len;
 	test_expect(size < UDP_MTU, "%s: two losses lower the ceiling (%zu)", peer->name, size);
-	probe_time = test_be32(test_dontfrag + 4);
-	test_now_ms += LATE_MS;
-	test_conn_sack_lost(&c, c.probe);
-	ack_echoing(&c, probe_time);
+	for (int i = 0; i < TEST_MTU_PROBE_LATE_MAX; ++i) {
+		if (i > 0) (void)test_write_until_probe(&c, sizeof test_data, 1);
+		probe_time = test_be32(test_dontfrag + 4);
+		test_now_ms += LATE_MS;
+		test_conn_sack_lost(&c, c.probe);
+		ack_echoing(&c, probe_time);
+	}
 
 	(void)test_write_until_probe(&c, sizeof test_data, 1);
 	test_lose_probe_sack(&c);
 	(void)test_write_until_probe(&c, sizeof test_data, 1);
-	test_expect(test_dontfrag_len == size, "%s: one loss after a late one leaves %zu bytes (%zu)",
+	test_expect(test_dontfrag_len == size, "%s: one loss after the late ones leaves %zu bytes (%zu)",
 		peer->name, size, test_dontfrag_len);
 	utp_destroy(c.ctx);
 }
@@ -92,8 +97,8 @@ static void checks(const struct test_peer *peer)
 	test_expect(test_dontfrag_len == UDP_MTU, "%s: one loss after it leaves the ceiling (%zu)",
 		peer->name, test_dontfrag_len);
 	utp_destroy(c.ctx);
-	// the echo of the probe itself: one loss forgotten
-	lagging_peer(peer, 0, TEST_MTU_PROBE_TRIES + 1);
+	// the echo of the probe itself: a loss forgotten, up to the limit
+	lagging_peer(peer, 0, TEST_MTU_PROBE_TRIES + TEST_MTU_PROBE_LATE_MAX);
 	lagging_peer(peer, (LATE_MS - 1) * 1000, TEST_MTU_PROBE_TRIES);
 	stale_ack(peer);
 }

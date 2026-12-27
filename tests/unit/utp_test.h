@@ -129,8 +129,8 @@ size_t test_initial_packets(const struct test_peer *peer);
 // The IP and UDP headers of a datagram to `peer`: 28 bytes, 48 for test_ipv6.
 int test_ip_overhead(const struct test_peer *peer);
 
-// MTU_PROBE_TRIES and PROBE_PADDING_MIN in utp_internal.cpp
-enum { TEST_MTU_PROBE_TRIES = 2, TEST_PROBE_PADDING_MIN = 12 };
+// MTU_PROBE_TRIES and MTU_PROBE_LATE_MAX in utp_socket.h, PROBE_PADDING_MIN
+enum { TEST_MTU_PROBE_TRIES = 2, TEST_MTU_PROBE_LATE_MAX = 2, TEST_PROBE_PADDING_MIN = 12 };
 
 // MTU search state from the last "MTU [<tag>]" log line.
 struct test_mtu {

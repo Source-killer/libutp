@@ -126,7 +126,7 @@ void UTPSocket::mtu_search_update()
 	// enable a new probe to be sent
 	mtu.probe = NULL;
 	mtu.probe_losses = 0;
-	mtu.probe_late = false;
+	mtu.probe_late = 0;
 
 	// Binary search over the common sizes the floor can be padded to
 	// (PROBE_PADDING_MIN) below the ceiling; the upper median favours the
@@ -324,12 +324,12 @@ void UTPSocket::mtu_probe_acked(const OutgoingPacket *pkt, const uint16 seq, con
 			peer_time, peer_reply_micro)) {
 		// The echo is older than the resend by half the shortest round trip: the probe
 		// may only be late, overtaken by later packets. A younger echo is likely of a
-		// packet reordered behind the resend. Forget the loss, but only once until the
-		// next mtu_search_update(): a peer whose ACK clock lags echoes so on every
-		// resend. With no loss counted, the probe was lost before the last one: keep
-		// the one time.
-		if (!mtu.probe_late && mtu.probe_losses != 0) {
-			mtu.probe_late = true;
+		// packet reordered behind the resend. Forget the loss, but only
+		// MTU_PROBE_LATE_MAX times until the next mtu_search_update(): a peer whose
+		// ACK clock lags echoes so on every resend. With no loss counted, the probe
+		// was lost before the last one: that uses up none of them.
+		if (mtu.probe_late < MTU_PROBE_LATE_MAX && mtu.probe_losses != 0) {
+			++mtu.probe_late;
 			mtu.probe_losses = 0;
 		}
 		// A probe counted lost arrived too, if the ACK's timestamps echo the padded

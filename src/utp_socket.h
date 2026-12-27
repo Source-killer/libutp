@@ -84,8 +84,14 @@ static_assert(MAX_FLIGHT_PACKETS < OUTGOING_BUFFER_MAX_SIZE, "room for the FIN")
 // 3% loss), and each lost probe costs a resend of its data. Every size gets
 // this many: the ceiling's first try, and each common or grid size
 // (MTU_COMMON_SIZES, MTU_GRID). A probe that may only be late starts the
-// count again, once until the next mtu_search_update() (mtu.probe_late).
+// count again, up to MTU_PROBE_LATE_MAX times until the next
+// mtu_search_update() (mtu.probe_late).
 #define MTU_PROBE_TRIES 2
+
+// A path that reorders overtakes probe after probe: once leaves many searches
+// below the path's MTU, and 3 finds few more than 2. A bound, so a peer whose
+// ACK clock lags cannot keep the search from ending.
+#define MTU_PROBE_LATE_MAX 2
 
 // The totals are derived from the following data:
 //  45: IPv6 address including embedded IPv4 address
@@ -308,8 +314,8 @@ struct MtuSearch {
 	OutgoingPacket *probe = NULL;
 	// probes lost in a row at probe_losses_size or less
 	uint32 probe_losses = 0, probe_losses_size = 0;
-	// a late probe started probe_losses again since mtu_search_update()
-	bool probe_late = false;
+	// late probes that started probe_losses again since mtu_search_update()
+	uint32 probe_late = 0;
 	// the last probe counted lost: an ACK of its padded copy after the
 	// resend shows that size (its probe_size) gets through
 	uint32 lost_seq = 0;
