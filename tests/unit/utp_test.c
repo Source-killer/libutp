@@ -524,6 +524,12 @@ void test_conn_ack(struct test_conn *c, uint16 ack_nr)
 	test_conn_sack(c, ack_nr, 0);
 }
 
+void test_conn_icmp(const struct test_conn *c, const byte *pkt)
+{
+	(void)utp_process_icmp_error(c->ctx, pkt, TEST_HEADER,
+		(const struct sockaddr *)&c->peer->ss, c->peer->len);
+}
+
 void test_conn_sack_lost(struct test_conn *c, uint16 lost)
 {
 	uint16 const before = (uint16)(lost - 1);
