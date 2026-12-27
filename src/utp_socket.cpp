@@ -342,20 +342,7 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	p1->connid = conn->conn_id_recv;
 	p1->windowsize = (uint32)conn->last_rcv_win;
 	p1->seq_nr = conn->seq_nr;
-	pkt->send_nr = 0;
-	pkt->sent_window = 0;
-	pkt->transmissions = 0;
-	pkt->sacked_after = 0;
-	pkt->missing_reported = false;
-	pkt->last_send_reported_missing = false;
-	pkt->lost_for_size = false;
-	pkt->timed_out = false;
-	pkt->probe_size = 0;
 	pkt->length = header_size;
-	pkt->payload = 0;
-	pkt->padding = 0;
-	pkt->by_ref = false;
-	pkt->offset = 0;
 
 	/*
 	#if UTP_DEBUG_LOGGING

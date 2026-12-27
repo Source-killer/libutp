@@ -25,6 +25,7 @@
 
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <algorithm>
 
@@ -178,10 +179,12 @@ struct OutgoingPacket {
 static const size_t POOLED_PACKET_DATA = 1500 - 20 - 8;
 static constexpr size_t POOLED_PACKET_SIZE = offsetof(OutgoingPacket, data) + POOLED_PACKET_DATA;
 
-// Returns a packet whose data holds at least data_size bytes; its other fields are unset.
+// Returns a packet whose data holds at least data_size bytes. The data is unset, capacity
+// is what data holds, and every other field is 0.
 static inline OutgoingPacket *alloc_packet(utp_context *ctx, size_t data_size)
 {
 	OutgoingPacket *pkt;
+	size_t capacity;
 	if (data_size <= POOLED_PACKET_DATA) {
 		if (!ctx->packet_pool.empty()) {
 			pkt = (OutgoingPacket*)ctx->packet_pool.back();
@@ -190,11 +193,13 @@ static inline OutgoingPacket *alloc_packet(utp_context *ctx, size_t data_size)
 		} else {
 			pkt = (OutgoingPacket*)malloc(POOLED_PACKET_SIZE);
 		}
-		pkt->capacity = POOLED_PACKET_DATA;
+		capacity = POOLED_PACKET_DATA;
 	} else {
 		pkt = (OutgoingPacket*)malloc(offsetof(OutgoingPacket, data) + data_size);
-		pkt->capacity = data_size;
+		capacity = data_size;
 	}
+	memset(pkt, 0, offsetof(OutgoingPacket, data));
+	pkt->capacity = capacity;
 	return pkt;
 }
 
