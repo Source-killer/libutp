@@ -29,19 +29,7 @@
 
 static void utp_register_sent_packet(utp_context *ctx, size_t length)
 {
-	if (length <= PACKET_SIZE_MID) {
-		if (length <= PACKET_SIZE_EMPTY) {
-			ctx->context_stats._nraw_send[PACKET_SIZE_EMPTY_BUCKET]++;
-		} else if (length <= PACKET_SIZE_SMALL) {
-			ctx->context_stats._nraw_send[PACKET_SIZE_SMALL_BUCKET]++;
-		} else
-			ctx->context_stats._nraw_send[PACKET_SIZE_MID_BUCKET]++;
-	} else {
-		if (length <= PACKET_SIZE_BIG) {
-			ctx->context_stats._nraw_send[PACKET_SIZE_BIG_BUCKET]++;
-		} else
-			ctx->context_stats._nraw_send[PACKET_SIZE_HUGE_BUCKET]++;
-	}
+	ctx->context_stats._nraw_send[size_bucket(length)]++;
 }
 
 static void send_to_sockaddr(utp_context *ctx, const byte *p, size_t len, const PeerSockAddr &to, socklen_t tolen, uint32 flags)
@@ -240,7 +228,7 @@ void UTPSocket::send_window_probe()
 	p1->set_version_and_type(1, ST_DATA);
 	p1->connid = conn_id_send;
 	p1->windowsize = (uint32)last_rcv_win;
-	p1->seq_nr = (uint16)(seq_nr - cur_window_packets - 1);
+	p1->seq_nr = (uint16)(oldest_seq() - 1);
 	p1->ack_nr = ack_nr;
 
 	#if UTP_DEBUG_LOGGING
@@ -349,7 +337,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// A resend of the oldest packet restarts the timeout, as in TCP (RFC 6298, 5.3): whatever
 	// resent it, its ACK has a round trip to come back. It also supersedes any pending tail
 	// loss probe for that packet.
-	if (pkt->transmissions > 0 && pkt_seq_nr == ((seq_nr - cur_window_packets) & ACK_NR_MASK)) {
+	if (pkt->transmissions > 0 && pkt_seq_nr == oldest_seq()) {
 		rto_timeout = ctx->current_ms + retransmit_timeout;
 		probe_lost_send_nr = 0;
 		duplicate_ack = 0;
@@ -497,7 +485,7 @@ bool UTPSocket::flush_packets()
 	// Start at flush_from, or at the oldest packet in flight if it is outside the window.
 	// Packets before it need nothing, so a window of sent packets is not scanned again
 	// for every new packet or ACK.
-	const uint16 oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
+	const uint16 oldest = oldest_seq();
 	uint16 first = oldest;
 	if (((flush_from - oldest) & ACK_NR_MASK) <= cur_window_packets) {
 		first = flush_from;

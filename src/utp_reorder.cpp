@@ -71,14 +71,14 @@ void UTPSocket::check_invariant()
 	assert(loss_cut_send_nr <= next_send_nr);
 	if (probe_lost_send_nr != 0) {
 		const OutgoingPacket *const oldest_pkt = cur_window_packets > 0
-			? outbuf.get(seq_nr - cur_window_packets) : NULL;
+			? oldest_packet() : NULL;
 		assert(probe_sent && oldest_pkt != NULL && oldest_pkt->transmissions > 1
 			&& probe_lost_send_nr < oldest_pkt->send_nr);
 	}
 
 	// flush_packets() starts at flush_from: every packet before it has been sent and is not
 	// waiting for a resend. A flush_from outside the window means a full scan, and holds nothing.
-	const uint16 oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
+	const uint16 oldest = oldest_seq();
 	const uint16 flushed = (flush_from - oldest) & ACK_NR_MASK;
 	if (flushed <= cur_window_packets) {
 		for (uint16 i = 0; i < flushed; ++i) {

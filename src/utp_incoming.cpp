@@ -58,20 +58,7 @@ static void utp_register_recv_packet(UTPSocket *conn, size_t len)
 {
 	++conn->_stats.nrecv;
 	conn->_stats.nbytes_recv += len;
-
-	if (len <= PACKET_SIZE_MID) {
-		if (len <= PACKET_SIZE_EMPTY) {
-			conn->ctx->context_stats._nraw_recv[PACKET_SIZE_EMPTY_BUCKET]++;
-		} else if (len <= PACKET_SIZE_SMALL) {
-			conn->ctx->context_stats._nraw_recv[PACKET_SIZE_SMALL_BUCKET]++;
-		} else
-			conn->ctx->context_stats._nraw_recv[PACKET_SIZE_MID_BUCKET]++;
-	} else {
-		if (len <= PACKET_SIZE_BIG) {
-			conn->ctx->context_stats._nraw_recv[PACKET_SIZE_BIG_BUCKET]++;
-		} else
-			conn->ctx->context_stats._nraw_recv[PACKET_SIZE_HUGE_BUCKET]++;
-	}
+	conn->ctx->context_stats._nraw_recv[size_bucket(len)]++;
 }
 
 
@@ -148,7 +135,7 @@ static void send_for_ack(UTPSocket *const conn, const int acks, const bool nagle
 {
 	// flush Nagle, unless the peer's window holds the packet
 	if (nagle_tail && conn->cur_window_packets > 0 && !conn->window_holds_oldest()) {
-		OutgoingPacket *pkt = conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
+		OutgoingPacket *pkt = conn->oldest_packet();
 		// do we still have quota?
 		if (pkt->transmissions == 0) {
 			conn->send_packet(pkt);
@@ -416,7 +403,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		|| wrapping_compare_less(pk_ack_nr, conn->seq_nr - 1 - curr_window, ACK_NR_MASK))) {
 #if UTP_DEBUG_LOGGING
 	conn->log(UTP_LOG_DEBUG, "Invalid ack_nr: %u. our seq_nr: %u last unacked: %u"
-	, pk_ack_nr, conn->seq_nr, (conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK);
+	, pk_ack_nr, conn->seq_nr, conn->oldest_seq());
 #endif
 		return 0;
 	}
@@ -572,7 +559,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	}
 
 	// this invariant should always be true
-	assert(conn->cur_window_packets == 0 || conn->outbuf.get(conn->seq_nr - conn->cur_window_packets));
+	assert(conn->cur_window_packets == 0 || conn->oldest_packet());
 
 	#if UTP_DEBUG_LOGGING
 	conn->log(UTP_LOG_DEBUG, "acks:%d acked_bytes:%u seq_nr:%u cur_window:%u cur_window_packets:%u ",

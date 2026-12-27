@@ -252,7 +252,7 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 		// first. retransmit_count can't: any ACK, a selective one too, clears it, and
 		// an MTU probe's timeout counts in it.
 		const OutgoingPacket *oldest_pkt = cur_window_packets > 0
-			? outbuf.get(seq_nr - cur_window_packets) : NULL;
+			? oldest_packet() : NULL;
 		const bool first_timeout = oldest_pkt != NULL && !oldest_pkt->timed_out;
 
 		// The first timeout of these packets may be spurious: a delay spike, not a

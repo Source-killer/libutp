@@ -71,6 +71,16 @@
 #define PACKET_SIZE_BIG 1400
 #define PACKET_SIZE_HUGE_BUCKET 4
 
+// The _nraw_recv and _nraw_send bucket of a datagram of len bytes.
+static inline int size_bucket(size_t len)
+{
+	if (len <= PACKET_SIZE_EMPTY) return PACKET_SIZE_EMPTY_BUCKET;
+	if (len <= PACKET_SIZE_SMALL) return PACKET_SIZE_SMALL_BUCKET;
+	if (len <= PACKET_SIZE_MID) return PACKET_SIZE_MID_BUCKET;
+	if (len <= PACKET_SIZE_BIG) return PACKET_SIZE_BIG_BUCKET;
+	return PACKET_SIZE_HUGE_BUCKET;
+}
+
 struct PACKED_ATTRIBUTE PacketFormatV1 {
 	// packet_type (4 high bits)
 	// protocol version (4 low bits)
@@ -218,6 +228,18 @@ static inline void free_packet(utp_context *ctx, OutgoingPacket *pkt)
 	} else {
 		free(pkt);
 	}
+}
+
+// Moves pkt, with its fields and the first keep bytes of its data, to a buffer whose data
+// holds at least data_size bytes.
+static inline OutgoingPacket *grow_packet(utp_context *ctx, OutgoingPacket *pkt, size_t data_size, size_t keep)
+{
+	OutgoingPacket *bigger = alloc_packet(ctx, data_size);
+	const size_t capacity = bigger->capacity;
+	memcpy(bigger, pkt, offsetof(OutgoingPacket, data) + keep);
+	bigger->capacity = capacity;
+	free_packet(ctx, pkt);
+	return bigger;
 }
 
 // compare if lhs is less than rhs, taking wrapping

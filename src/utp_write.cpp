@@ -71,12 +71,7 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 				// The packet outgrows its buffer: the MTU is above POOLED_PACKET_DATA (from a
 				// caller's MTU callback) and a pooled first packet is appended to, or the MTU
 				// has grown since the packet was allocated.
-				OutgoingPacket *bigger = alloc_packet(ctx, needed);
-				const size_t capacity = bigger->capacity;
-				memcpy(bigger, pkt, offsetof(OutgoingPacket, data) + header_size + (by_ref ? 0 : pkt->payload));
-				bigger->capacity = capacity;
-				free_packet(ctx, pkt);
-				pkt = bigger;
+				pkt = grow_packet(ctx, pkt, needed, header_size + (by_ref ? 0 : pkt->payload));
 				outbuf.put(seq_nr - 1, pkt);
 			}
 			append = false;
@@ -238,20 +233,16 @@ int utp_write_ref_copy(utp_socket *conn, const struct utp_iovec *iovec, size_t n
 
 	// Every packet from the oldest in the window to the newest written; ACKed ones are NULL.
 	for (uint16 i = 0; i < conn->cur_window_packets; i++) {
-		const uint16 seq = (conn->seq_nr - conn->cur_window_packets + i) & ACK_NR_MASK;
+		const uint16 seq = (conn->oldest_seq() + i) & ACK_NR_MASK;
 		OutgoingPacket *pkt = conn->outbuf.get(seq);
 		if (pkt == NULL || !pkt->by_ref) continue;
 
 		const size_t header_size = pkt->length - pkt->payload;
 		const size_t needed = header_size + pkt->payload;
 		if (needed > pkt->capacity) {
-			OutgoingPacket *bigger = alloc_packet(conn->ctx, needed);
-			const size_t capacity = bigger->capacity;
-			memcpy(bigger, pkt, offsetof(OutgoingPacket, data) + header_size);
-			bigger->capacity = capacity;
-			if (pkt == conn->mtu.probe) conn->mtu.probe = bigger;
-			free_packet(conn->ctx, pkt);
-			pkt = bigger;
+			const bool probe = pkt == conn->mtu.probe;
+			pkt = grow_packet(conn->ctx, pkt, needed, header_size);
+			if (probe) conn->mtu.probe = pkt;
 			conn->outbuf.put(seq, pkt);
 		}
 		copy_from_iovecs(pkt->data + header_size, iovec, num_iovecs, (size_t)(pkt->offset - base), pkt->payload);
