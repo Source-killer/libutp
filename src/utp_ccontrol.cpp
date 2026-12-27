@@ -247,7 +247,7 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 		if ((int)(ctx->current_ms - last_acked) >= MIN_IDLE_DECAY)
 			max_window = std::max<size_t>(max_window * 2 / 3, size_t(packet_size));
 	} else {
-		// With packets in flight, the oldest is in outbuf (the resend below asserts
+		// With packets in flight, the oldest is in outbuf (the resend in retransmit_on_timeout() asserts
 		// it). Its timed_out bit tells a repeated timeout of these packets from the
 		// first. retransmit_count can't: any ACK, a selective one too, clears it, and
 		// an MTU probe's timeout counts in it.
