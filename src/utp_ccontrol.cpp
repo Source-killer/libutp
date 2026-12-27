@@ -210,7 +210,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 			"scaled_gain:%f rtt:%u rate:%u wnduser:%u rto:%u timeout:%d get_microseconds:" I64u " "
 			"cur_window_packets:%u packet_size:%u their_delay_base:%u their_actual_delay:%u "
 			"average_delay:%d clock_drift:%d clock_drift_raw:%d delay_penalty:%d "
-			"current_delay_sum:%" PRId64
+			"current_delay_sum:%" PRId64 " "
 			"current_delay_samples:%d average_delay_base:%d last_maxed_out_window:" I64u " opt_sndbuf:%d "
 			"current_ms:" I64u "",
 			actual_delay, our_delay / 1000, their_hist.get_value() / 1000,

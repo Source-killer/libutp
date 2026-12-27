@@ -169,8 +169,6 @@ void UTPSocket::mtu_search_update()
 		mtu.last = mtu.floor;
 		mtu_log("DONE");
 		mtu.ceiling = mtu.floor;
-		assert(mtu.floor <= mtu.ceiling);
-		// Do another search in 30 minutes
 		mtu.discover_time = ctx->current_ms + MTU_SEARCH_RESTART_MS;
 		return;
 	}

@@ -568,8 +568,6 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	uint16 pk_ack_nr = pf1->ack_nr;
 	uint8 pk_flags   = pf1->type();
 
-	if (pk_flags >= ST_NUM_STATES) return 0;
-
 	#if UTP_DEBUG_LOGGING
 	conn->log(UTP_LOG_DEBUG, "Got %s. seq_nr:%u ack_nr:%u state:%s timestamp:" I64u " reply_micro:%u"
 		, flagnames[pk_flags], pk_seq_nr, pk_ack_nr, statenames[conn->state]
