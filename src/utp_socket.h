@@ -620,6 +620,15 @@ struct UTPSocket {
 	// The most payload bytes the reorder buffer may hold: one receive window SACKed and
 	// another in flight behind the same hole, as get_rcv_window() ignores held bytes.
 	[[nodiscard]] size_t reorder_cap() const noexcept { return std::max(2 * opt_rcvbuf, REORDER_BUFFER_MIN_CAP); }
+	// What hold_out_of_order() did with a packet
+	enum class HoldResult : uint8 {
+		DROPPED, // past the peer's FIN, or held already: send no ACK
+		REFUSED, // over reorder_cap(), or no memory: send an ACK, which does not SACK it
+		HELD,    // send an ACK
+	};
+	// Hold the packet `seqnr` past the next one expected, until the ones before it arrive
+	[[nodiscard]] HoldResult hold_out_of_order(uint16 pk_seq_nr, uint seqnr, const byte *data,
+		size_t len);
 	// Remove packet `seq` from the reorder buffer. Returns its entry, for the caller to pass
 	// to free_inbuf_entry(), or NULL if it is not held.
 	[[nodiscard]] void *take_reorder_entry(size_t seq) noexcept;
