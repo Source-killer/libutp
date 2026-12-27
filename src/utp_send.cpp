@@ -531,3 +531,16 @@ bool UTPSocket::sends_each_new_packet()
 	return last == NULL
 		|| (last->transmissions > 0 ? !last->need_resend : last->payload < get_packet_size());
 }
+
+// The new packets of `packet_size` bytes that a write of `bytes` may queue for one
+// flush_packets(), which then sends them as one flush after each would: 1 if each needs its own.
+// The caller's is_write_full() just returned false: the window has room for a packet, and fewer
+// than MAX_FLIGHT_PACKETS are queued.
+size_t UTPSocket::packets_per_flush(size_t const bytes, size_t const packet_size)
+{
+	if (bytes < 2 * packet_size || !sends_each_new_packet()) return 1;
+	const size_t room = (max_send() - cur_window) / packet_size;
+	const size_t slots = MAX_FLIGHT_PACKETS - cur_window_packets;
+	// NOLINTNEXTLINE(modernize-min-max-use-initializer-list): see max_send()
+	return std::min(std::min(bytes / packet_size, room), slots);
+}
