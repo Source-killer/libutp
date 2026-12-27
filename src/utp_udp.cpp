@@ -47,6 +47,14 @@ UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint32 c
 }
 
 
+// Reports a received packet's overhead: `len` bytes of uTP, and the headers below it.
+static void report_received_overhead(UTPSocket *conn, size_t len, bandwidth_type_t type)
+{
+	// only the statistics callback wants UTP_GET_UDP_OVERHEAD, which costs a call for each packet
+	if (conn->ctx->callbacks[UTP_ON_OVERHEAD_STATISTICS])
+		utp_call_on_overhead_statistics(conn->ctx, conn, false, len + conn->get_udp_overhead(), type);
+}
+
 // Returns 1 if the UDP payload was recognized as a UTP packet, or 0 if it was not
 int utp_process_udp(utp_context *ctx, const byte *buffer, size_t len, const struct sockaddr *to, socklen_t tolen)
 {
@@ -106,7 +114,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 			ctx->log(UTP_LOG_DEBUG, NULL, "recv RST for existing connection");
 			#endif
 
-			utp_call_on_overhead_statistics(conn->ctx, conn, false, len + conn->get_udp_overhead(), close_overhead);
+			report_received_overhead(conn, len, close_overhead);
 			conn->abort_connection((conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET);
 		}
 		else {
@@ -132,7 +140,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 			#endif
 
 			const size_t read = utp_process_incoming(conn, buffer, len, false, received_us);
-			utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead);
+			report_received_overhead(conn, len - read, header_overhead);
 			return 1;
 		}
 	}
@@ -185,7 +193,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 			#endif
 
 			const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
-			utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead);
+			report_received_overhead(conn, len - read, header_overhead);
 			++conn->retransmit_count;
 			conn->rto_timeout = ctx->current_ms + SYN_RECV_TIMEOUT;
 			conn->send_ack();
@@ -240,7 +248,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		utp_call_on_accept(ctx, conn, to, tolen);
 
 		// we report overhead after on_accept(), because the callbacks are setup now
-		utp_call_on_overhead_statistics(conn->ctx, conn, false, (len - read) + conn->get_udp_overhead(), header_overhead); // SYN
+		report_received_overhead(conn, len - read, header_overhead); // SYN
 
 		#if UTP_DEBUG_LOGGING
 		ctx->log(UTP_LOG_DEBUG, NULL, "recv send connect ACK");
