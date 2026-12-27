@@ -310,15 +310,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 		// When flush_packets() sends each full packet as soon as it is written, every pass of
 		// this loop adds packet_size bytes and one packet to the window, until is_write_full().
 		// Count those passes, write their packets, and send them with one flush.
-		size_t packets = 1;
-		if (num_to_send == packet_size && bytes >= 2 * packet_size && conn->sends_each_new_packet()) {
-			// is_write_full() just returned false: the window has room for a packet, and fewer
-			// than MAX_FLIGHT_PACKETS are queued
-			const size_t room = (conn->max_send() - conn->cur_window) / packet_size;
-			const size_t slots = MAX_FLIGHT_PACKETS - conn->cur_window_packets;
-			// NOLINTNEXTLINE(modernize-min-max-use-initializer-list): see max_send()
-			packets = std::min(std::min(bytes / packet_size, room), slots);
-		}
+		size_t const packets = conn->packets_per_flush(bytes, packet_size);
 		for (size_t i = 1; i <= packets; ++i) {
 			bytes -= num_to_send;
 			sent  += num_to_send;

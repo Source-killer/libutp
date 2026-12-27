@@ -797,6 +797,7 @@ struct UTPSocket {
 	[[nodiscard]] uint sent_after_past_sack(uint64 after_send_nr, int reported_bits) const noexcept;
 	bool flush_packets();
 	[[nodiscard]] bool sends_each_new_packet();
+	[[nodiscard]] size_t packets_per_flush(size_t bytes, size_t packet_size);
 	void write_outgoing_packet(size_t payload, uint flags, struct utp_iovec *iovec, size_t num_iovecs, bool flush = true);
 
 	#ifdef _DEBUG
