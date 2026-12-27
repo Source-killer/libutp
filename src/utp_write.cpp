@@ -154,9 +154,8 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 // Write bytes to the UTP socket.  Returns the number of bytes written.
 // 0 indicates the socket is no longer writable, -1 indicates an error
 // A run of full packets is written before it is flushed. When a UTP_SENDTO callback lowers
-// UTP_SNDBUF during that flush, or the clock passes the 30-minute MTU reset (a
-// UTP_GET_MILLISECONDS callback, or an API call from UTP_SENDTO that reads the clock), the
-// whole run is still accepted; the packets the flush does not send wait for an ACK.
+// UTP_SNDBUF during that flush, or an API call from UTP_SENDTO reads a clock past the 30-minute
+// MTU reset, the whole run is still accepted; the packets the flush does not send wait for an ACK.
 ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_iovecs)
 {
 	// One copy for each call: UTP_SENDTO may write again while this call sends, and contexts may

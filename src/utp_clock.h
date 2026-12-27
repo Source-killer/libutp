@@ -50,10 +50,4 @@ static inline uint64 utp_socket_microseconds(utp_context *ctx, utp_socket *socke
 		? ctx->current_us : utp_call_get_microseconds(ctx, socket);
 }
 
-static inline uint64 utp_socket_milliseconds(utp_context *ctx, utp_socket *socket)
-{
-	return ctx->callbacks[UTP_GET_MILLISECONDS] == &utp_default_get_milliseconds
-		? ctx->current_ms : utp_call_get_milliseconds(ctx, socket);
-}
-
 #endif //__UTP_CLOCK_H__

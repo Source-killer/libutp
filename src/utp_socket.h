@@ -93,6 +93,9 @@ static_assert(MAX_FLIGHT_PACKETS < OUTGOING_BUFFER_MAX_SIZE, "room for the FIN")
 // ACK clock lags cannot keep the search from ending.
 #define MTU_PROBE_LATE_MAX 2
 
+// How long a search result stands before the search starts again
+#define MTU_SEARCH_RESTART_MS (30 * 60 * 1000)
+
 // The totals are derived from the following data:
 //  45: IPv6 address including embedded IPv4 address
 //  11: Scope Id
@@ -619,6 +622,13 @@ struct UTPSocket {
 	void mtu_reset(uint32 max_ceiling = UINT32_MAX);
 	void mtu_search_from_ceiling(uint32 grid_floor, bool reported);
 	void mtu_log(const char *tag);
+	// Never started (0), or past the deadline: more time left than the whole wait.
+	// current_ms may be a wrapping 32-bit counter, and the last check any time ago.
+	bool mtu_reset_due() const
+	{
+		return mtu.discover_time == 0
+			|| uint32(mtu.discover_time - ctx->current_ms) > MTU_SEARCH_RESTART_MS;
+	}
 	uint32 mtu_family_floor() const;
 	bool mtu_no_common_size_above(uint32 floor) const;
 	uint32 mtu_common_size(uint32 lo, uint32 hi, bool median) const;

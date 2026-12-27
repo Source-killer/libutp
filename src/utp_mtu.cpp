@@ -171,7 +171,7 @@ void UTPSocket::mtu_search_update()
 		mtu.ceiling = mtu.floor;
 		assert(mtu.floor <= mtu.ceiling);
 		// Do another search in 30 minutes
-		mtu.discover_time = utp_socket_milliseconds(ctx, this) + 30 * 60 * 1000;
+		mtu.discover_time = ctx->current_ms + MTU_SEARCH_RESTART_MS;
 		return;
 	}
 	uint32 const grid = common != 0 ? 0 : mtu_grid_size(lo, mtu.ceiling);
@@ -486,5 +486,5 @@ void UTPSocket::mtu_reset(uint32 max_ceiling)
 	// reported ceiling the host's MTU does not lower is still the report's.
 	mtu_search_from_ceiling(mtu_family_floor(), mtu.ceiling == max_ceiling);
 	mtu_log("RESET");
-	mtu.discover_time = utp_socket_milliseconds(ctx, this) + 30 * 60 * 1000;
+	mtu.discover_time = ctx->current_ms + MTU_SEARCH_RESTART_MS;
 }
