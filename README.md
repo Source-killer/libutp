@@ -46,11 +46,6 @@ On other platforms, building the shared library is as simple as:
 
     make
 
-To build one of the examples, which will statically link in everything it needs
-from libutp:
-
-    cd utp_test && make
-
 ## Packaging and API
 
 The libutp API is considered unstable, and probably always will be. We encourage
