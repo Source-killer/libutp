@@ -55,7 +55,7 @@ application
 | Reorder buffer | Packets held out of order, payload delivery, the debug check of both buffers |
 | ACK | Acknowledged packets, selective ACKs, fast resend, spurious-timeout detection, RTT samples |
 | Congestion control | LEDBAT: growth and decrease of the congestion window, slow start, loss cuts |
-| Send | Building and sending packets: data, ACK, keepalive, window probe, reset; the deferred-ACK list |
+| Send | Building and sending packets: data, ACK, keepalive, window probe, reset; the send window; the deferred-ACK list |
 | Write | The application's writes, by copy and by reference, into packets |
 | Timers | The RTO, the tail loss probe, keepalives, window probes, close delays, and the deletion of dead sockets |
 | MTU search | The floor, the ceiling, probes, black-hole detection |

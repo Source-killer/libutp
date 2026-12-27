@@ -512,3 +512,35 @@ bool UTPSocket::flush_packets()
 	}
 	return false;
 }
+
+// Whether flush_packets() would send each full packet written from now on as soon as it is
+// written, while the window has room: no packet waits to be sent, except perhaps a partial last
+// packet, which the next write fills. Not while an MTU probe is due: is_full() then keeps room
+// for its padding, or holds new packets for a lone probe. Not when the next send_packet() resets
+// the MTU search: packets after it take the new packet size.
+bool UTPSocket::sends_each_new_packet()
+{
+	if (mtu.discover_time < utp_socket_milliseconds(ctx, this)) return false;
+	size_t const length = get_packet_size() + get_header_size();
+	// a probe only the oldest packet may carry counts too
+	bool lone;
+	if (mtu_probe_size_wanted(length, lone) != 0) return false;
+	if (flush_from == seq_nr) return true;
+	if (flush_from != uint16(seq_nr - 1)) return false;
+	const OutgoingPacket *last = (OutgoingPacket*)outbuf.get(seq_nr - 1);
+	return last == NULL
+		|| (last->transmissions > 0 ? !last->need_resend : last->payload < get_packet_size());
+}
+
+// The new packets of `packet_size` bytes that a write of `bytes` may queue for one
+// flush_packets(), which then sends them as one flush after each would: 1 if each needs its own.
+// The caller's is_write_full() just returned false: the window has room for a packet, and fewer
+// than MAX_FLIGHT_PACKETS are queued.
+size_t UTPSocket::packets_per_flush(size_t const bytes, size_t const packet_size)
+{
+	if (bytes < 2 * packet_size || !sends_each_new_packet()) return 1;
+	const size_t room = (max_send() - cur_window) / packet_size;
+	const size_t slots = MAX_FLIGHT_PACKETS - cur_window_packets;
+	// NOLINTNEXTLINE(modernize-min-max-use-initializer-list): see max_send()
+	return std::min(std::min(bytes / packet_size, room), slots);
+}

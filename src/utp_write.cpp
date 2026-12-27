@@ -27,25 +27,6 @@
 
 #include "utp_socket.h"
 
-// Whether flush_packets() would send each full packet written from now on as soon as it is
-// written, while the window has room: no packet waits to be sent, except perhaps a partial last
-// packet, which the next write fills. Not while an MTU probe is due: is_full() then keeps room
-// for its padding, or holds new packets for a lone probe. Not when the next send_packet() resets
-// the MTU search: packets after it take the new packet size.
-bool UTPSocket::sends_each_new_packet()
-{
-	if (mtu.discover_time < utp_socket_milliseconds(ctx, this)) return false;
-	size_t const length = get_packet_size() + get_header_size();
-	// a probe only the oldest packet may carry counts too
-	bool lone;
-	if (mtu_probe_size_wanted(length, lone) != 0) return false;
-	if (flush_from == seq_nr) return true;
-	if (flush_from != uint16(seq_nr - 1)) return false;
-	const OutgoingPacket *last = (OutgoingPacket*)outbuf.get(seq_nr - 1);
-	return last == NULL
-		|| (last->transmissions > 0 ? !last->need_resend : last->payload < get_packet_size());
-}
-
 // @payload: number of bytes to send
 // @flags: either ST_DATA, or ST_FIN
 // @iovec: base address of iovec array, or NULL for bytes written with utp_write_ref()
@@ -327,15 +308,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 		// When flush_packets() sends each full packet as soon as it is written, every pass of
 		// this loop adds packet_size bytes and one packet to the window, until is_write_full().
 		// Count those passes, write their packets, and send them with one flush.
-		size_t packets = 1;
-		if (num_to_send == packet_size && bytes >= 2 * packet_size && conn->sends_each_new_packet()) {
-			// is_write_full() just returned false: the window has room for a packet, and fewer
-			// than MAX_FLIGHT_PACKETS are queued
-			const size_t room = (conn->max_send() - conn->cur_window) / packet_size;
-			const size_t slots = MAX_FLIGHT_PACKETS - conn->cur_window_packets;
-			// NOLINTNEXTLINE(modernize-min-max-use-initializer-list): see max_send()
-			packets = std::min(std::min(bytes / packet_size, room), slots);
-		}
+		size_t const packets = conn->packets_per_flush(bytes, packet_size);
 		for (size_t i = 1; i <= packets; ++i) {
 			bytes -= num_to_send;
 			sent  += num_to_send;
