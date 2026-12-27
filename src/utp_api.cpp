@@ -241,24 +241,24 @@ void struct_utp_context::log(int level, utp_socket *socket, char const *fmt, ...
 
 	va_list va;
 	va_start(va, fmt);
-	log_impl(socket, fmt, va);
+	log_impl(level, socket, fmt, va);
 	va_end(va);
 }
 
-void struct_utp_context::log_unchecked(utp_socket *socket, char const *fmt, ...)
+void struct_utp_context::log_unchecked(int level, utp_socket *socket, char const *fmt, ...)
 {
 	va_list va;
 	va_start(va, fmt);
-	log_impl(socket, fmt, va);
+	log_impl(level, socket, fmt, va);
 	va_end(va);
 }
 
-void struct_utp_context::log_impl(utp_socket *socket, char const *fmt, va_list va)
+void struct_utp_context::log_impl(int level, utp_socket *socket, char const *fmt, va_list va)
 {
 	char buf[4096];
 
 	vsnprintf(buf, 4096, fmt, va);
 	buf[4095] = '\0';
 
-	utp_call_log(this, socket, reinterpret_cast<const byte *>(buf));
+	utp_call_log(this, socket, level, reinterpret_cast<const byte *>(buf));
 }

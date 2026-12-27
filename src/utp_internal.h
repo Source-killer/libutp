@@ -210,8 +210,8 @@ struct struct_utp_context {
 
 	UTP_PRINTF_FORMAT(4, 5)
 	void log(int level, utp_socket *socket, char const *fmt, ...);
-	UTP_PRINTF_FORMAT(3, 4)
-	void log_unchecked(utp_socket *socket, char const *fmt, ...);
+	UTP_PRINTF_FORMAT(4, 5)
+	void log_unchecked(int level, utp_socket *socket, char const *fmt, ...);
 	bool would_log(int level);
 
 	bool log_normal:1;	// log normal events?
@@ -219,7 +219,7 @@ struct struct_utp_context {
 	bool log_debug:1;	// log debugging events? (Must also compile with UTP_DEBUG_LOGGING defined)
 
 private:
-	void log_impl(utp_socket *socket, char const *fmt, va_list va);
+	void log_impl(int level, utp_socket *socket, char const *fmt, va_list va);
 };
 
 // UTP_DEBUG_LOG(conn->log, fmt, ...) logs at UTP_LOG_DEBUG. Without UTP_DEBUG_LOGGING the call

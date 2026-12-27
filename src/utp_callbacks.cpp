@@ -187,13 +187,14 @@ uint32 utp_call_get_random(utp_context *ctx, utp_socket *socket)
 	return (uint32)ctx->callbacks[UTP_GET_RANDOM](&args);
 }
 
-void utp_call_log(utp_context *ctx, utp_socket *socket, const byte *buf)
+void utp_call_log(utp_context *ctx, utp_socket *socket, int level, const byte *buf)
 {
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_LOG]) return;
 	args.callback_type = UTP_LOG;
 	args.context = ctx;
 	args.socket = socket;
+	args.type = level;
 	args.buf = buf;
 	ctx->callbacks[UTP_LOG](&args);
 }

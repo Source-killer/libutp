@@ -151,7 +151,7 @@ enum {
 	UTP_GET_MILLISECONDS,
 	UTP_GET_MICROSECONDS,
 	UTP_GET_RANDOM,
-	UTP_LOG,
+	UTP_LOG,	// type is the line's level: UTP_LOG_NORMAL, UTP_LOG_MTU or UTP_LOG_DEBUG
 	UTP_SENDTO,
 
 	// context and socket options that may be set/queried
