@@ -45,9 +45,9 @@
 // section 5.2.
 #define DATA_ACK_NR_ALLOWED_WINDOW OUTGOING_BUFFER_MAX_SIZE
 
-// How much older (µs) a peer's ACK with the same ack_nr may be and still count as one the
-// network reordered. Far longer than two ACKs sent close together get swapped by; far shorter
-// than the 71.6 minutes after which the 32-bit timestamp wraps and a newer one looks older.
+// How much older (µs) a peer's ACK may be and still count as one the network reordered. Far
+// longer than two ACKs sent close together get swapped by; far shorter than the 71.6 minutes
+// after which the 32-bit timestamp wraps and a newer one looks older.
 #define WINDOW_REORDER_USEC 1000000
 
 
@@ -266,48 +266,6 @@ static void count_duplicate_ack(UTPSocket *conn, const PacketFormatV1 *pf1, cons
 	}
 }
 
-static void fast_timeout_retry(UTPSocket *conn, const int acks)
-{
-	// Fast timeout-retry. Only an ACK of a packet of the timed-out flight moves it on. A
-	// duplicate ACK changes nothing here; let through, it would end the mode whenever
-	// fast_resend_seq_nr has moved past the oldest packet.
-	if (conn->fast_timeout && acks > 0) {
-
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "Fast timeout %u,%u,%u?", (uint)conn->cur_window, conn->seq_nr - conn->timeout_seq_nr, conn->timeout_seq_nr);
-		#endif
-
-		const uint16 oldest = (conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK;
-		// Resend the oldest packet while it is the next one this mode resends. Once the
-		// timeout's flight is acked, the mode ends.
-		if (oldest == conn->fast_resend_seq_nr
-			&& wrapping_compare_less(oldest, conn->timeout_seq_nr, ACK_NR_MASK)) {
-			// Resend the oldest packet if the timeout marked it and nothing has resent it
-			// since: the timeout itself resent the oldest, and flush_packets() resends the
-			// rest of the flight as the window opens. A resend clears need_resend.
-			// Only check_timeouts() marks packets, so new data sent after the timeout is
-			// never resent here.
-			// This moves fast_resend_seq_nr only past a packet it resends. If a resend by
-			// flush_packets() is lost, three duplicate ACKs without a selective ACK must
-			// still be able to resend the packet.
-			OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(oldest);
-			if (pkt && pkt->transmissions > 0 && pkt->need_resend) {
-
-				#if UTP_DEBUG_LOGGING
-				conn->log(UTP_LOG_DEBUG, "Packet %u fast timeout-retry.", oldest);
-				#endif
-
-				++conn->_stats.fastrexmit;
-
-				conn->fast_resend_seq_nr++;
-				conn->send_packet(pkt);
-			}
-		} else {
-			conn->fast_timeout = false;
-		}
-	}
-}
-
 static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
 	const uint64 time, const int acks, UTPSocket::DelayCredit &credit)
 {
@@ -365,16 +323,9 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 	// this invariant should always be true
 	assert(conn->cur_window_packets == 0 || conn->outbuf.get(conn->seq_nr - conn->cur_window_packets));
 
-	// flush Nagle, unless the peer's window holds the packet
-	if (conn->cur_window_packets == 1 && !conn->window_holds_oldest()) {
-		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - 1);
-		// do we still have quota?
-		if (pkt->transmissions == 0) {
-			conn->send_packet(pkt);
-		}
-	}
-
-	fast_timeout_retry(conn, acks);
+	// The tail that Nagle held goes out now, also into a window below a full packet (flush_packets()).
+	if (conn->cur_window_packets == 1 && conn->cur_window == 0 && !conn->window_holds_oldest())
+		conn->zerowindow_time = conn->ctx->current_ms;
 }
 
 static void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
@@ -435,20 +386,22 @@ static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const
 	const bool newer_ack = !wrapping_compare_less(pk_ack_nr, conn->window_ack_nr, ACK_NR_MASK);
 	// A keepalive acks one packet less than the peer has (send_keep_alive()). Once the peer
 	// has acked all we sent, it may be the only packet that tells us a window too small for
-	// one packet has opened, and an older ACK one behind it can be larger only by the last
-	// packet we sent. Take its window, but keep window_ack_nr.
+	// one packet has opened. Take its window, but keep window_ack_nr.
 	const bool keepalive = pk_flags == ST_STATE && !newer_ack
 		&& conn->cur_window_packets == 0
 		&& pk_ack_nr == ((conn->seq_nr - 2) & ACK_NR_MASK);
 	// ACKs with the same ack_nr are not ordered by it: while the peer waits for a hole to
 	// fill, its SACKs share one ack_nr and its window shrinks, and the network can swap two
-	// of them. A packet's timestamp is when it was last sent, so skip an ACK-only packet a
-	// little older than the packet the window came from (WINDOW_REORDER_USEC).
+	// of them. Nor does ack_nr tell a keepalive from an older ACK that the network reordered.
+	// A packet's timestamp is when it was last sent, so skip such an ACK-only packet a little
+	// older than the packet the window came from (WINDOW_REORDER_USEC). A keepalive comes long
+	// after that packet, so one with the same timestamp is reordered too. 0 is no timestamp.
 	const uint32 pk_usec = pf1->tv_usec;
-	const bool reordered = pk_ack_nr == conn->window_ack_nr && pk_usec != conn->window_usec
+	const bool reordered = (keepalive ? pk_usec != 0
+			: pk_ack_nr == conn->window_ack_nr && pk_usec != conn->window_usec)
 		&& (uint32)(conn->window_usec - pk_usec) <= WINDOW_REORDER_USEC;
 	const bool current = pk_flags == ST_STATE
-		? (newer_ack && !reordered) || keepalive
+		? (newer_ack || keepalive) && !reordered
 		: !overtaken && !wrapping_compare_less(pk_seq_nr, conn->window_seq_nr, SEQ_NR_MASK)
 			&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
 	if (current) {
@@ -584,11 +537,7 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 		free_inbuf_entry(pp);
 	}
 
-	// a packet flush_packets() sends carries the ACK (send_packet())
 	conn->schedule_ack();
-	// on_read and on_state_change above may have closed the socket
-	if (conn->state != CS_DESTROY) conn->flush_packets();
-	conn->notify_writable();
 }
 
 // Getting an out of order packet.
@@ -836,7 +785,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		return 0;
 	}
 
-	uint seqnr = conn->past_expected(pk_seq_nr);
+	const uint seqnr = conn->past_expected(pk_seq_nr);
 
 	// Getting an invalid sequence number?
 	if (seqnr >= REORDER_BUFFER_MAX_SIZE) {
@@ -941,22 +890,13 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	// The callbacks so far may have handed us other packets of this connection, or a copy of
 	// this one, and so moved ack_nr.
-	seqnr = conn->past_expected(pk_seq_nr);
+	const size_t taken = receive_payload(conn, pk_seq_nr, pk_flags, conn->past_expected(pk_seq_nr),
+		data, packet_end);
 
-	// An ACK or a window update can make room for queued packets or
-	// retransmissions. flush_packets() skips packets already in flight.
-	// The packets carry ack_nr: an in-order DATA or FIN packet moves it
-	// below, so for one, flush once it has.
-	// The writable callback comes after that flush: a write in it goes behind the resends.
-	bool const moves_ack_nr = pk_flags != ST_STATE && seqnr == 0 && (conn->state == CS_CONNECTED
-		|| conn->state == CS_CONNECTED_FULL || conn->state == CS_FIN_SENT);
-	if (!moves_ack_nr) {
-		if (conn->state != CS_DESTROY) conn->flush_packets();
-		// In case the ack dropped the current window below the max_window size
-		conn->notify_writable();
-		// as above: both call back
-		seqnr = conn->past_expected(pk_seq_nr);
-	}
-
-	return receive_payload(conn, pk_seq_nr, pk_flags, seqnr, data, packet_end);
+	// An ACK or a window update can make room for queued packets or retransmissions. They go out
+	// here, once ack_nr counts this packet, and carry its ACK (send_packet()). The writable
+	// callback comes after them: a write in it goes behind the resends.
+	if (conn->state != CS_DESTROY) conn->flush_packets();
+	conn->notify_writable();
+	return taken;
 }

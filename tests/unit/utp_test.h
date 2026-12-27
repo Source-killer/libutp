@@ -265,7 +265,7 @@ uint16 test_skip_ceiling_try(struct test_conn *c, uint64 udp_mtu);
 struct test_conn test_probe_out(const struct test_peer *peer, uint64 udp_mtu, uint16 syn_seq);
 // A connection whose search is done at the 1452-byte ceiling, all acked.
 struct test_conn test_done_at_ceiling(const struct test_peer *peer);
-// After a timeout (fast_timeout resends one packet per ACK): ACK everything
+// After a timeout (each ACK resends at least one packet): ACK everything
 // sent, 10 ms apart, until an ACK sends nothing, so the packets built at the
 // old floor are gone. A failed check after 50 ACKs. Returns
 // test_fragment_count.

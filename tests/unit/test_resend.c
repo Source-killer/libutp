@@ -77,7 +77,7 @@ static void check_sack_resend(uint16 seq)
 }
 
 // After a timeout, each ACK inside the timed-out flight resends the next
-// packet of it (fast timeout-retry). Slow start may send more after it.
+// packet of it. Slow start may send more after it.
 static void check_timeout_resend(uint16 seq)
 {
 	struct flight f = send_flight(seq);

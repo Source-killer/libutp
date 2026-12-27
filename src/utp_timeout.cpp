@@ -294,9 +294,6 @@ bool UTPSocket::retransmit_on_timeout()
 			, seq_nr - cur_window_packets, retransmit_timeout
 			, (uint)max_window, int(cur_window_packets));
 
-		fast_timeout = true;
-		timeout_seq_nr = seq_nr;
-
 		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
 		assert(pkt);
 

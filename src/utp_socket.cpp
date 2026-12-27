@@ -159,13 +159,11 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->reorder_count			= 0;
 	conn->reorder_bytes			= 0;
 	conn->duplicate_ack			= 0;
-	conn->timeout_seq_nr		= 0;
 	// Not 0: utp_read_drained() takes that for a closed window, and sends an ACK at once.
 	conn->last_rcv_win			= ctx->opt_rcvbuf;
 	conn->got_fin				= false;
 	conn->icmp_soft				= false;
 	conn->icmp_error			= -1;
-	conn->fast_timeout			= false;
 	conn->probe_sent			= false;
 	conn->timeout_resent		= false;
 	conn->timeout_undo_pending	= false;

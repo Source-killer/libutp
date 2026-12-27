@@ -1,7 +1,6 @@
 /*
- * After a DATA timeout, each packet of the timed-out flight is resent once.
- * Two paths resend it: the fast timeout-retry on each ACK, and
- * flush_packets() as the window opens again.
+ * After a DATA timeout, each packet of the timed-out flight is resent once,
+ * as ACKs arrive and as the window opens again.
  */
 #include "utp_test.h"
 

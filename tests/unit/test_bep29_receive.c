@@ -164,6 +164,25 @@ static void check_keepalive_with_ack_due(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// The peer's DATA acks the packet in flight, which lets out the one Nagle held behind it. That one
+// acks the DATA, so no STATE follows. It fits the peer's window, though a full packet does not.
+static void check_held_packet_acks_data(const struct test_peer *peer)
+{
+	struct test_conn c = test_accept(peer, ID, 1000);
+	test_send_seq(&c, 1001, 10);
+	(void)utp_write(c.s, test_data, 100);
+	c.peer_ack = test_seq_of(test_sent);
+	(void)utp_write(c.s, test_data, 100);
+	test_peer_window = 100;
+	size_t const before = test_sent_count;
+	test_send_seq(&c, 1002, 10);
+	test_expect(!test_flush_ack(&c) && test_sent_count == before + 1
+		&& test_type_of(test_sent) == TEST_ST_DATA && test_ack_of(test_sent) == 1002,
+		"held packet %s: acks %u, want 1002 (%zu sent)", peer->name, test_ack_of(test_sent),
+		test_sent_count - before);
+	utp_destroy(c.ctx);
+}
+
 // libutp's own DATA carries ack_nr, so it replaces a scheduled ACK. Not while
 // packets are held past a hole: DATA has no selective ACK, and without the
 // STATE the peer would not learn which packets to resend.
@@ -333,6 +352,7 @@ static void check_all(const struct test_peer *peer)
 	check_sack_length(peer);
 	check_keepalive_sack(peer);
 	check_keepalive_with_ack_due(peer);
+	check_held_packet_acks_data(peer);
 	check_sack_after_data(peer);
 	check_data_past_eof_before_fin(peer);
 	check_duplicates(peer);

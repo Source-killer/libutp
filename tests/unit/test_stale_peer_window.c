@@ -73,6 +73,11 @@ static void keepalive_reopens_window(void)
 	// The peer's buffer is full: it acks all we sent, with room for less
 	// than one packet.
 	receive_window(&c, last, 100);
+	// The ACK before it arrives after it, and acks one packet less, as a keepalive does. The peer
+	// sent it 1 ms earlier, or in the same tick of its clock.
+	for (uint32 age = 0; age <= 1000; age += 1000)
+		receive(&c, (struct peer_pkt){ TEST_ST_STATE, 100, (uint16)(last - 1), 1 << 20,
+			(uint32)(test_now_ms + 1) * 1000 - age, 0 }); // the harness clock is 1 ms ahead
 	size_t const before = test_sent_count;
 	test_expect(utp_write(c.s, test_data, DATA_SIZE) == 0 && test_sent_count == before,
 		"a window of 100 bytes holds back a full packet");

@@ -94,7 +94,6 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 	_stats.loss_cuts = undo_loss_cuts;
 	_stats.loss_cut_bytes = undo_loss_cut_bytes;
 	loss_cut_send_nr = undo_loss_cut_send_nr;
-	fast_timeout = false;
 	for (int i = 0; i < cur_window_packets; ++i) {
 		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
 		if (pkt == NULL || !pkt->need_resend) continue;
