@@ -25,6 +25,7 @@
 #include "utp_socket.h"
 
 #define RST_INFO_LIMIT 1000
+#define RST_INFO_TIMEOUT 10000
 
 // id is either our recv id or our send id
 // if it's our send id, and we initiated the connection, our recv id is id + 1
@@ -268,4 +269,18 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 	}
 
 	return 1;
+}
+
+void expire_rst_info(utp_context *ctx)
+{
+	auto& infos = ctx->rst_info;
+	for (size_t i = 0; i < infos.size(); i++) {
+		if ((int)(ctx->current_ms - infos[i].timestamp) >= RST_INFO_TIMEOUT) {
+			// fast-remove from `infos` by swapping w/last and resizing
+			std::swap(infos[i], infos.back());
+			infos.resize(infos.size() - 1U);
+			i--;
+		}
+	}
+	infos.shrink_to_fit();
 }

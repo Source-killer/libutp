@@ -185,6 +185,22 @@ void UTPSocket::send_ack()
 	send_state(ack_nr);
 }
 
+// Should be called each time the UDP socket is drained
+void utp_issue_deferred_acks(utp_context *ctx)
+{
+	assert(ctx);
+	if (!ctx) return;
+
+	// One default clock sample stamps the batch. A custom clock is read per send.
+	if (!ctx->ack_sockets.empty() && ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds)
+		utp_update_clock(ctx, NULL);
+	for (size_t i = 0; i < ctx->ack_sockets.size(); i++) {
+		UTPSocket *conn = ctx->ack_sockets[i];
+		conn->send_ack();
+		i--;
+	}
+}
+
 void UTPSocket::send_keep_alive()
 {
 	// A due ACK does the job of the keepalive too, and the peer needs its ack_nr.

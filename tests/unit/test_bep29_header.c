@@ -274,6 +274,13 @@ static void check_reset_unknown(const struct test_peer *peer)
 	test_receive_pkt(ctx, peer, &p);
 	test_expect(test_sent_count == 2, "unknown %s: RESET is not answered", peer->name);
 
+	test_now_ms += 9000;
+	utp_check_timeouts(ctx);
+	p.type = TEST_ST_DATA;
+	p.seq_nr = 777;
+	test_receive_pkt(ctx, peer, &p);
+	test_expect(test_sent_count == 2, "unknown %s: still not answered after 9 s", peer->name);
+
 	test_now_ms += 10500;
 	utp_check_timeouts(ctx);
 	p.type = TEST_ST_DATA;

@@ -29,50 +29,9 @@
 // How often utp_check_timeouts() checks a socket's timers, in ms: the timeout and the tail loss
 // probe fire at most this late, small next to MIN_RTO.
 #define	TIMEOUT_CHECK_INTERVAL	100
-// An idle connection's window decays at a timeout only after this many ms without an ACK: the old
-// 1 s RTO floor, so a sender that pauses between bursts keeps its window as before MIN_RTO fell.
-#define MIN_IDLE_DECAY 1000
-
-#define RST_INFO_TIMEOUT 10000
 
 // 29 seconds determined from measuring many home NAT devices
 #define KEEPALIVE_INTERVAL 29000
-
-// End the connection on a RESET, an ICMP error or a timeout, and report
-// `err`. A socket the user closed goes to CS_DESTROY to be freed. A socket
-// already ended is left alone, so that its error is not repeated.
-void UTPSocket::abort_connection(int err)
-{
-	switch(state) {
-		case CS_UNINITIALIZED:
-		case CS_IDLE:
-		case CS_RESET:
-		case CS_DESTROY:
-			#if UTP_DEBUG_LOGGING
-			log(UTP_LOG_DEBUG, "abort in state %s, ignoring", statenames[state]);
-			#endif
-			return;
-
-		case CS_DESTROY_DELAY:
-		case CS_FIN_SENT:
-			state = CS_DESTROY;
-			// as in check_timeouts(): with nothing of ours in flight, the
-			// connection was done
-			if (cur_window_packets == 0) return;
-			break;
-
-		default:
-			state = CS_RESET;
-			break;
-	}
-
-	clear_reorder_buffer();
-
-	#if UTP_DEBUG_LOGGING
-	log(UTP_LOG_DEBUG, "abort, state %s, error %d", statenames[state], err);
-	#endif
-	utp_call_on_error(ctx, this, err);
-}
 
 // No data fits a window of 0, and a queued packet may not fit a small one: while a write
 // or that packet waits for the window to open, ask the peer for it. Without an answer,
@@ -140,88 +99,6 @@ void UTPSocket::send_tail_loss_probe()
 			probe_lost_window = lost_window;
 			skip_fast_resend_past(oldest);
 		}
-	}
-}
-
-// The window cut of a timeout that is a loss of the path
-void UTPSocket::cut_window_on_timeout(const int packet_size)
-{
-	// On Timeout
-	duplicate_ack = 0;
-
-	if ((cur_window_packets == 0) && ((int)max_window > packet_size)) {
-		// we don't have any packets in-flight, even though
-		// we could. This implies that the connection is just
-		// idling. No need to be aggressive about resetting the
-		// congestion window. Just let it decay by a 3:rd.
-		// don't set it any lower than the packet size though
-		if ((int)(ctx->current_ms - last_acked) >= MIN_IDLE_DECAY)
-			max_window = std::max<size_t>(max_window * 2 / 3, size_t(packet_size));
-	} else {
-		// With packets in flight, the oldest is in outbuf (the resend below asserts
-		// it). Its timed_out bit tells a repeated timeout of these packets from the
-		// first. retransmit_count can't: any ACK, a selective one too, clears it, and
-		// an MTU probe's timeout counts in it.
-		const OutgoingPacket *oldest_pkt = cur_window_packets > 0
-			? (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets) : NULL;
-		const bool first_timeout = oldest_pkt != NULL && !oldest_pkt->timed_out;
-
-		// The first timeout of these packets may be spurious: a delay spike, not a
-		// loss. Keep the state it replaces, for the first ACK to judge. The timeouts
-		// after it, until an ACK, are the same spike's: the first ACK still judges.
-		// Not when a packet waits for a resend already: RACK or an earlier timeout
-		// found a loss, which an undo would take back.
-		if (first_timeout) {
-			undo_max_window = max_window;
-			undo_slow_start = slow_start;
-			undo_ssthresh = ssthresh;
-			undo_loss_cuts = _stats.loss_cuts;
-			undo_loss_cut_bytes = _stats.loss_cut_bytes;
-			undo_loss_cut_send_nr = loss_cut_send_nr;
-			bool loss_known = false;
-			for (int i = 0; i < cur_window_packets && !loss_known; ++i) {
-				const OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
-				loss_known = pkt != NULL && pkt->need_resend;
-			}
-			timeout_undo_pending = !loss_known;
-			if (timeout_undo_pending) {
-				// Judge only if it was resent once before (the tail loss probe, RACK, a
-				// selective ACK or an earlier timeout), which restarted the timeout, and
-				// measure from that resend: an ACK echoing an earlier copy answers the
-				// original. A probe lost for its size went out once more, unpadded, before
-				// any congestion resend. The peer echoes the last packet it took, not the one
-				// that filled the gap: measured from the timeout's own resend, a packet of
-				// ours reordered behind it would pass a real loss for a delay spike. Resent
-				// twice, the first resend's time is gone.
-				const uint first_sends = oldest_pkt->lost_for_size ? 2U : 1U;
-				timeout_undo_pending = oldest_pkt->transmissions == first_sends + 1;
-				undo_first_resend = oldest_pkt->time_sent;
-			}
-		}
-
-		// Packets in flight timed out, or the window is one packet or less:
-		// delay shrank it, or timeouts on an idle connection decayed it.
-		// Restart from one packet. Slow start doubles the window, so when data
-		// was lost, stop it at half of what was in flight, as TCP does (RFC
-		// 5681 3.1). With nothing in flight nothing was lost, so ssthresh
-		// stays, as on TCP's restart after idle (RFC 5681 4.1). A repeated
-		// timeout of the same packets keeps the ssthresh of the first: the
-		// window is already one packet, and halving that would end the next
-		// slow start after two. cur_window > 0, so there is an oldest packet.
-		if (cur_window > 0 && first_timeout) {
-			ssthresh = cur_window / 2;
-		}
-		// In each case, keep it at two packets of the current size or more (RFC
-		// 5681, equation 4): with less, the first ACK ends slow start before the
-		// window doubles.
-		ssthresh = std::max<size_t>(ssthresh, 2 * size_t(packet_size));
-		if ((size_t)packet_size < max_window) {
-			++_stats.loss_cuts;
-			_stats.loss_cut_bytes += max_window - packet_size;
-		}
-		max_window = packet_size;
-		slow_start = true;
-		loss_cut_send_nr = next_send_nr;
 	}
 }
 
@@ -384,22 +261,6 @@ void UTPSocket::check_timeouts()
 	}
 }
 
-// Should be called each time the UDP socket is drained
-void utp_issue_deferred_acks(utp_context *ctx)
-{
-	assert(ctx);
-	if (!ctx) return;
-
-	// One default clock sample stamps the batch. A custom clock is read per send.
-	if (!ctx->ack_sockets.empty() && ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds)
-		utp_update_clock(ctx, NULL);
-	for (size_t i = 0; i < ctx->ack_sockets.size(); i++) {
-		UTPSocket *conn = ctx->ack_sockets[i];
-		conn->send_ack();
-		i--;
-	}
-}
-
 // Should be called every 100ms
 void utp_check_timeouts(utp_context *ctx)
 {
@@ -413,16 +274,7 @@ void utp_check_timeouts(utp_context *ctx)
 
 	ctx->last_check = ctx->current_ms;
 
-	auto& infos = ctx->rst_info;
-	for (size_t i = 0; i < infos.size(); i++) {
-		if ((int)(ctx->current_ms - infos[i].timestamp) >= RST_INFO_TIMEOUT) {
-			// fast-remove from `infos` by swapping w/last and resizing
-			std::swap(infos[i], infos.back());
-			infos.resize(infos.size() - 1U);
-			i--;
-		}
-	}
-	infos.shrink_to_fit();
+	expire_rst_info(ctx);
 
 	ctx->utp_sockets.erase_if(
 		[](auto& item){
