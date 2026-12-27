@@ -98,6 +98,21 @@ static void check_timeout_resend(uint16 seq)
 		"SYN %u: ACK of %u resends packet %u first, got %zu sends, first %u",
 		(unsigned)seq, (unsigned)f.first, (unsigned)(uint16)(f.first + 1),
 		test_sent_count - before, (unsigned)test_seq_of(test_sent_nth(before)->head));
+
+	test_expect(utp_get_stats(f.c.s)->fastrexmit == 1, "SYN %u: 1 fast timeout-retry, got %u",
+		(unsigned)seq, (unsigned)utp_get_stats(f.c.s)->fastrexmit);
+
+	// Three duplicate ACKs do not resend the packet that the retry resent.
+	before = test_sent_count;
+	for (int i = 0; i < 3; i++) {
+		test_now_ms += 10;
+		test_conn_ack(&f.c, f.first);
+	}
+	int again = 0;
+	for (size_t i = before; i < test_sent_count; i++)
+		again |= test_seq_of(test_sent_nth(i)->head) == (uint16)(f.first + 1);
+	test_expect(!again, "SYN %u: duplicate ACKs do not resend %u again",
+		(unsigned)seq, (unsigned)(uint16)(f.first + 1));
 	utp_destroy(f.c.ctx);
 }
 
