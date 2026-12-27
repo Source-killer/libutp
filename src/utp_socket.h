@@ -632,8 +632,8 @@ struct UTPSocket {
 	// Hold the packet `seqnr` past the next one expected, until the ones before it arrive
 	[[nodiscard]] HoldResult hold_out_of_order(uint16 pk_seq_nr, uint seqnr, const byte *data,
 		size_t len);
-	// Remove packet `seq` from the reorder buffer. Returns its entry, for the caller to pass
-	// to free_inbuf_entry(), or NULL if it is not held.
+	// Remove packet `seq` from the reorder buffer. Returns its entry for the caller to release,
+	// or NULL if it is not held.
 	[[nodiscard]] void *take_reorder_entry(size_t seq) noexcept;
 	// Free payloads held in the reorder buffer, keeping only sequence markers
 	void drop_reorder_payload() noexcept;
@@ -911,14 +911,6 @@ static inline void removeSocketFromAckList(UTPSocket *conn)
 UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint32 const id);
 size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, bool syn, uint64 received_us);
 void utp_initialize_socket(utp_socket *conn, const struct sockaddr *addr, socklen_t addrlen, bool need_seed_gen, uint16 conn_seed, uint16 conn_id_recv, uint16 conn_id_send);
-
-extern uint reorder_empty_marker;
-
-static inline void free_inbuf_entry(void *const entry) noexcept
-{
-	if (entry != &reorder_empty_marker)
-		free(entry);
-}
 
 static const uint32 PROBE_PADDING_MIN = (2 + 8) + 2;
 

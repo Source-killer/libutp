@@ -29,7 +29,13 @@
 // Sentinel stored in inbuf when a packet's sequence number is tracked without holding its
 // payload (zero-byte packets, and any packet held in CS_FIN_SENT). Its value is 0 so
 // *(uint*)pp reads a zero-byte length like a heap entry.
-uint reorder_empty_marker = 0;
+static uint reorder_empty_marker = 0;
+
+static void free_inbuf_entry(void *const entry) noexcept
+{
+	if (entry != &reorder_empty_marker)
+		free(entry);
+}
 
 #ifdef _DEBUG
 void UTPSocket::check_invariant()
