@@ -65,6 +65,34 @@ static void check_sub_ms_rtt(void)
 	utp_destroy(c.ctx);
 }
 
+// An ACK without timestamps that comes less than the shortest round trip after a resend
+// answers an earlier copy, also when that round trip is not a whole number of milliseconds.
+static void check_shortest_rtt(void)
+{
+	for (int late = 0; late < 2; late++) {
+		struct test_conn c = test_connected(&test_ipv4, 1452, 2, 0x1001);
+		for (int i = 0; i < 20; i++) round_trip(&c, 1900);
+		(void)utp_write(c.s, test_data, 1000);
+		uint16 const seq = test_seq_of(test_sent);
+		// the tail loss probe resends it
+		size_t const sent = test_sent_count;
+		for (int ms = 0; ms < 1000 && test_sent_count == sent; ms++) {
+			test_now_ms++;
+			utp_check_timeouts(c.ctx);
+		}
+		test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == seq,
+			"rtt: %u is resent by the tail loss probe", seq);
+		test_now_extra_us += late ? 2500 : 1500;
+		struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+		p.ack_nr = seq;
+		p.tv_usec = p.reply_micro = 0;
+		test_receive_pkt(c.ctx, c.peer, &p);
+		test_expect(test_tlp_repairs == (size_t)late, "rtt: an ACK %d us after the resend %s it",
+			late ? 2500 : 1500, late ? "answers" : "does not answer");
+		utp_destroy(c.ctx);
+	}
+}
+
 static long rtt_at_connect;
 static void read_rtt_at_connect(utp_socket *s, int state)
 {
@@ -174,6 +202,7 @@ int main(void)
 	check_rtt();
 	check_short_rtt();
 	check_sub_ms_rtt();
+	check_shortest_rtt();
 	check_rtt_at_connect();
 	check_delay_sample_drift();
 	check_clock_back();

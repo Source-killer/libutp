@@ -222,7 +222,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 			int(off_target / 1000), uint(max_window), uint32(our_hist.delay_base),
 			int((our_delay + their_hist.get_value()) / 1000), int(target / 1000), uint(bytes_acked),
 			(uint)cur_window, (float)(scaled_gain), rtt_ms(),
-			(uint)(max_window * 1000 / (rtt_hist.delay_base?rtt_hist.delay_base:50)),
+			(uint)(uint64(max_window) * 1000000 / (rtt_hist.delay_base?rtt_hist.delay_base:50000)),
 			(uint)max_window_user, rto, (int)(rto_timeout - ctx->current_ms),
 			utp_socket_microseconds(ctx, this), cur_window_packets, (uint)get_packet_size(),
 			their_hist.delay_base, their_hist.delay_base + their_hist.get_value(),
