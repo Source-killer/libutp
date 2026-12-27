@@ -34,7 +34,7 @@
 // the MTU search: packets after it take the new packet size.
 bool UTPSocket::sends_each_new_packet()
 {
-	if (mtu_discover_time < utp_socket_milliseconds(ctx, this)) return false;
+	if (mtu.discover_time < utp_socket_milliseconds(ctx, this)) return false;
 	size_t const length = get_packet_size() + get_header_size();
 	// a probe only the oldest packet may carry counts too
 	bool lone;
@@ -280,7 +280,7 @@ int utp_write_ref_copy(utp_socket *conn, const struct utp_iovec *iovec, size_t n
 			const size_t capacity = bigger->capacity;
 			memcpy(bigger, pkt, offsetof(OutgoingPacket, data) + header_size);
 			bigger->capacity = capacity;
-			if (pkt == conn->mtu_probe) conn->mtu_probe = bigger;
+			if (pkt == conn->mtu.probe) conn->mtu.probe = bigger;
 			free_packet(conn->ctx, pkt);
 			pkt = bigger;
 			conn->outbuf.put(seq, pkt);

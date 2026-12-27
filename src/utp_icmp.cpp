@@ -98,12 +98,12 @@ static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu
 	// No packet of ours has started the search yet (utp_initialize_socket()),
 	// so none was too big. Acting on the report would end the search at the
 	// family's floor, for 30 minutes
-	if (conn->mtu_discover_time == 0) return 1;
+	if (conn->mtu.discover_time == 0) return 1;
 
 	// Constrain the next_hop_mtu to sane values.  It might not be initialized or sent properly,
 	// and every IPv6 link carries at least 1280 bytes (RFC 8200). A jumbo one
 	// at or above the ceiling changes nothing (mtu_too_big()).
-	// next_hop_mtu is an IP datagram size; mtu_ceiling is a UDP payload size
+	// next_hop_mtu is an IP datagram size; mtu.ceiling is a UDP payload size
 	uint32 const min_mtu = conn->addr.get_family() == AF_INET6 ? IPV6_MIN_MTU : IPV4_MIN_DATAGRAM;
 	uint32 const reported = next_hop_mtu >= min_mtu ? next_hop_mtu - conn->ip_overhead() : 0;
 	// parse_icmp_payload() checked that `buffer` holds a whole header

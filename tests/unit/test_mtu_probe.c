@@ -157,6 +157,31 @@ static void check_burst_with_probe(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// Loss by time marks the probe while later packets are still in flight: its
+// resend counts it lost for its size, as a packet after it was acked.
+static void check_probe_lost_by_time(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	(void)test_write_until_probe(&c, sizeof test_data, 1);
+	uint16 const before = (uint16)(c.probe - 1);
+	uint16 const first_last = test_seq_of(test_sent);
+	// an ACK of the packet after the probe frees window for a later packet
+	test_now_ms += 100;
+	uint32 const second = test_sack_bit(before, (uint16)(c.probe + 1));
+	test_conn_sack(&c, before, second);
+	(void)utp_write(c.s, test_data, 2000);
+	uint16 const later = test_seq_of(test_sent);
+	test_expect(later != first_last && (uint16)(later - before) < 32, "%s: a later packet (%u, %u)",
+		peer->name, first_last, later);
+	// its selective ACK: the probe is older by more than the reordering window
+	test_now_ms += 100;
+	test_conn_sack(&c, before, second | test_sack_bit(before, later));
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(test_last_mtu("PROBE-RESEND").seen && st->mtu_probes_lost == 1,
+		"%s: the probe lost by time counts as lost for its size (%u lost)", peer->name, st->mtu_probes_lost);
+	utp_destroy(c.ctx);
+}
+
 // A selective ACK of three packets after the probe resends it unpadded, and
 // the ACK of that resend does not raise the floor. One loss keeps the
 // ceiling: the size gets MTU_PROBE_TRIES.
@@ -410,7 +435,7 @@ static void check_icmp_invalid_about_probe(const struct test_peer *peer, int flo
 	utp_destroy(c.ctx);
 }
 
-// Floor and ceiling 20 bytes apart: mtu_last leaves a full packet no room for
+// Floor and ceiling 20 bytes apart: mtu.last leaves a full packet no room for
 // the padding, so the probe is the smallest size that has, and the search
 // ends. For IPv4 a grid size (620 bytes of IP) is in the gap: it goes first.
 static void check_small_gap(const struct test_peer *peer, int floor)
@@ -780,6 +805,7 @@ int main(void)
 		check_probe(peer, floor);
 		check_all_timed_out(peer);
 		check_burst_with_probe(peer);
+		check_probe_lost_by_time(peer);
 		check_probe_resent(peer, floor);
 		check_probe_dup_acked(peer);
 		check_probe_sacked(peer, floor);

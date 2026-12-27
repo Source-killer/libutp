@@ -120,7 +120,7 @@ void UTPSocket::send_tail_loss_probe()
 	// Not while the peer's window is closed: it holds back on purpose. Not while the oldest
 	// packet is the MTU probe: its ACK may only be late, and the timeout judges its size.
 	if (cur_window_packets > 0 && !probe_sent && !timeout_resent && got_rtt && state != CS_FIN_SENT
-		&& max_window_user > 0 && (mtu_probe == NULL || outbuf.get(oldest) != mtu_probe)
+		&& max_window_user > 0 && (mtu.probe == NULL || outbuf.get(oldest) != mtu.probe)
 		&& (rto_due || (int)(ctx->current_ms - last_acked) >= (int)probe_timeout)) {
 		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(oldest);
 		if (pkt != NULL && pkt->transmissions > 0 && !pkt->need_resend

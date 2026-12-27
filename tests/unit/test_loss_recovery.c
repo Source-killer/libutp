@@ -220,7 +220,7 @@ static void check_no_undo_single_send(void)
 // After utp_close() no tail loss probe goes. Five packets lost, three after them arrive: the
 // selective ACK resends four of the lost packets and cuts the window. The timeout comes and cuts to
 // one packet. The same selective ACK again shows nothing new: no resend and no cut. With drop_mtu,
-// an ICMP report lowers mtu_floor in between, so a second timeout cuts to the smaller packet size.
+// an ICMP report lowers mtu.floor in between, so a second timeout cuts to the smaller packet size.
 // An ACK echoing the original of the oldest packet shows the timeout was spurious: the undo
 // restores the pre-timeout window and cuts.
 static void check_undo_restores_cuts(int drop_mtu)
@@ -248,7 +248,7 @@ static void check_undo_restores_cuts(int drop_mtu)
 	if (drop_mtu) {
 		test_expect(utp_process_icmp_fragmentation(c.ctx, test_sent, test_sent_len,
 			(const struct sockaddr *)&c.peer->ss, c.peer->len, UDP_MTU) == 1,
-			"ICMP report lowers mtu_floor below the timeout's one-packet window");
+			"ICMP report lowers mtu.floor below the timeout's one-packet window");
 	}
 	size_t const after_timeout = test_sent_count;
 	test_now_ms += 1;

@@ -129,12 +129,12 @@ void utp_initialize_socket(	utp_socket *conn,
 	conn->rtt_hist.clear(conn->ctx->current_ms);
 
 	// Packets start at the family's floor, the search closed. The first
-	// packet send_packet() sends starts it (mtu_discover_time 0), and only
+	// packet send_packet() sends starts it (mtu.discover_time 0), and only
 	// then asks UTP_GET_UDP_MTU: at our SYN, or at the first data an accepted
 	// connection sends. utp_route_udp_mtu() opens a socket; a connection that
 	// never sends, a spoofed SYN among them, need not pay for one.
-	conn->mtu_floor = conn->mtu_ceiling = conn->mtu_last = conn->mtu_family_floor();
-	conn->mtu_discover_time = 0;
+	conn->mtu.floor = conn->mtu.ceiling = conn->mtu.last = conn->mtu_family_floor();
+	conn->mtu.discover_time = 0;
 
 	conn->ctx->utp_sockets.add(UTPSocketKey{ psaddr, conn->conn_id_recv }, conn);
 
@@ -200,16 +200,6 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->delay_increase_fraction = 0;
 	conn->eof_pkt				= 0;
 	conn->last_maxed_out_window	= 0;
-	conn->mtu_probe				= NULL;
-	conn->mtu_probe_losses		= 0;
-	conn->mtu_probe_losses_size	= 0;
-	conn->mtu_lost_seq			= 0;
-	conn->mtu_ceiling_probed	= false;
-	conn->mtu_ceiling_reported	= false;
-	conn->mtu_grid_search		= false;
-	conn->mtu_last				= 0;
-	conn->mtu_floor				= 0;
-	conn->mtu_ceiling			= 0;
 	conn->current_delay_sum		= 0;
 	conn->average_delay_base	= 0;
 	conn->retransmit_count		= 0;
@@ -496,8 +486,8 @@ utp_socket_stats* utp_get_stats(utp_socket *socket)
 {
 	assert(socket);
 	if (!socket) return NULL;
-	socket->_stats.mtu_guess = socket->mtu_floor;
-	socket->_stats.mtu_ceiling = socket->mtu_ceiling;
+	socket->_stats.mtu_guess = socket->mtu.floor;
+	socket->_stats.mtu_ceiling = socket->mtu.ceiling;
 	socket->set_send_limit(socket->send_limit);
 	return &socket->_stats;
 }
