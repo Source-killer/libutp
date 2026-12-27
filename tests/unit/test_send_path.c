@@ -3,8 +3,9 @@
  * order, within the send limit, also when a UTP_SENDTO callback lowers
  * UTP_SNDBUF in the middle of a run of packets, when a write fills a
  * partial packet that Nagle holds, when a run reaches the most packets in
- * flight, and when all but one of as many wait for room in UTP_SNDBUF;
- * after a timeout, every lost packet goes out again.
+ * flight, when all but one of as many wait for room in UTP_SNDBUF, and when
+ * a write follows a packet that waits; after a timeout, every lost packet
+ * goes out again.
  */
 #include "utp_test.h"
 
@@ -376,6 +377,34 @@ static void check_full_unsent_queue(void)
 	utp_destroy(ctx);
 }
 
+// A UTP_SNDBUF lowered in a run leaves its last packet waiting, and raising it sends nothing. The
+// next write must count that packet: it accepts only what the window takes with it.
+// UTP_SNDBUF is raised to 32 packets, so that the window limits that write, not its size.
+static void check_write_behind_waiting_packet(void)
+{
+	utp_context *ctx;
+	// at the 576-byte MTU floor no MTU probe is sent, so every full packet has one size
+	utp_socket *s = open_connection(&ctx, 576);
+	size_t const packet = 576 - HEADER;
+	warm_up(s, "waiting packet");
+	write_stream(s, 256 * 1024);
+
+	hook_lower_after = 7;
+	hook_new_sndbuf = (int)(7 * packet);
+	write_stream_bytes(s, 8 * packet);
+	test_expect(stream_written - payload_sent == packet,
+		"waiting packet: one packet waits (%zu bytes unsent)",
+		stream_written - payload_sent);
+
+	utp_setsockopt(s, UTP_SNDBUF, (int)(32 * packet));
+	sends_since_lowered = -1;
+	write_stream_bytes(s, sizeof test_data);
+	test_expect(payload_sent == stream_written,
+		"waiting packet: the write leaves no full packet unsent (%zu bytes)",
+		stream_written - payload_sent);
+	utp_destroy(ctx);
+}
+
 // The peer misses a run that a lowered UTP_SNDBUF left half unsent, and the retransmission
 // timeout resends its first packet. From then on ACKs alone, with no write and no other
 // timeout, send the resends and the rest of the run.
@@ -414,6 +443,7 @@ int main(void)
 	check_write_onto_held_packet();
 	check_full_flight();
 	check_full_unsent_queue();
+	check_write_behind_waiting_packet();
 	check_unsent_run_after_timeout();
 	check_resend_after_timeout();
 	return test_result();
