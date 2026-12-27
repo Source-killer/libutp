@@ -29,7 +29,29 @@
 // Sentinel stored in inbuf when a packet's sequence number is tracked without holding its
 // payload (zero-byte packets, and any packet held in CS_FIN_SENT). Its value is 0 so
 // *(uint*)pp reads a zero-byte length like a heap entry.
-uint reorder_empty_marker = 0;
+static uint reorder_empty_marker = 0;
+
+static void free_inbuf_entry(void *const entry) noexcept
+{
+	if (entry != &reorder_empty_marker)
+		free(entry);
+}
+
+// Remove packet `seq` from the reorder buffer. Returns its entry for the caller to release
+// with free_inbuf_entry(), or NULL if it is not held.
+[[nodiscard]] static void *take_reorder_entry(UTPSocket *const conn, const size_t seq) noexcept
+{
+	void *const entry = conn->inbuf.get(seq);
+	if (entry == NULL)
+		return NULL;
+	conn->inbuf.put(seq, NULL);
+	assert(conn->reorder_count > 0);
+	conn->reorder_count--;
+	const uint count = *(const uint*)entry;
+	assert(conn->reorder_bytes >= count);
+	conn->reorder_bytes -= count;
+	return entry;
+}
 
 #ifdef _DEBUG
 void UTPSocket::check_invariant()
@@ -84,20 +106,6 @@ void UTPSocket::check_invariant()
 }
 #endif
 
-void *UTPSocket::take_reorder_entry(const size_t seq) noexcept
-{
-	void *const entry = inbuf.get(seq);
-	if (entry == NULL)
-		return NULL;
-	inbuf.put(seq, NULL);
-	assert(reorder_count > 0);
-	reorder_count--;
-	const uint count = *(const uint*)entry;
-	assert(reorder_bytes >= count);
-	reorder_bytes -= count;
-	return entry;
-}
-
 void UTPSocket::drop_reorder_payload() noexcept
 {
 	for (size_t i = 0; i <= inbuf.mask && reorder_bytes > 0; i++) {
@@ -125,7 +133,7 @@ void UTPSocket::drop_reorder_past_eof() noexcept
 	// Entries are held less than inbuf.mask past ack_nr + 1. Measured from ack_nr now, not
 	// from when the FIN was parsed: callbacks since then may have moved it.
 	for (size_t i = (eof_pkt - ack_nr) & SEQ_NR_MASK; i < inbuf.mask && reorder_count > 0; i++)
-		free_inbuf_entry(take_reorder_entry(ack_nr + 1 + i));
+		free_inbuf_entry(take_reorder_entry(this, ack_nr + 1 + i));
 }
 
 void UTPSocket::deliver_payload(const byte *const data, const size_t len)
@@ -141,7 +149,7 @@ bool UTPSocket::deliver_held_packet()
 {
 	// Check if there are additional buffers in the reorder buffers
 	// that need delivery.
-	byte *const pp = (byte*)take_reorder_entry(ack_nr + 1);
+	byte *const pp = (byte*)take_reorder_entry(this, ack_nr + 1);
 	if (pp == NULL)
 		return false;
 	const uint count = *(uint*)pp;
