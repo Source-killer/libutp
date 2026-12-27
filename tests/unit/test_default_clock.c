@@ -6,21 +6,7 @@
 
 #include <time.h>
 
-#ifndef WIN32
 enum { UDP_MTU = 1472 };
-
-#ifdef __APPLE__
-#define DEFAULT_CLOCK CLOCK_MONOTONIC_RAW
-#else
-#define DEFAULT_CLOCK CLOCK_MONOTONIC
-#endif
-
-static uint32 os_clock_us(void)
-{
-	struct timespec ts = { 0, 0 };
-	test_expect(clock_gettime(DEFAULT_CLOCK, &ts) == 0, "read the OS clock");
-	return (uint32)((uint64)ts.tv_sec * 1000000 + (uint64)ts.tv_nsec / 1000);
-}
 
 static uint64 on_mtu(utp_callback_arguments *a)
 {
@@ -28,18 +14,51 @@ static uint64 on_mtu(utp_callback_arguments *a)
 	return UDP_MTU;
 }
 
-// A caller converts kernel receive timestamps to the default clock, so it is the clock utp.h names.
-static void check_default_clock_is_the_os_clock(void)
+static utp_context *default_clock_context(void)
 {
 	// Initialize the peer fixtures, then make a context with the default clocks.
 	utp_destroy(test_context(UDP_MTU));
 	utp_context *ctx = utp_init(2);
 	utp_set_callback(ctx, UTP_SENDTO, test_on_sendto);
 	utp_set_callback(ctx, UTP_GET_UDP_MTU, on_mtu);
+	return ctx;
+}
 
-	uint32 const before = os_clock_us();
+// A held millisecond time times the SYN, also when the held microsecond time does not match it.
+static void check_held_ms(void)
+{
+	utp_context *ctx = default_clock_context();
+	test_expect(utp_context_set_time(ctx, 1000, 9000000) == 1, "set a time");
 	test_connect(ctx, &test_ipv4);
-	uint32 const after = os_clock_us();
+	utp_context_clear_time(ctx);
+	test_expect(utp_context_set_time(ctx, 5000, 9000000) == 1, "set a time 4 s later");
+	size_t const syns = test_sent_count;
+	utp_check_timeouts(ctx);
+	test_expect(test_sent_count == syns + 1, "a SYN resend 4 s after the connect");
+	utp_destroy(ctx);
+}
+
+#ifndef WIN32
+#ifdef __APPLE__
+#define DEFAULT_CLOCK CLOCK_MONOTONIC_RAW
+#else
+#define DEFAULT_CLOCK CLOCK_MONOTONIC
+#endif
+
+static uint64 os_clock_us(void)
+{
+	struct timespec ts = { 0, 0 };
+	test_expect(clock_gettime(DEFAULT_CLOCK, &ts) == 0, "read the OS clock");
+	return (uint64)ts.tv_sec * 1000000 + (uint64)ts.tv_nsec / 1000;
+}
+
+// A caller converts kernel receive timestamps to the default clock, so it is the clock utp.h names.
+static void check_default_clock_is_the_os_clock(void)
+{
+	utp_context *ctx = default_clock_context();
+	uint32 const before = (uint32)os_clock_us();
+	test_connect(ctx, &test_ipv4);
+	uint32 const after = (uint32)os_clock_us();
 
 	uint32 const stamp = test_be32(test_sent + 4);
 	test_expect(test_type_of(test_sent) == TEST_ST_SYN && stamp - before <= after - before,
@@ -47,12 +66,31 @@ static void check_default_clock_is_the_os_clock(void)
 		(unsigned)stamp, (unsigned)before, (unsigned)after);
 	utp_destroy(ctx);
 }
+
+// The millisecond clock does not step back after a set time ahead of it: a SYN sent then is timed
+// from the set time.
+static void check_cleared_time_stays_ahead(void)
+{
+	utp_context *ctx = default_clock_context();
+	uint64 const us = os_clock_us();
+	uint64 const ms = us / 1000 + 10000;
+	test_expect(utp_context_set_time(ctx, ms, us) == 1, "set a time 10 s ahead");
+	utp_context_clear_time(ctx);
+	test_connect(ctx, &test_ipv4);
+	test_expect(utp_context_set_time(ctx, ms + 1000, (ms + 1000) * 1000) == 1, "set a time 1 s later");
+	size_t const syns = test_sent_count;
+	utp_check_timeouts(ctx);
+	test_expect(test_sent_count == syns, "no SYN resend 1 s after the connect");
+	utp_destroy(ctx);
+}
 #endif
 
 int main(void)
 {
+	check_held_ms();
 #ifndef WIN32
 	check_default_clock_is_the_os_clock();
+	check_cleared_time_stays_ahead();
 #endif
 	return test_result();
 }
