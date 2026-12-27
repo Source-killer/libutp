@@ -54,6 +54,7 @@ bool UTPSocket::probe_closed_window()
 			max_window_user = 1;
 		} else {
 			send_window_probe();
+			if (state >= CS_RESET) return false;
 			const uint answer_timeout = rto << window_probes;
 			zerowindow_time = ctx->current_ms + answer_timeout;
 			++window_probes;
@@ -183,7 +184,7 @@ void UTPSocket::check_timeouts()
 		(int)(rto_timeout - ctx->current_ms), (uint)max_window, (uint)cur_window,
 		statenames[state], cur_window_packets);
 
-	if (state != CS_DESTROY) flush_packets();
+	flush_packets();
 
 	switch (state) {
 	case CS_FIN_SENT:
