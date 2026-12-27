@@ -7,6 +7,7 @@ CXX      = g++
 
 CXXFLAGS += -Wno-sign-compare
 CXXFLAGS += -fpermissive
+CXXFLAGS += -std=c++17
 CFLAGS += -Iinclude -Iinclude/libutp
 
 # Uncomment to enable a few extra sanity checks
