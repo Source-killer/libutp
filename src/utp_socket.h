@@ -940,6 +940,10 @@ struct AckCount {
 	uint64 max_sacked_send_nr;
 };
 
+AckCount count_acked(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
+	const byte *selack_ptr, const uint64 time);
+void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
+	const uint64 time, const int acks, UTPSocket::DelayCredit &credit);
 void count_duplicate_ack(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
 	const uint8 pk_flags, const byte *selack_ptr, const AckCount &count, const uint64 time);
 void fast_timeout_retry(UTPSocket *conn, const int acks);
