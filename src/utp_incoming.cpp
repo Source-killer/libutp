@@ -642,14 +642,6 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	const byte *ext_bits = NULL;
 
 	// Unpack UTP packet options
-	if (conn->get_header_size() > len) {
-
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "Invalid packet size (less than header size)");
-		#endif
-
-		return 0;
-	}
 	// Data pointer, past the extension headers
 	const byte *const data = parse_extensions(packet, len, overtaken ? NULL : &selack_ptr,
 		&ext_bits);
@@ -737,7 +729,6 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// UTP_ON_DELAY_SAMPLE and UTP_ON_CONNECT wait for ack_packet() and
 	// selective_ack(): utp_get_rtt() in them reads this ACK's sample
 	int delay_sample_ms = -1;
-	bool connected = false;
 
 	// Snapshot the transmission boundary before any resend in response to this packet increments
 	// next_send_nr, so every resend sent here sits above a cut triggered later in the same packet.
@@ -748,15 +739,11 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// Before the window is taken: a peer that has sent data is not half open (peer_half_open()).
 	if (pk_flags == ST_DATA || pk_flags == ST_FIN) conn->peer_sent_data = true;
 
-	// sanity check, the other end should never ack packets
-	// past the point we've sent
-	if (acks <= conn->cur_window_packets) {
-		update_peer_window(conn, pf1, pk_seq_nr, pk_ack_nr, pk_flags, overtaken, oldest_acked);
+	update_peer_window(conn, pf1, pk_seq_nr, pk_ack_nr, pk_flags, overtaken, oldest_acked);
 
-		connected = complete_connect(conn, pk_ack_nr, pk_flags);
+	const bool connected = complete_connect(conn, pk_ack_nr, pk_flags);
 
-		ack_sent_packets(conn, pf1, pk_ack_nr, time, acks, credit);
-	}
+	ack_sent_packets(conn, pf1, pk_ack_nr, time, acks, credit);
 
 	resend_losses(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, time, cut_send_nr, credit);
 
