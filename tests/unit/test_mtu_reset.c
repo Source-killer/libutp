@@ -151,6 +151,64 @@ static void check_reset_in_write(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+static uint64 wrapping_ms(utp_callback_arguments *a)
+{
+	(void)a;
+	return (uint32)test_now_ms;
+}
+
+// a 32-bit millisecond clock: the 30-minute reset still runs after the clock wraps
+static void check_reset_after_clock_wrap(void)
+{
+	utp_context *ctx = test_context(1452);
+	utp_set_callback(ctx, UTP_GET_MILLISECONDS, wrapping_ms);
+	test_now_ms = UINT32_MAX - 60 * 1000;
+	test_connect(ctx, &test_ipv4);
+	test_udp_mtu = 1300;
+	test_now_ms += 31 * 60 * 1000;
+	utp_check_timeouts(ctx);
+	int const ceiling = test_last_mtu("RESET").ceiling;
+	test_expect(ceiling == 1300, "reset after the clock wraps: ceiling %d", ceiling);
+	utp_destroy(ctx);
+}
+
+// a socket's clock an hour behind the context's clock
+static uint64 socket_behind_ms(utp_callback_arguments *a)
+{
+	return a->socket != NULL ? test_now_ms - 3600000 : test_now_ms;
+}
+
+// the reset timer reads one clock: a held time does not make a reset due
+static void check_no_reset_in_held_time(void)
+{
+	struct test_conn c = test_connected(&test_ipv4, 1452, 0, 1000);
+	test_now_ms = 10000000;
+	utp_set_callback(c.ctx, UTP_GET_MILLISECONDS, socket_behind_ms);
+	test_now_ms += 31 * 60 * 1000;
+	(void)utp_write(c.s, test_data, 100);
+	test_conn_ack(&c, test_seq_of(test_sent));
+	test_udp_mtu = 1300;
+	test_expect(utp_context_hold_time(c.ctx) == 1, "the time is held");
+	(void)utp_write(c.s, test_data, 100);
+	utp_context_clear_time(c.ctx);
+	int const ceiling = test_last_mtu("RESET").ceiling;
+	test_expect(ceiling == 1452, "no reset in a held time: ceiling %d", ceiling);
+	utp_destroy(c.ctx);
+}
+
+// no data packet for 30 days, more than half the range of a 32-bit millisecond
+// count: the restart is still due
+static void check_reset_after_idle_days(void)
+{
+	struct test_conn c = test_done_at_ceiling(&test_ipv4);
+	test_udp_mtu = 1300;
+	test_now_ms += (uint64)30 * 24 * 60 * 60 * 1000;
+	(void)utp_write(c.s, test_data, 100);
+	int const ceiling = test_last_mtu("RESET").ceiling;
+	test_expect(ceiling == 1300, "reset after 30 idle days: ceiling %d", ceiling);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	for (int i = 0; i < TEST_FAMILIES; i++) {
@@ -166,6 +224,9 @@ int main(void)
 	check_reset_ceiling_lost(&test_ipv4);
 	check_reset_ceiling_lost(&test_v4_mapped);
 	check_reset_below_family_floor();
+	check_reset_after_clock_wrap();
+	check_no_reset_in_held_time();
+	check_reset_after_idle_days();
 
 	// narrower than the floor: the floor follows, and the search is done
 	check_reset(&test_ipv4, 500, 500);

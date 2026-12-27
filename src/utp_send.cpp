@@ -193,7 +193,7 @@ void utp_issue_deferred_acks(utp_context *ctx)
 
 	// One default clock sample stamps the batch. A custom clock is read per send.
 	if (!ctx->ack_sockets.empty() && ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds)
-		utp_update_clock(ctx, NULL);
+		utp_update_clock(ctx);
 	for (size_t i = 0; i < ctx->ack_sockets.size(); i++) {
 		UTPSocket *conn = ctx->ack_sockets[i];
 		conn->send_ack();
@@ -305,8 +305,6 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	// a socket. Only enforce the quota when we're sending
 	// at slow rates (max window < packet size)
 
-	uint64 const cur_time = utp_socket_milliseconds(ctx, this);
-
 	if (pkt->transmissions == 0 || pkt->need_resend) {
 		cur_window += pkt->payload;
 	} else {
@@ -335,7 +333,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	//socklen_t salen;
 	//SOCKADDR_STORAGE sa = addr.get_sockaddr_storage(&salen);
 
-	if (mtu.discover_time < cur_time) {
+	if (mtu_reset_due()) {
 		// it's time to reset our MTU assupmtions
 		// and trigger a new search
 		mtu_reset();
@@ -541,7 +539,7 @@ bool UTPSocket::flush_packets()
 // the MTU search: packets after it take the new packet size.
 bool UTPSocket::sends_each_new_packet()
 {
-	if (mtu.discover_time < utp_socket_milliseconds(ctx, this)) return false;
+	if (mtu_reset_due()) return false;
 	size_t const length = get_packet_size() + get_header_size();
 	// a probe only the oldest packet may carry counts too
 	bool lone;

@@ -171,7 +171,7 @@ void UTPSocket::mtu_search_update()
 		mtu.ceiling = mtu.floor;
 		assert(mtu.floor <= mtu.ceiling);
 		// Do another search in 30 minutes
-		mtu.discover_time = utp_socket_milliseconds(ctx, this) + 30 * 60 * 1000;
+		mtu.discover_time = ctx->current_ms + MTU_SEARCH_RESTART_MS;
 		return;
 	}
 	uint32 const grid = common != 0 ? 0 : mtu_grid_size(lo, mtu.ceiling);
@@ -184,6 +184,9 @@ void UTPSocket::mtu_search_update()
 // response.
 bool UTPSocket::mtu_timeout()
 {
+	// Nothing in flight, nothing lost. Else outbuf holds the oldest packet.
+	if (cur_window_packets == 0) return false;
+
 	// The oldest packet not acked is the probe, and it was the only
 	// packet sent or a packet after it was selectively acked:
 	// everything else arrived, so it was most likely dropped for its
@@ -200,7 +203,7 @@ bool UTPSocket::mtu_timeout()
 	// resend immediately and don't reset the window size. Not when
 	// its unpadded resend is lost too, or when other packets timed
 	// out with it: that loss is congestion's
-	bool const ignore_loss = first != NULL && !unacked && probe_lost_first_time(first);
+	bool const ignore_loss = !unacked && probe_lost_first_time(first);
 	mtu_settle_probe(first, acked, unacked, "PROBE-TIMEOUT");
 	log(UTP_LOG_MTU, "MTU [TIMEOUT]");
 
@@ -209,14 +212,15 @@ bool UTPSocket::mtu_timeout()
 	// the floor. Larger ones, built before an ICMP report lowered it,
 	// go out with UTP_UDP_FRAGMENT and say nothing. A probe counts at
 	// its packet's size: send_packet() pads a copy. Search again from
-	// the family floor. mtu_reset() probes the ceiling first: after an
-	// outage, its ACK restores the old floor if the search had ended
-	// at the ceiling. A ceiling an ICMP report gave still holds.
-	if (retransmit_count == MTU_BLACK_HOLE_TIMEOUTS - 1 && first != NULL
+	// the family floor. Lost ACKs, or an outage, time out on a path
+	// that still carries the old floor: probe that size first. A
+	// ceiling an ICMP report gave still holds.
+	if (retransmit_count == MTU_BLACK_HOLE_TIMEOUTS - 1
 		&& first->length > mtu_family_floor() && first->length <= mtu.floor) {
 		mtu_log("BLACK-HOLE");
+		uint32 const lost_floor = mtu.floor;
 		mtu.floor = mtu_family_floor();
-		mtu_reset(mtu.ceiling_reported ? mtu.ceiling : UINT32_MAX);
+		mtu_reset(mtu.ceiling_reported ? mtu.ceiling : UINT32_MAX, lost_floor);
 	}
 	return ignore_loss;
 }
@@ -254,11 +258,10 @@ void UTPSocket::mtu_packet_lost(const OutgoingPacket *pkt, const char *tag)
 }
 
 // `pkt`, sent before, was lost: count it lost for its size when a packet after
-// it was acked or none was sent. Settle the probe either way. A NULL `pkt`
-// must not reach mtu_packet_lost(): NULL would match an empty mtu.probe.
+// it was acked or none was sent. Settle the probe either way.
 void UTPSocket::mtu_settle_probe(const OutgoingPacket *pkt, bool acked, bool unacked, const char *tag)
 {
-	if (pkt != NULL && (acked || !unacked))
+	if (acked || !unacked)
 		mtu_packet_lost(pkt, tag);
 	mtu.probe = NULL;
 }
@@ -469,7 +472,8 @@ void UTPSocket::mtu_too_big(uint16 quoted_seq, uint32 reported)
 }
 
 // `max_ceiling`: a ceiling an earlier ICMP report gave
-void UTPSocket::mtu_reset(uint32 max_ceiling)
+// `first_probe`: the size to probe first, unless the ceiling is below it
+void UTPSocket::mtu_reset(uint32 max_ceiling, uint32 first_probe)
 {
 	// The callback's value is unchecked, and 0 when UTP_GET_UDP_MTU is unset.
 	// With no room for payload after the header, get_packet_size() would be 0
@@ -485,6 +489,7 @@ void UTPSocket::mtu_reset(uint32 max_ceiling)
 	// path's: probe it first, and the search may end at the first ACK. A
 	// reported ceiling the host's MTU does not lower is still the report's.
 	mtu_search_from_ceiling(mtu_family_floor(), mtu.ceiling == max_ceiling);
+	mtu.last = std::min(first_probe, mtu.ceiling);
 	mtu_log("RESET");
-	mtu.discover_time = utp_socket_milliseconds(ctx, this) + 30 * 60 * 1000;
+	mtu.discover_time = ctx->current_ms + MTU_SEARCH_RESTART_MS;
 }
