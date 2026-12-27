@@ -23,6 +23,9 @@
 #ifndef __TEMPLATES_H__
 #define __TEMPLATES_H__
 
+#include <assert.h>
+#include <stdlib.h>
+
 #include "utp_types.h"
 
 #if defined(POSIX)
@@ -49,6 +52,44 @@ template <typename T> static inline T clamp(T v, T mi, T ma)
 	if (v > ma) v = ma;
 	if (v < mi) v = mi;
 	return v;
+}
+
+struct SizableCircularBuffer {
+	// This is the mask. Since it's always a power of 2, adding 1 to this value will return the size.
+	size_t mask;
+	// This is the elements that the circular buffer points to
+	void **elements;
+
+	void *get(size_t i) const { assert(elements); return elements ? elements[i & mask] : NULL; }
+	void put(size_t i, void *data) { assert(elements); elements[i&mask] = data; }
+
+	void grow(size_t item, size_t index);
+	void ensure_size(size_t item, size_t index) { if (index > mask) grow(item, index); }
+	size_t size() { return mask + 1; }
+};
+
+// Item contains the element we want to make space for
+// index is the index in the list.
+inline void SizableCircularBuffer::grow(size_t item, size_t index)
+{
+	// Figure out the new size.
+	size_t size = mask + 1;
+	do size *= 2; while (index >= size);
+
+	// Allocate the new buffer
+	void **buf = (void**)calloc(size, sizeof(void*));
+
+	size--;
+
+	// Copy elements from the old buffer to the new buffer
+	for (size_t i = 0; i <= mask; i++) {
+		buf[(item - index + i) & size] = get(item - index + i);
+	}
+
+	// Swap to the newly allocated buffer
+	mask = size;
+	free(elements);
+	elements = buf;
 }
 
 #if (defined(__SVR4) && defined(__sun))

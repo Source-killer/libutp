@@ -31,30 +31,6 @@
 
 char addrbuf[65];
 
-// Item contains the element we want to make space for
-// index is the index in the list.
-void SizableCircularBuffer::grow(size_t item, size_t index)
-{
-	// Figure out the new size.
-	size_t size = mask + 1;
-	do size *= 2; while (index >= size);
-
-	// Allocate the new buffer
-	void **buf = (void**)calloc(size, sizeof(void*));
-
-	size--;
-
-	// Copy elements from the old buffer to the new buffer
-	for (size_t i = 0; i <= mask; i++) {
-		buf[(item - index + i) & size] = get(item - index + i);
-	}
-
-	// Swap to the newly allocated buffer
-	mask = size;
-	free(elements);
-	elements = buf;
-}
-
 UTPSocket::~UTPSocket()
 {
 	#if UTP_DEBUG_LOGGING

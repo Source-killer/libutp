@@ -135,20 +135,6 @@ static constexpr size_t REORDER_MAX_PACKET_PAYLOAD = POOLED_PACKET_DATA - sizeof
 // subtract held bytes, so while a hole persists a well-behaved sender can fill every slot.
 static constexpr size_t REORDER_BUFFER_MIN_CAP = (REORDER_BUFFER_MAX_SIZE - 1) * REORDER_MAX_PACKET_PAYLOAD;
 
-struct SizableCircularBuffer {
-	// This is the mask. Since it's always a power of 2, adding 1 to this value will return the size.
-	size_t mask;
-	// This is the elements that the circular buffer points to
-	void **elements;
-
-	void *get(size_t i) const { assert(elements); return elements ? elements[i & mask] : NULL; }
-	void put(size_t i, void *data) { assert(elements); elements[i&mask] = data; }
-
-	void grow(size_t item, size_t index);
-	void ensure_size(size_t item, size_t index) { if (index > mask) grow(item, index); }
-	size_t size() { return mask + 1; }
-};
-
 struct DelayHist {
 	uint32 delay_base;
 
