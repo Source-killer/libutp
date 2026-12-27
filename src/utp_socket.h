@@ -533,6 +533,21 @@ struct UTPSocket {
 	SizableCircularBuffer<HeldPacket> inbuf;
 	SizableCircularBuffer<OutgoingPacket> outbuf;
 
+	// The seq_nr of the oldest packet in the window, and that packet. seq_nr when it is empty.
+	[[nodiscard]] uint16 oldest_seq() const noexcept { return uint16(seq_nr - cur_window_packets); }
+	[[nodiscard]] OutgoingPacket *oldest_packet() const { return outbuf.get(oldest_seq()); }
+
+	// A sent packet that is lost takes no room in the window; flush_packets() resends it once
+	// the window has room. The callers skip a packet that is not in cur_window.
+	void mark_lost(OutgoingPacket *pkt)
+	{
+		assert(pkt->transmissions > 0 && !pkt->need_resend);
+		pkt->need_resend = true;
+		assert(cur_window >= pkt->payload + pkt->padding);
+		cur_window -= pkt->payload + pkt->padding;
+		pkt->padding = 0;
+	}
+
 	// Public per-socket statistics, returned by utp_get_stats()
 	utp_socket_stats _stats;
 
@@ -887,7 +902,7 @@ struct UTPSocket {
 	[[nodiscard]] bool window_holds_oldest() const noexcept
 	{
 		const OutgoingPacket *const pkt = cur_window_packets > 0
-			? outbuf.get(seq_nr - cur_window_packets) : NULL;
+			? oldest_packet() : NULL;
 		return pkt != NULL && pkt->transmissions == 0 && pkt->payload > max_window_user;
 	}
 	// The payload of the last packet while it waits to go out: the next write joins it if it has room.
