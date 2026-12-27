@@ -102,6 +102,28 @@ static void check_default_clock(void)
 	utp_destroy(ctx);
 }
 
+// The default clock is read once for a batch of deferred ACKs, when it is sent: not the sample of
+// the datagram before it.
+static void check_deferred_ack_clock(void)
+{
+	struct test_conn c = default_clock_conn(NULL);
+	struct test_pkt data = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
+	data.data = test_data;
+	data.len = 1;
+	test_receive_pkt(c.ctx, c.peer, &data);
+	utp_issue_deferred_acks(c.ctx);
+	uint32 const first = packet_timestamp(test_sent);
+	data.seq_nr = (uint16)(c.peer_seq + 1);
+	test_receive_pkt(c.ctx, c.peer, &data);
+	size_t const before = test_sent_count;
+	pause_send();
+	utp_issue_deferred_acks(c.ctx);
+	uint32 const second = packet_timestamp(test_sent);
+	test_expect(test_sent_count == before + 1 && second - first >= SEND_PAUSE_MS * 1000,
+		"a deferred ACK is stamped when it is sent (%u us after the one before)", (unsigned)(second - first));
+	utp_destroy(c.ctx);
+}
+
 static uint64 on_slow_connect(utp_callback_arguments *a)
 {
 	pause_send();
@@ -267,6 +289,7 @@ static void check_custom_clock_reads(void)
 int main(void)
 {
 	check_default_clock();
+	check_deferred_ack_clock();
 	check_callback_then_send();
 	check_connect_then_send();
 	check_socket_clock();
