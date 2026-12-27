@@ -229,6 +229,7 @@ int main(void)
 		check_host_mtu(f->peer, 100, 100);
 		check_host_mtu(f->peer, 1232, 1232);
 		check_host_mtu(f->peer, 9000, 9000);
+		check_host_mtu(f->peer, 65536, 65535);
 	}
 	return test_result();
 }

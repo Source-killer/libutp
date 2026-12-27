@@ -22,6 +22,8 @@
  * THE SOFTWARE.
  */
 
+#include <algorithm>
+
 #include "utp_callbacks.h"
 
 int utp_call_on_firewall(utp_context *ctx, const struct sockaddr *address, socklen_t address_len)
@@ -125,7 +127,7 @@ uint16 utp_call_get_udp_mtu(utp_context *ctx, utp_socket *socket, const struct s
 	args.socket = socket;
 	args.address = address;
 	args.address_len = address_len;
-	return (uint16)ctx->callbacks[UTP_GET_UDP_MTU](&args);
+	return (uint16)std::min<uint64>(ctx->callbacks[UTP_GET_UDP_MTU](&args), UINT16_MAX);
 }
 
 uint16 utp_call_get_udp_overhead(utp_context *ctx, utp_socket *socket, const struct sockaddr *address, socklen_t address_len)
