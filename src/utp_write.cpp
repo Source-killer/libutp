@@ -261,7 +261,7 @@ int utp_write_ref_copy(utp_socket *conn, const struct utp_iovec *iovec, size_t n
 			const size_t capacity = bigger->capacity;
 			memcpy(bigger, pkt, offsetof(OutgoingPacket, data) + header_size);
 			bigger->capacity = capacity;
-			if (pkt == conn->mtu_probe) conn->mtu_probe = bigger;
+			if (pkt == conn->mtu.probe) conn->mtu.probe = bigger;
 			free_packet(conn->ctx, pkt);
 			pkt = bigger;
 			conn->outbuf.put(seq, pkt);

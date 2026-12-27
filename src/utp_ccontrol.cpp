@@ -173,8 +173,8 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 			// Up to the window an MTU probe needs (mtu_probe_size_wanted(): four packets and the
 			// padding, which is less than the ceiling): else a sender that keeps less in flight
 			// never gets a probe out.
-			size_t const probe_window = mtu_floor < mtu_ceiling
-				? (DUPLICATE_ACKS_BEFORE_RESEND + 1) * get_packet_size() + mtu_ceiling : 0;
+			size_t const probe_window = mtu.floor < mtu.ceiling
+				? (DUPLICATE_ACKS_BEFORE_RESEND + 1) * get_packet_size() + mtu.ceiling : 0;
 			max_window = std::max(std::min({ ss_cwnd, std::max(probe_window, max_window), ssthresh }),
 				ledbat_cwnd);
 		} else {

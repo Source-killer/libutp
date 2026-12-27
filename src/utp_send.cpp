@@ -339,7 +339,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	//socklen_t salen;
 	//SOCKADDR_STORAGE sa = addr.get_sockaddr_storage(&salen);
 
-	if (mtu_discover_time < cur_time) {
+	if (mtu.discover_time < cur_time) {
 		// it's time to reset our MTU assupmtions
 		// and trigger a new search
 		mtu_reset();
@@ -354,27 +354,22 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 		probe_lost_send_nr = 0;
 		duplicate_ack = 0;
 	}
-	if (pkt->transmissions > 0 && pkt == mtu_probe) {
+	if (pkt->transmissions > 0 && pkt == mtu.probe) {
 		// The probe is being resent, so it was lost. Its resend is
 		// unpadded, and an ACK of it must not confirm the probe's size.
-		// As at a timeout (mtu_timeout()), it was lost for its size only if a
-		// packet after it was acked or none was sent: else with the flight.
 		bool acked, unacked;
 		packets_after(pkt_seq_nr, acked, unacked);
-		if (acked || !unacked)
-			mtu_packet_lost(pkt, "PROBE-RESEND");
-		else
-			mtu_probe = NULL;
+		mtu_settle_probe(pkt, acked, unacked, "PROBE-RESEND");
 	}
 	size_t const probe_size = mtu_probe_size_for(pkt);
 	if (probe_size != 0) {
 		// mtu_probe_size_wanted() probes no size above the ceiling
-		assert(probe_size <= mtu_ceiling);
-		mtu_probe = pkt;
+		assert(probe_size <= mtu.ceiling);
+		mtu.probe = pkt;
 		pkt->probe_size = (uint32)probe_size;
 		++_stats.mtu_probes;
 		log(UTP_LOG_MTU, "MTU [PROBE] floor:%d ceiling:%d current:%d"
-			, mtu_floor, mtu_ceiling, pkt->probe_size);
+			, mtu.floor, mtu.ceiling, pkt->probe_size);
 	}
 
 	if (pkt->transmissions > 0) ++_stats.rexmit;
@@ -390,7 +385,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 			removeSocketFromAckList(this);
 		// built before the floor came down
 		send_data((byte*)pkt->data, pkt->length, type,
-			UTP_UDP_STABLE_BUFFER | (pkt->length > mtu_floor ? UTP_UDP_FRAGMENT : 0),
+			UTP_UDP_STABLE_BUFFER | (pkt->length > mtu.floor ? UTP_UDP_FRAGMENT : 0),
 			pkt->by_ref ? pkt : NULL);
 		return;
 	}
@@ -548,7 +543,7 @@ bool UTPSocket::flush_packets()
 // the MTU search: packets after it take the new packet size.
 bool UTPSocket::sends_each_new_packet()
 {
-	if (mtu_discover_time < utp_socket_milliseconds(ctx, this)) return false;
+	if (mtu.discover_time < utp_socket_milliseconds(ctx, this)) return false;
 	size_t const length = get_packet_size() + get_header_size();
 	// a probe only the oldest packet may carry counts too
 	bool lone;
