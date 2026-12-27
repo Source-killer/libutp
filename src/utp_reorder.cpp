@@ -135,6 +135,24 @@ void UTPSocket::deliver_payload(const byte *const data, const size_t len)
 	reading = false;
 }
 
+// Give the application the held packet after ack_nr and free it. False: it is not held.
+// The caller moves ack_nr.
+bool UTPSocket::deliver_held_packet()
+{
+	// Check if there are additional buffers in the reorder buffers
+	// that need delivery.
+	byte *const pp = (byte*)take_reorder_entry(ack_nr + 1);
+	if (pp == NULL)
+		return false;
+	const uint count = *(uint*)pp;
+	if (count > 0 && state != CS_FIN_SENT) {
+		// Pass the bytes to the upper layer
+		deliver_payload(pp + sizeof(uint), count);
+	}
+	free_inbuf_entry(pp);
+	return true;
+}
+
 // Getting an out of order packet.
 // The packet needs to be remembered and rearranged later.
 // Returns HELD if it keeps the packet, DROPPED or REFUSED if not.

@@ -611,6 +611,9 @@ struct UTPSocket {
 
 	// Give the application the payload of the packet after ack_nr
 	void deliver_payload(const byte *data, size_t len);
+	// Give the application the held packet after ack_nr and free it. False: it is not held.
+	// The caller moves ack_nr.
+	[[nodiscard]] bool deliver_held_packet();
 	// How many packets past the next one expected packet `seq` is: 0 for that one, and close to
 	// SEQ_NR_MASK for one received before.
 	[[nodiscard]] uint past_expected(uint16 seq) const noexcept

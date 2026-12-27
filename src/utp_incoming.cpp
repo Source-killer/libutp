@@ -552,23 +552,9 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 		}
 
 		// Quick get-out in case there is nothing to reorder
-		if (conn->reorder_count == 0)
+		if (conn->reorder_count == 0 || !conn->deliver_held_packet())
 			break;
-
-		// Check if there are additional buffers in the reorder buffers
-		// that need delivery.
-		byte *const pp = (byte*)conn->take_reorder_entry(conn->ack_nr + 1);
-		if (pp == NULL)
-			break;
-		count = *(uint*)pp;
-		if (count > 0 && conn->state != CS_FIN_SENT) {
-			// Pass the bytes to the upper layer
-			conn->deliver_payload(pp + sizeof(uint), count);
-		}
 		conn->ack_nr++;
-
-		// Free the element from the reorder buffer
-		free_inbuf_entry(pp);
 	}
 
 	// a packet flush_packets() sends carries the ACK (send_packet())
