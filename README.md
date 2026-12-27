@@ -37,8 +37,12 @@ See ucat.c. Build with:
 ## Building
 
 uTP has been known to build on Windows with MSVC and on linux and OS X with gcc.
-On Windows, use the MSVC project files (utp.sln, and friends). On other platforms,
-building the shared library is as simple as:
+On Windows, build with CMake, which generates a Visual Studio solution:
+
+    cmake -S . -B build
+    cmake --build build --config Release
+
+On other platforms, building the shared library is as simple as:
 
     make
 
