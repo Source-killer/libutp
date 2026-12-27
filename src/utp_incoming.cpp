@@ -26,7 +26,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
-#include <limits.h> // for UINT_MAX
+#include <limits.h> // for INT_MAX
 #include <time.h>
 
 #include <algorithm>
@@ -281,11 +281,11 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 	}
 
 	// packets in front of this may have been acked by a
-	// selective ack (EACK). Keep decreasing the window packet size
+	// selective ack. Keep decreasing the window packet size
 	// until we hit a packet that is still waiting to be acked
 	// in the send queue
 	// this is especially likely to happen when the other end
-	// has the EACK send bug older versions of uTP had
+	// has the selective ACK send bug older versions of uTP had
 	while (conn->cur_window_packets > 0 && !conn->outbuf.get(conn->seq_nr - conn->cur_window_packets)) {
 		conn->cur_window_packets--;
 

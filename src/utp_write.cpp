@@ -340,7 +340,7 @@ void utp_read_drained(utp_socket *conn)
 	const size_t rcvwin = conn->get_rcv_window();
 
 	if (rcvwin > conn->last_rcv_win) {
-		// If last window was 0 send ACK immediately, otherwise should set timer
+		// If the last window was 0, send the ACK now; else schedule it
 		if (conn->last_rcv_win == 0) {
 			utp_update_clock(conn->ctx);
 			conn->send_ack();
