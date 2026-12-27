@@ -23,6 +23,9 @@
 #ifndef __TEMPLATES_H__
 #define __TEMPLATES_H__
 
+#include <assert.h>
+#include <stdlib.h>
+
 #include "utp_types.h"
 
 #if defined(POSIX)
@@ -50,6 +53,48 @@ template <typename T> static inline T clamp(T v, T mi, T ma)
 	if (v < mi) v = mi;
 	return v;
 }
+
+// A circular buffer of pointers, indexed modulo its size.
+template<typename T>
+struct SizableCircularBuffer {
+	// This is the mask. Since it's always a power of 2, adding 1 to this value will return the size.
+	size_t mask = 15;
+	// This is the elements that the circular buffer points to
+	T **elements = (T**)calloc(16, sizeof(T*));
+
+	// Frees the array, not what its elements point to.
+	~SizableCircularBuffer() { free(elements); }
+	SizableCircularBuffer() = default;
+	SizableCircularBuffer(const SizableCircularBuffer&) = delete;
+	SizableCircularBuffer &operator=(const SizableCircularBuffer&) = delete;
+
+	T *get(size_t i) const { assert(elements); return elements ? elements[i & mask] : NULL; }
+	void put(size_t i, T *data) { assert(elements); elements[i&mask] = data; }
+
+	void grow(size_t item, size_t index)
+	{
+		// Figure out the new size.
+		size_t size = mask + 1;
+		do size *= 2; while (index >= size);
+
+		// Allocate the new buffer
+		T **buf = (T**)calloc(size, sizeof(T*));
+
+		size--;
+
+		// Copy elements from the old buffer to the new buffer
+		for (size_t i = 0; i <= mask; i++) {
+			buf[(item - index + i) & size] = get(item - index + i);
+		}
+
+		// Swap to the newly allocated buffer
+		mask = size;
+		free(elements);
+		elements = buf;
+	}
+	void ensure_size(size_t item, size_t index) { if (index > mask) grow(item, index); }
+	size_t size() { return mask + 1; }
+};
 
 #if (defined(__SVR4) && defined(__sun))
 	#pragma pack(1)

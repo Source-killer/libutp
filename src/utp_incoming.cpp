@@ -148,7 +148,7 @@ static void send_for_ack(UTPSocket *const conn, const int acks, const bool nagle
 {
 	// flush Nagle, unless the peer's window holds the packet
 	if (nagle_tail && conn->cur_window_packets > 0 && !conn->window_holds_oldest()) {
-		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
+		OutgoingPacket *pkt = conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
 		// do we still have quota?
 		if (pkt->transmissions == 0) {
 			conn->send_packet(pkt);

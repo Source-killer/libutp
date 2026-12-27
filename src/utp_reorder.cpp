@@ -27,11 +27,11 @@
 #include "utp_socket.h"
 
 // Sentinel stored in inbuf when a packet's sequence number is tracked without holding its
-// payload (zero-byte packets, and any packet held in CS_FIN_SENT). Its value is 0 so
-// *(uint*)pp reads a zero-byte length like a heap entry.
-static uint reorder_empty_marker = 0;
+// payload (zero-byte packets, and any packet held in CS_FIN_SENT). Its len is 0, so it reads
+// like a heap entry.
+static HeldPacket reorder_empty_marker = {};
 
-static void free_inbuf_entry(void *const entry) noexcept
+static void free_inbuf_entry(HeldPacket *const entry) noexcept
 {
 	if (entry != &reorder_empty_marker)
 		free(entry);
@@ -47,12 +47,12 @@ void UTPSocket::check_invariant()
 	size_t held_packets = 0;
 	size_t held_bytes = 0;
 	for (size_t i = 0; i <= inbuf.mask; i++) {
-		const void *const pp = inbuf.elements[i];
+		const HeldPacket *const pp = inbuf.elements[i];
 		if (pp == NULL) continue;
 		held_packets++;
 		if (pp != &reorder_empty_marker) {
-			assert(*(const uint*)pp > 0);
-			held_bytes += *(const uint*)pp;
+			assert(pp->len > 0);
+			held_bytes += pp->len;
 		}
 	}
 	assert(held_packets == reorder_count);
@@ -60,7 +60,7 @@ void UTPSocket::check_invariant()
 
 	size_t outstanding_bytes = 0;
 	for (int i = 0; i < cur_window_packets; ++i) {
-		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
+		OutgoingPacket *pkt = outbuf.get(seq_nr - i - 1);
 		if (pkt == 0) continue;
 		if (pkt->transmissions == 0) assert(!pkt->missing_reported);
 		if (pkt->transmissions <= 1) assert(!pkt->last_send_reported_missing);
@@ -71,7 +71,7 @@ void UTPSocket::check_invariant()
 	assert(loss_cut_send_nr <= next_send_nr);
 	if (probe_lost_send_nr != 0) {
 		const OutgoingPacket *const oldest_pkt = cur_window_packets > 0
-			? (const OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets) : NULL;
+			? outbuf.get(seq_nr - cur_window_packets) : NULL;
 		assert(probe_sent && oldest_pkt != NULL && oldest_pkt->transmissions > 1
 			&& probe_lost_send_nr < oldest_pkt->send_nr);
 	}
@@ -83,22 +83,22 @@ void UTPSocket::check_invariant()
 	if (flushed <= cur_window_packets) {
 		for (uint16 i = 0; i < flushed; ++i) {
 			assert(outbuf.get(oldest + i) == NULL
-				|| (((OutgoingPacket*)outbuf.get(oldest + i))->transmissions > 0
-					&& !((OutgoingPacket*)outbuf.get(oldest + i))->need_resend));
+				|| (outbuf.get(oldest + i)->transmissions > 0
+					&& !outbuf.get(oldest + i)->need_resend));
 		}
 	}
 }
 #endif
 
-void *UTPSocket::take_reorder_entry(const size_t seq) noexcept
+HeldPacket *UTPSocket::take_reorder_entry(const size_t seq) noexcept
 {
-	void *const entry = inbuf.get(seq);
+	HeldPacket *const entry = inbuf.get(seq);
 	if (entry == NULL)
 		return NULL;
 	inbuf.put(seq, NULL);
 	assert(reorder_count > 0);
 	reorder_count--;
-	const uint count = *(const uint*)entry;
+	const uint count = entry->len;
 	assert(reorder_bytes >= count);
 	reorder_bytes -= count;
 	return entry;
@@ -107,10 +107,10 @@ void *UTPSocket::take_reorder_entry(const size_t seq) noexcept
 void UTPSocket::drop_reorder_payload() noexcept
 {
 	for (size_t i = 0; i <= inbuf.mask && reorder_bytes > 0; i++) {
-		void *const entry = inbuf.elements[i];
+		HeldPacket *const entry = inbuf.elements[i];
 		if (entry == NULL)
 			continue;
-		const uint count = *(const uint*)entry;
+		const uint count = entry->len;
 		assert(reorder_bytes >= count);
 		reorder_bytes -= count;
 		inbuf.elements[i] = &reorder_empty_marker;
@@ -147,13 +147,13 @@ bool UTPSocket::deliver_held_packet()
 {
 	// Check if there are additional buffers in the reorder buffers
 	// that need delivery.
-	byte *const pp = (byte*)take_reorder_entry(ack_nr + 1);
+	HeldPacket *const pp = take_reorder_entry(ack_nr + 1);
 	if (pp == NULL)
 		return false;
-	const uint count = *(uint*)pp;
+	const uint count = pp->len;
 	if (count > 0 && state != CS_FIN_SENT) {
 		// Pass the bytes to the upper layer
-		deliver_payload(pp + sizeof(uint), count);
+		deliver_payload(pp->data, count);
 	}
 	free_inbuf_entry(pp);
 	return true;
@@ -209,14 +209,14 @@ UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16 pk_seq_nr, const
 
 	// Allocate memory to fit the packet that needs to re-ordered, or store
 	// the empty sentinel when no payload bytes need to be kept.
-	void *mem = &reorder_empty_marker;
+	HeldPacket *mem = &reorder_empty_marker;
 	if (held > 0) {
-		byte *const buf = (byte*)malloc(held + sizeof(uint));
+		HeldPacket *const buf = (HeldPacket*)malloc(offsetof(HeldPacket, data) + held);
 		if (buf == NULL) {
 			return HoldResult::REFUSED;
 		}
-		*(uint*)buf = (uint)held;
-		memcpy(buf + sizeof(uint), data, held);
+		buf->len = (uint)held;
+		memcpy(buf->data, data, held);
 		mem = buf;
 	}
 
