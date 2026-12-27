@@ -131,7 +131,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		}
 	}
 
-	// We have not found a matching utp_socket, and this isn't a SYN.  Reject it.
+	// We have not found a matching socket. Reject a packet that is not a SYN.
 	const uint32 seq_nr = pf1->seq_nr;
 	if (flags != ST_SYN) {
 		utp_update_clock(ctx, NULL);
@@ -163,8 +163,8 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 	if (auto* const conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id + 1 }); conn != nullptr) {
 		// The SYN we accepted, resent: our SYN-ACK was lost. The accept below
 		// set ack_nr to its seq_nr, and only the peer's DATA or FIN, which moves us
-		// to CS_CONNECTED, advances it. Answer it at most 4 times, the limit
-		// check_timeouts() puts on consecutive sends of a packet.
+		// to CS_CONNECTED, advances it. Answer it at most 4 times, the
+		// resends that gives_up() asks for.
 		if (conn->state == CS_SYN_RECV && conn->ack_nr == seq_nr && conn->retransmit_count < 4) {
 			LOG_DEBUG(ctx->log, NULL, "recv repeated SYN, resend connect ACK");
 

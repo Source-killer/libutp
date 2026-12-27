@@ -175,10 +175,8 @@ UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16 pk_seq_nr, const
 		return HoldResult::DROPPED;
 	}
 
-	// we need to grow the circle buffer before we
-	// check if the packet is already in here, so that
-	// we don't end up looking at an older packet (since
-	// the indices wraps around).
+	// Grow the buffer before the check for a duplicate: in a buffer that is too small,
+	// pk_seq_nr wraps onto the slot of an older packet.
 	// The peer sets seqnr: the REORDER_BUFFER_MAX_SIZE check in receive_payload() limits the growth.
 	inbuf.ensure_size(pk_seq_nr + 1, seqnr + 1);
 

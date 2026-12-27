@@ -113,7 +113,7 @@ void UTPSocket::send_state(const uint16 ack)
 	len = sizeof(PacketFormatV1);
 
 	if (sends_selective_ack()) {
-		// if reorder count > 0, send an EACK.
+		// if reorder count > 0, send a selective ACK.
 		pfa.pf.ext = 1;
 		pfa.ext_next = 0;
 
@@ -270,11 +270,6 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 {
 	// An ended connection keeps its packets, and ACKs, timers and a send loop still reach them.
 	if (state >= CS_RESET) return;
-
-	// only count against the quota the first time we
-	// send the packet. Don't enforce quota when closing
-	// a socket. Only enforce the quota when we're sending
-	// at slow rates (max window < packet size)
 
 	uint64 const cur_time = utp_socket_milliseconds(ctx, this);
 
@@ -471,7 +466,7 @@ bool UTPSocket::flush_packets()
 			if (flush_from == i) flush_from = i + 1;
 			continue;
 		}
-		// have we run out of quota? Each packet waits for the room of a full one, until a window
+		// Is the window full? Each packet waits for the room of a full one, until a window
 		// probe is due: then one that fits the window goes. With nothing in flight, one resend
 		// goes out even past the window: the peer's window may stay under one packet, and in
 		// CS_GOT_FIN no timeout resends.

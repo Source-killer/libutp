@@ -209,7 +209,7 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 	return 0;
 }
 
-// count the number of bytes that were acked by the EACK header
+// count the number of bytes that were acked by the selective ACK header
 size_t UTPSocket::selective_ack_bytes(const uint base, const byte *const mask, const byte len, int64& min_rtt,
 	const uint64 now, const uint32 peer_time, const uint32 peer_reply_micro, bool& newly_acked, uint64& max_sacked_send_nr) const noexcept
 {
@@ -439,9 +439,6 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 	while (nr > 0) {
 		// base + bits above can pass 65535: compare seq_nrs masked
 		uint v = resends[--nr] & ACK_NR_MASK;
-		// don't consider the tail of 0:es to be lost packets
-		// only unacked packets with acked packets after should
-		// be considered lost
 		OutgoingPacket *pkt = outbuf.get(v);
 
 		// this may be an old (re-ordered) packet, and some of the
@@ -563,11 +560,11 @@ void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 p
 	}
 
 	// packets in front of this may have been acked by a
-	// selective ack (EACK). Keep decreasing the window packet size
+	// selective ack. Keep decreasing the window packet size
 	// until we hit a packet that is still waiting to be acked
 	// in the send queue
 	// this is especially likely to happen when the other end
-	// has the EACK send bug older versions of uTP had
+	// has the selective ACK send bug older versions of uTP had
 	while (conn->cur_window_packets > 0 && !conn->oldest_packet()) {
 		conn->cur_window_packets--;
 
