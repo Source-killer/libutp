@@ -294,6 +294,10 @@ static void check_custom_clock_reads(void)
 	utp_issue_deferred_acks(c.ctx);
 	test_expect(ms_reads == 0, "a deferred ACK does not read the millisecond clock (%u reads)", ms_reads);
 
+	ms_reads = 0;
+	test_expect(utp_write(c.s, test_data, 10) == 10, "write one packet");
+	test_expect(ms_reads == 1, "a write reads the millisecond clock once, not per packet (%u reads)", ms_reads);
+
 	struct test_pkt const fin = test_conn_pkt(&c, TEST_ST_FIN, (uint16)(c.peer_seq + 1));
 	test_receive_pkt(c.ctx, c.peer, &fin);
 	ms_reads = clock_us_reads = 0;

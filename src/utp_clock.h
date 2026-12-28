@@ -37,7 +37,9 @@ static inline void utp_update_clock(utp_context *ctx)
 		ctx->current_us = utp_call_get_microseconds(ctx, NULL);
 		// The default millisecond clock is the microsecond clock / 1000.
 		if (ctx->callbacks[UTP_GET_MILLISECONDS] == &utp_default_get_milliseconds) {
-			ctx->current_ms = ctx->current_us / 1000;
+			// utp_context_set_time() may have set a millisecond time ahead of it.
+			ctx->current_ms = ctx->time_held ? ctx->last_time_ms
+				: utp_clock_floor(ctx->current_us / 1000, &ctx->last_time_ms, &ctx->floor_ms);
 			return;
 		}
 	}
