@@ -197,7 +197,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 		// the windows of the packets in flight with it.
 		const double scale = double(max_window) / unclamped;
 		for (int i = 0; i < cur_window_packets; ++i) {
-			OutgoingPacket *const pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
+			OutgoingPacket *const pkt = outbuf.get(seq_nr - i - 1);
 			if (pkt != NULL)
 				pkt->sent_window = uint32(pkt->sent_window * scale);
 		}
@@ -247,7 +247,7 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 		// first. retransmit_count can't: any ACK, a selective one too, clears it, and
 		// an MTU probe's timeout counts in it.
 		const OutgoingPacket *oldest_pkt = cur_window_packets > 0
-			? (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets) : NULL;
+			? outbuf.get(seq_nr - cur_window_packets) : NULL;
 		const bool first_timeout = oldest_pkt != NULL && !oldest_pkt->timed_out;
 
 		// The first timeout of these packets may be spurious: a delay spike, not a
@@ -264,7 +264,7 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 			undo_loss_cut_send_nr = loss_cut_send_nr;
 			bool loss_known = false;
 			for (int i = 0; i < cur_window_packets && !loss_known; ++i) {
-				const OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
+				const OutgoingPacket *pkt = outbuf.get(seq_nr - i - 1);
 				loss_known = pkt != NULL && pkt->need_resend;
 			}
 			timeout_undo_pending = !loss_known;

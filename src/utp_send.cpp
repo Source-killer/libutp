@@ -494,7 +494,7 @@ bool UTPSocket::flush_packets()
 	// i has to be an unsigned 16 bit counter to wrap correctly
 	// signed types are not guaranteed to wrap the way you expect
 	for (uint16 i = first; i != seq_nr; ++i) {
-		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(i);
+		OutgoingPacket *pkt = outbuf.get(i);
 		if (pkt == 0 || (pkt->transmissions > 0 && pkt->need_resend == false)) {
 			if (flush_from == i) flush_from = i + 1;
 			continue;
@@ -536,7 +536,7 @@ bool UTPSocket::sends_each_new_packet()
 	if (mtu_probe_size_wanted(length, lone) != 0) return false;
 	if (flush_from == seq_nr) return true;
 	if (flush_from != uint16(seq_nr - 1)) return false;
-	const OutgoingPacket *last = (OutgoingPacket*)outbuf.get(seq_nr - 1);
+	const OutgoingPacket *last = outbuf.get(seq_nr - 1);
 	return last == NULL
 		|| (last->transmissions > 0 ? !last->need_resend : last->payload < get_packet_size());
 }

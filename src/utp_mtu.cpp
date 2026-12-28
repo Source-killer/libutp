@@ -195,7 +195,7 @@ bool UTPSocket::mtu_timeout()
 	// so it timed out too
 	bool acked, unacked;
 	packets_after(oldest, acked, unacked);
-	OutgoingPacket *first = (OutgoingPacket*)outbuf.get(oldest);
+	OutgoingPacket *first = outbuf.get(oldest);
 	// A probe lost for its size says nothing about congestion (RFC
 	// 8899, section 3). To accelerate the binary search for the MTU,
 	// resend immediately and don't reset the window size. Not when
@@ -230,7 +230,7 @@ void UTPSocket::packets_after(uint16 seq, bool &acked, bool &unacked) const
 	acked = unacked = false;
 	uint16 const oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
 	for (int i = ((seq - oldest) & ACK_NR_MASK) + 1; i < cur_window_packets; ++i) {
-		OutgoingPacket const *p = (OutgoingPacket*)outbuf.get(oldest + i);
+		OutgoingPacket const *p = outbuf.get(oldest + i);
 		if (p == NULL) acked = true;
 		else if (p->transmissions > 0) unacked = true;
 	}

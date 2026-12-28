@@ -152,7 +152,7 @@ static AckCount count_acked(UTPSocket *conn, const PacketFormatV1 *pf1, const ui
 
 	for (int i = 0; i < acks; ++i) {
 		uint32 seq = (conn->seq_nr - conn->cur_window_packets + i) & ACK_NR_MASK;
-		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(seq);
+		OutgoingPacket *pkt = conn->outbuf.get(seq);
 		if (pkt == 0 || pkt->transmissions == 0) continue;
 		assert((int)(pkt->payload) >= 0);
 		newly_acked = true;
@@ -220,7 +220,7 @@ static void count_duplicate_ack(UTPSocket *conn, const PacketFormatV1 *pf1, cons
 	const uint64 max_sacked_send_nr = count.max_sacked_send_nr;
 
 	// in outbuf while cur_window_packets > 0, but maybe not sent yet
-	const OutgoingPacket *oldest_pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
+	const OutgoingPacket *oldest_pkt = conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
 	const uint32 peer_time = pf1->tv_usec;
 	const uint32 reply_micro = pf1->reply_micro;
 	if (pk_ack_nr == ((conn->seq_nr - conn->cur_window_packets - 1) & ACK_NR_MASK)
@@ -266,7 +266,7 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 		// into the outgoing buffer, but does exceed what we have sent
 		if (ack_status == 2) {
 			#ifdef _DEBUG
-			OutgoingPacket* pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
+			OutgoingPacket* pkt = conn->outbuf.get(conn->seq_nr - conn->cur_window_packets);
 			assert(pkt->transmissions == 0);
 			#endif
 
@@ -326,7 +326,7 @@ static void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint
 	if (conn->cur_window_packets > 0 && conn->duplicate_ack == DUPLICATE_ACKS_BEFORE_RESEND) {
 		const uint oldest = (conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK;
 		// duplicate_ack counts only once this packet was sent
-		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(oldest);
+		OutgoingPacket *pkt = conn->outbuf.get(oldest);
 		if (selack_ptr != NULL || ((oldest - conn->fast_resend_seq_nr) & ACK_NR_MASK) <= OUTGOING_BUFFER_MAX_SIZE) {
 			conn->resend_lost(oldest, pkt, cut_send_nr);
 		}

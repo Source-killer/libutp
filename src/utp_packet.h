@@ -138,6 +138,12 @@ static const cstr flagnames[] = {
 };
 #endif
 
+// The payload of a packet held in the reorder buffer.
+struct HeldPacket {
+	uint len;
+	byte data[1];
+};
+
 struct OutgoingPacket {
 	size_t length;
 	size_t payload;

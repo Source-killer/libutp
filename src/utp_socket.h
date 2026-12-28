@@ -530,7 +530,8 @@ struct UTPSocket {
 	// just used for logging
 	int32 clock_drift_raw;
 
-	SizableCircularBuffer inbuf, outbuf;
+	SizableCircularBuffer<HeldPacket> inbuf;
+	SizableCircularBuffer<OutgoingPacket> outbuf;
 
 	// Public per-socket statistics, returned by utp_get_stats()
 	utp_socket_stats _stats;
@@ -732,7 +733,7 @@ struct UTPSocket {
 				++_stats.loss_cuts;
 			_stats.loss_cut_bytes += before - max_window;
 			for (int i = 0; i < cur_window_packets; ++i) {
-				OutgoingPacket *const pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
+				OutgoingPacket *const pkt = outbuf.get(seq_nr - i - 1);
 				if (pkt == NULL)
 					continue;
 				if (pkt->send_nr > cut_send_nr) // this ACK resent it before the cut: count it as sent after
@@ -886,14 +887,14 @@ struct UTPSocket {
 	[[nodiscard]] bool window_holds_oldest() const noexcept
 	{
 		const OutgoingPacket *const pkt = cur_window_packets > 0
-			? (const OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets) : NULL;
+			? outbuf.get(seq_nr - cur_window_packets) : NULL;
 		return pkt != NULL && pkt->transmissions == 0 && pkt->payload > max_window_user;
 	}
 	// The payload of the last packet while it waits to go out: the next write joins it if it has room.
 	[[nodiscard]] size_t unsent_payload() const noexcept
 	{
 		const OutgoingPacket *const pkt = cur_window_packets > 0
-			? (const OutgoingPacket*)outbuf.get(seq_nr - 1) : NULL;
+			? outbuf.get(seq_nr - 1) : NULL;
 		return pkt != NULL && pkt->transmissions == 0 ? pkt->payload : 0;
 	}
 	// The congestion window when the handshake completes: TCP's initial window (RFC 5681, 3.1), the

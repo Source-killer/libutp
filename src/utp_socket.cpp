@@ -49,11 +49,8 @@ UTPSocket::~UTPSocket()
 	// Free all memory occupied by the socket object.
 	drop_reorder_payload();
 	for (size_t i = 0; i <= outbuf.mask; i++) {
-		free_packet(ctx, (OutgoingPacket*)outbuf.elements[i]);
+		free_packet(ctx, outbuf.elements[i]);
 	}
-	// TODO: The circular buffer should have a destructor
-	free(inbuf.elements);
-	free(outbuf.elements);
 }
 
 void utp_socket_delete(UTPSocket* sock) {
@@ -201,10 +198,6 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->inflight_peak_ms		= 0;
 	conn->clock_drift			= 0;
 	conn->clock_drift_raw		= 0;
-	conn->outbuf.mask			= 15;
-	conn->inbuf.mask			= 15;
-	conn->outbuf.elements		= (void**)calloc(16, sizeof(void*));
-	conn->inbuf.elements		= (void**)calloc(16, sizeof(void*));
 	conn->ida					= -1;	// set the index of every new socket in ack_sockets to
 										// -1, which also means it is not in ack_sockets yet
 

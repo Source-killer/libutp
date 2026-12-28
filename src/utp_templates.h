@@ -54,14 +54,22 @@ template <typename T> static inline T clamp(T v, T mi, T ma)
 	return v;
 }
 
+// A circular buffer of pointers, indexed modulo its size.
+template<typename T>
 struct SizableCircularBuffer {
 	// This is the mask. Since it's always a power of 2, adding 1 to this value will return the size.
-	size_t mask;
+	size_t mask = 15;
 	// This is the elements that the circular buffer points to
-	void **elements;
+	T **elements = (T**)calloc(16, sizeof(T*));
 
-	void *get(size_t i) const { assert(elements); return elements ? elements[i & mask] : NULL; }
-	void put(size_t i, void *data) { assert(elements); elements[i&mask] = data; }
+	// Frees the array, not what its elements point to.
+	~SizableCircularBuffer() { free(elements); }
+	SizableCircularBuffer() = default;
+	SizableCircularBuffer(const SizableCircularBuffer&) = delete;
+	SizableCircularBuffer &operator=(const SizableCircularBuffer&) = delete;
+
+	T *get(size_t i) const { assert(elements); return elements ? elements[i & mask] : NULL; }
+	void put(size_t i, T *data) { assert(elements); elements[i&mask] = data; }
 
 	void grow(size_t item, size_t index);
 	void ensure_size(size_t item, size_t index) { if (index > mask) grow(item, index); }
@@ -70,14 +78,15 @@ struct SizableCircularBuffer {
 
 // Item contains the element we want to make space for
 // index is the index in the list.
-inline void SizableCircularBuffer::grow(size_t item, size_t index)
+template<typename T>
+inline void SizableCircularBuffer<T>::grow(size_t item, size_t index)
 {
 	// Figure out the new size.
 	size_t size = mask + 1;
 	do size *= 2; while (index >= size);
 
 	// Allocate the new buffer
-	void **buf = (void**)calloc(size, sizeof(void*));
+	T **buf = (T**)calloc(size, sizeof(T*));
 
 	size--;
 
