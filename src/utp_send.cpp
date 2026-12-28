@@ -372,11 +372,6 @@ bool UTPSocket::is_full(size_t bytes, const bool resend)
 	bytes = std::min(bytes, get_packet_size());
 	size_t const max_send = this->max_send();
 
-	UTP_DEBUG_LOG(log, "is_full:%s. cur_window:%u pkt:%u max:%u cur_window_packets:%u max_window:%u"
-		, (cur_window + bytes > max_send) ? "true" : "false"
-		, (uint)cur_window, (uint)bytes, (uint)max_send, cur_window_packets
-		, (uint)max_window);
-
 	// A probe is due: keep room for its padding. In a full window each ACK
 	// frees about one packet, which the next one takes, so padding larger
 	// than that would never fit (mtu_probe_size_for()), and the search would
@@ -398,7 +393,15 @@ bool UTPSocket::is_full(size_t bytes, const bool resend)
 	// A held packet waits for its window. After the MTU shrinks, a full packet may fit a window
 	// that the held one does not.
 	const bool held = window_holds_oldest();
-	if (held || lone_probe_waits || cur_window + bytes + reserve > max_send) {
+	const bool full = held || lone_probe_waits || cur_window + bytes + reserve > max_send;
+
+	UTP_DEBUG_LOG(log, "is_full:%s. cur_window:%u pkt:%u max:%u cur_window_packets:%u max_window:%u"
+		" reserve:%u lone_probe_waits:%d held:%d"
+		, full ? "true" : "false"
+		, (uint)cur_window, (uint)bytes, (uint)max_send, cur_window_packets
+		, (uint)max_window, (uint)reserve, lone_probe_waits, held);
+
+	if (full) {
 		last_maxed_out_window = ctx->current_ms;
 		// a lone probe waits for the MTU search, which is ours
 		set_send_limit(held || (!lone_probe_waits && max_send == max_window_user)
