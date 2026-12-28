@@ -162,6 +162,8 @@ if(LIBUTP_BUILD_PROGRAMS AND NOT MSVC)
 endif()
 
 if(LIBUTP_BUILD_TESTS)
+    # In an add_subdirectory() build, the parent's ctest lists the tests only
+    # if the parent calls enable_testing() too.
     enable_testing()
     add_subdirectory(tests)
 endif()
