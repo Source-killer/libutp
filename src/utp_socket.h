@@ -57,8 +57,8 @@
 #define DELAY_BASE_HISTORY 13
 #define MAX_WINDOW_DECAY 100 // ms
 
-#define REORDER_BUFFER_MAX_SIZE 1024
-#define OUTGOING_BUFFER_MAX_SIZE 1024
+#define REORDER_BUFFER_MAX_SIZE 2048
+#define OUTGOING_BUFFER_MAX_SIZE 2048
 
 // The most packets in flight: as many as the longest selective ACK libutp writes reports on.
 // That is one for each bit, and the packet before the first bit, which is always missing.
@@ -130,10 +130,14 @@ static const cstr statenames[] = {
 static constexpr size_t REORDER_MAX_PACKET_PAYLOAD = POOLED_PACKET_DATA - sizeof(PacketFormatV1);
 
 // The least payload bytes a socket may hold in the reorder buffer, whatever its opt_rcvbuf:
-// all REORDER_BUFFER_MAX_SIZE - 1 (1023) slots of Ethernet-sized packets, 1,485,396 bytes.
+// 1023 packets of Ethernet size, 1,485,396 bytes. reorder_cap() is higher for an opt_rcvbuf
+// above 742,698 bytes.
+// 1023 is the most data packets upstream libutp has in flight: 1024 slots, one kept for the FIN.
 // A sender stops counting SACKed packets toward cur_window, and get_rcv_window() does not
-// subtract held bytes, so while a hole persists a well-behaved sender can fill every slot.
-static constexpr size_t REORDER_BUFFER_MIN_CAP = (REORDER_BUFFER_MAX_SIZE - 1) * REORDER_MAX_PACKET_PAYLOAD;
+// subtract held bytes, so while a hole persists such a sender can hold this much.
+// A floor for all REORDER_BUFFER_MAX_SIZE - 1 slots would double the memory that each peer can
+// make a socket hold.
+static constexpr size_t REORDER_BUFFER_MIN_CAP = 1023 * REORDER_MAX_PACKET_PAYLOAD;
 
 struct DelayHist {
 	uint32 delay_base;

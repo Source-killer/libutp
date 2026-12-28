@@ -114,10 +114,12 @@ static const byte UTP_EXT_BITS = 2;
 static const byte UTP_EXT_PADDING = 255;
 
 // A selective ACK has one bit per packet, the first for ack_nr + 2. Its mask is as long as the
-// packets held need, in multiples of 4 bytes (BEP 29), up to 124: upstream libutp built with
-// UTP_DEBUG_LOGGING writes one character per bit into a 1024-byte log buffer, and a 128-byte
-// mask leaves no room for its NUL. Packets held further along are reported once ack_nr moves.
-static constexpr size_t SACK_MAX_BYTES = 124;
+// packets held need, in multiples of 4 bytes (BEP 29), up to 252, the longest that fits the
+// length byte. Packets held further along are reported once ack_nr moves.
+// Upstream libutp built with UTP_DEBUG_LOGGING writes one character per bit into a 1024-byte
+// log buffer. With at most 1023 packets in flight it gets 128 bytes at most, which leave no
+// room for the NUL: its log line reads past the buffer.
+static constexpr size_t SACK_MAX_BYTES = 252;
 static_assert(SACK_MAX_BYTES % 4 == 0 && SACK_MAX_BYTES <= 255, "a multiple of 4 that fits the length byte");
 
 struct PACKED_ATTRIBUTE PacketFormatAckV1 {

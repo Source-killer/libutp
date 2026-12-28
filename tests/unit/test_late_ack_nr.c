@@ -1,7 +1,7 @@
 /*
  * A packet that newer ACKs from the peer overtook on the way: its ack_nr is
  * more than 3 behind the last packet acked. On a connection that is up, its
- * DATA or FIN is still taken, up to 1024 packets behind, but its ack_nr, its
+ * DATA or FIN is still taken, up to 2048 packets behind, but its ack_nr, its
  * selective ACK and its window change nothing. (Its timestamps still count:
  * they measure the delay of this packet.) An ACK-only packet that far behind is
  * dropped, and so is any packet before the connection is up.
@@ -9,7 +9,7 @@
 #include "utp_test.h"
 
 // ACK_NR_ALLOWED_WINDOW and DATA_ACK_NR_ALLOWED_WINDOW in utp_incoming.cpp
-enum { ACK_LIMIT = 3, DATA_LIMIT = 1024 };
+enum { ACK_LIMIT = 3, DATA_LIMIT = 2048 };
 // The MTU search's floor for IPv4: every packet is full-size, and none is an MTU probe.
 enum { UDP_MTU = 576, DATA_SIZE = UDP_MTU - TEST_HEADER };
 

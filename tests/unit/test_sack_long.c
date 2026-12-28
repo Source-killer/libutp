@@ -20,7 +20,7 @@ enum { MTU = 1452, SYN_SEQ = 1000, FLIGHT = 5 };
 
 // SACK_MAX_BYTES in utp_packet.h, and the packets a mask of that length reports on: one for
 // each bit, and the one before them, which is missing.
-enum { LONGEST_MASK = 124, REACH = 1 + LONGEST_MASK * 8 };
+enum { LONGEST_MASK = 252, REACH = 1 + LONGEST_MASK * 8 };
 
 #if UTP_DEBUG_LOGGING
 // How many ones the mask in the last "Got EACK [<mask>]" line starts with,
@@ -130,7 +130,7 @@ static void check_reports_past_30_bits(void)
 	utp_destroy(c.ctx);
 }
 
-// At this MTU libutp sends no MTU probe, and REACH packets fit in the default UTP_SNDBUF.
+// At this MTU libutp sends no MTU probe.
 enum { SMALL_MTU = 576, SMALL_PAYLOAD = SMALL_MTU - TEST_HEADER };
 
 // Write until the window takes no more. Whole packets only: no partial packet waits to be filled.
@@ -146,7 +146,10 @@ static struct test_conn grown_past_reach(void)
 {
 	enum { WINDOW = 3 * REACH / 2 * SMALL_PAYLOAD };
 	struct test_conn c = test_connected(&test_ipv4, SMALL_MTU, 20, SYN_SEQ);
-	for (int round = 0; round < 100 && test_max_window < WINDOW; round++) {
+	// the default UTP_SNDBUF and peer window are smaller than WINDOW
+	test_expect(utp_setsockopt(c.s, UTP_SNDBUF, 4 << 20) == 0, "UTP_SNDBUF is set");
+	test_peer_window = 4 << 20;
+	for (int round = 0; round < 400 && test_max_window < WINDOW; round++) {
 		fill_window(&c);
 		(void)test_ack_old_packets(&c);
 	}
@@ -210,6 +213,28 @@ static void check_resends_in_full_flight(void)
 	utp_destroy(c.ctx);
 }
 
+// The longest mask goes out in an ACK of its own: that and the data written with it each fit the
+// smallest path MTU of IPv4 (576, less the IP and UDP headers).
+static void check_longest_mask_at_mtu_floor(void)
+{
+	enum { FLOOR = 576 - 28 };
+	struct test_conn c = test_connected(&test_ipv4, FLOOR, 10, SYN_SEQ);
+	// held 2016 past the next one expected: the last bit of the longest mask
+	test_send_seq(&c, (uint16)(c.peer_seq + 2016), 10);
+	size_t const before = test_sent_count;
+	(void)utp_write(c.s, test_data, FLOOR);
+	test_expect(test_flush_ack(&c), "mtu floor: an ACK is due");
+	size_t sack_len;
+	(void)test_sack_of_sent(&sack_len);
+	test_expect(sack_len == LONGEST_MASK, "mtu floor: a mask of %d bytes, got %zu",
+		(int)LONGEST_MASK, sack_len);
+	test_expect(test_sent_count >= before + 2, "mtu floor: data and an ACK went out");
+	for (size_t i = before; i < test_sent_count; i++)
+		test_expect(test_sent_nth(i)->len <= FLOOR, "mtu floor: datagram of %zu bytes fits %d",
+			test_sent_nth(i)->len, (int)FLOOR);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	check_flight_within_reach();
@@ -217,6 +242,8 @@ int main(void)
 	check_reports_past_30_bits();
 	check_length(4);
 	check_length(128); // 1024 digits
+	check_length(252); // the longest libutp writes
 	check_length(255);
+	check_longest_mask_at_mtu_floor();
 	return test_result();
 }

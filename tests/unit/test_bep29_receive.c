@@ -3,7 +3,7 @@
  * held while one before them is missing, read once however often they
  * arrive, and acked with STATE packets whose ack_nr is the last packet read
  * and whose selective ACK marks the ones held: its mask is as long as they
- * need, up to 124 bytes. seq_nr wraps at 16 bits.
+ * need, up to 252 bytes. seq_nr wraps at 16 bits.
  */
 #include "utp_test.h"
 
@@ -77,11 +77,12 @@ static void check_out_of_order(const struct test_peer *peer)
 }
 
 // The selective ACK's mask has a bit for every packet held, and is the
-// multiple of 4 bytes (BEP 29) that reaches the furthest, up to 124 bytes.
+// multiple of 4 bytes (BEP 29) that reaches the furthest, up to 252 bytes.
 static void check_sack_length(const struct test_peer *peer)
 {
 	static const struct { size_t bit, len; } cases[] = {
 		{ 0, 4 }, { 29, 4 }, { 31, 4 }, { 32, 8 }, { 63, 8 }, { 64, 12 }, { 991, 124 },
+		{ 2015, 252 },
 	};
 	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
 		struct test_conn c = test_accept(peer, ID, 1000);
@@ -124,7 +125,7 @@ static void check_sack_length(const struct test_peer *peer)
 static void check_keepalive_sack(const struct test_peer *peer)
 {
 	// `past` the next packet expected, 1002
-	static const struct { size_t past, len; } cases[] = { { 14, 4 }, { 991, 124 } };
+	static const struct { size_t past, len; } cases[] = { { 14, 4 }, { 991, 124 }, { 2015, 252 } };
 	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
 		size_t const past = cases[i].past, len = cases[i].len;
 		struct test_conn c = test_accept(peer, ID, 1000);
@@ -295,15 +296,15 @@ static void check_duplicates(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// libutp holds packets up to 1023 ahead of the next one it expects.
+// libutp holds packets up to 2047 ahead of the next one it expects.
 static void check_far_ahead(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, ID, 1000);
-	test_send_seq(&c, 1001 + 1024, 10);
-	test_expect(!test_flush_ack(&c), "far ahead %s: 1024 ahead is dropped unacked", peer->name);
-	test_send_seq(&c, 1001 + 1023, 10);
+	test_send_seq(&c, 1001 + 2048, 10);
+	test_expect(!test_flush_ack(&c), "far ahead %s: 2048 ahead is dropped unacked", peer->name);
+	test_send_seq(&c, 1001 + 2047, 10);
 	test_expect(test_flush_ack(&c) && test_sent[1] == 1,
-		"far ahead %s: 1023 ahead is held", peer->name);
+		"far ahead %s: 2047 ahead is held", peer->name);
 	utp_destroy(c.ctx);
 }
 
