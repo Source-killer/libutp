@@ -317,6 +317,216 @@ static void check_stale(const struct test_peer *peer, hard_report_fn hard, const
 	utp_destroy(c.ctx);
 }
 
+// Fill a flight of at least two packets and selectively ACK the second while
+// leaving the first unacked; copies their headers to `unacked` (if non-NULL)
+// and `sacked`.
+static struct test_conn sacked_flight(const struct test_peer *peer, const char *what,
+	byte *unacked, byte *sacked)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	size_t const before = test_sent_count;
+	uint16 first;
+	test_expect(test_conn_fill(&c, &first) >= 2, "%s %s: two packets go out", what, peer->name);
+	if (unacked) memcpy(unacked, test_sent_nth(before)->head, TEST_HEADER);
+	memcpy(sacked, test_sent_nth(before + 1)->head, TEST_HEADER);
+	uint16 const ack = (uint16)(first - 1);
+	test_conn_sack(&c, ack, test_sack_bit(ack, (uint16)(first + 1)));
+	return c;
+}
+
+// A report about a packet not in flight is recognised, does not change MTU
+// (under utp_process_icmp()), and does not raise an error.
+static void expect_icmp_ignored(utp_context *ctx, const struct test_peer *peer, const byte *pkt,
+	hard_report_fn hard, const char *what, const char *api)
+{
+	if (hard == new_api) {
+		test_expect(report(ctx, peer, pkt, too_big(peer), 1300) == 1,
+			"%s %s %s: too big recognised", what, peer->name, api);
+		test_expect(!test_last_mtu("ICMP").seen,
+			"%s %s %s: no MTU change", what, peer->name, api);
+	}
+	test_expect(hard(ctx, peer, pkt) == 1, "%s %s %s: recognised", what, peer->name, api);
+	test_expect(test_error == -1, "%s %s %s: error %d, want none",
+		what, peer->name, api, test_error);
+}
+
+// A selective ACK acks a packet too: a report on it is late, while one on the
+// unacked packet before it ends the connection.
+static void check_stale_sacked(const struct test_peer *peer, hard_report_fn hard, const char *api)
+{
+	byte unacked[TEST_HEADER], sacked[TEST_HEADER];
+	struct test_conn c = sacked_flight(peer, "SACKed", unacked, sacked);
+	expect_icmp_ignored(c.ctx, peer, sacked, hard, "SACKed", api);
+	test_expect(still_reads(&c), "SACKed %s %s: data is still read", peer->name, api);
+	hard(c.ctx, peer, unacked);
+	test_expect(test_error == UTP_ECONNRESET,
+		"SACKed %s %s: error %d on the unacked packet, want ECONNRESET",
+		peer->name, api, test_error);
+	utp_destroy(c.ctx);
+}
+
+// A selectively ACKed ST_FIN (behind a lost ST_DATA) is no longer in flight.
+static void check_stale_sacked_fin(const struct test_peer *peer, hard_report_fn hard,
+	const char *api)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	utp_setsockopt(c.s, UTP_NODELAY, 1);
+	byte data[TEST_HEADER], fin[TEST_HEADER];
+	in_flight(&c, data);
+	uint16 const data_seq = test_seq_of(data);
+	utp_close(c.s);
+	test_expect(test_type_of(test_sent) == TEST_ST_FIN, "SACKed FIN %s %s: FIN went out",
+		peer->name, api);
+	memcpy(fin, test_sent, sizeof fin);
+	uint16 const fin_seq = test_seq_of(fin);
+	test_conn_sack(&c, (uint16)(data_seq - 1), test_sack_bit((uint16)(data_seq - 1), fin_seq));
+	expect_icmp_ignored(c.ctx, peer, fin, hard, "SACKed FIN", api);
+	hard(c.ctx, peer, data);
+	test_expect(test_error == UTP_ECONNRESET,
+		"SACKed FIN %s %s: error %d on unacked DATA, want ECONNRESET",
+		peer->name, api, test_error);
+	utp_destroy(c.ctx);
+}
+
+// A selectively ACKed MTU probe (behind a lost packet) raised mtu.floor; a late
+// "too big" or hard report quoting it is ignored and leaves mtu.floor alone.
+static void check_stale_sacked_probe(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	uint16 first;
+	size_t const n = test_conn_fill(&c, &first);
+	test_expect(n >= 3 && test_dontfrag_count == 0,
+		"SACKed probe %s: initial flight %zu without probe (%zu)",
+		peer->name, n, test_dontfrag_count);
+	// SACK everything after `first` so max_window grows enough to emit an MTU probe
+	// while `first` stays unacked (keeping the probe inside cur_window_packets).
+	uint32 sack = 0;
+	for (size_t i = 1; i < n; i++)
+		sack |= test_sack_bit((uint16)(first - 1), (uint16)(first + i));
+	test_now_ms += 10;
+	test_conn_sack(&c, (uint16)(first - 1), sack);
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	test_expect(test_dontfrag_count == 1, "SACKed probe %s: probe went out (%zu)",
+		peer->name, test_dontfrag_count);
+	byte probe[TEST_HEADER];
+	memcpy(probe, test_dontfrag, sizeof probe);
+	uint16 const probe_seq = test_seq_of(probe);
+	test_now_ms += 10;
+	test_conn_sack(&c, (uint16)(first - 1), test_sack_bit((uint16)(first - 1), probe_seq));
+	struct test_mtu const acked = test_last_mtu("ACK");
+	test_expect(acked.seen && acked.floor >= 0 && (size_t)acked.floor == test_dontfrag_len,
+		"SACKed probe %s: SACK raised floor to %d (want %zu)",
+		peer->name, acked.floor, test_dontfrag_len);
+
+	expect_icmp_ignored(c.ctx, peer, probe, new_api, "SACKed probe", "new");
+	test_expect(utp_get_stats(c.s)->mtu_guess == test_dontfrag_len,
+		"SACKed probe %s: mtu_guess stayed %u (want %zu)",
+		peer->name, utp_get_stats(c.s)->mtu_guess, test_dontfrag_len);
+	utp_destroy(c.ctx);
+}
+
+// A queued packet that has never been sent (transmissions == 0, held by Nagle)
+// is not in flight: ICMP quoting its seq_nr is ignored.
+static void check_unsent_packet(const struct test_peer *peer, hard_report_fn hard, const char *api)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	byte sent_hdr[TEST_HEADER];
+	in_flight(&c, sent_hdr);
+	size_t const before = test_sent_count;
+	test_expect(utp_write(c.s, test_data, 1) == 1 && test_sent_count == before,
+		"unsent %s %s: second short write held by Nagle", peer->name, api);
+
+	// Build a quoted header matching the queued (unsent) packet's seq_nr.
+	byte unsent[TEST_HEADER];
+	struct test_pkt const p = test_pkt(TEST_ST_DATA, test_conn_id_of(sent_hdr),
+		(uint16)(test_seq_of(sent_hdr) + 1), 0);
+	test_put_header(unsent, &p, 0);
+	expect_icmp_ignored(c.ctx, peer, unsent, hard, "unsent", api);
+	test_expect(still_reads(&c), "unsent %s %s: data is still read", peer->name, api);
+	utp_destroy(c.ctx);
+}
+
+// An ICMP report whose quoted packet type or connection id does not match what
+// libutp sent is ignored (and a spoofed ST_STATE on conn_id_recv sends no keep-alive).
+static void check_mismatched_header(const struct test_peer *peer, hard_report_fn hard,
+	const char *api)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	byte data[TEST_HEADER];
+	in_flight(&c, data);
+	uint16 const data_seq = test_seq_of(data);
+	uint16 const send_id = test_conn_id_of(data);
+
+	// ST_DATA carrying conn_id_recv (libutp sends DATA on conn_id_send)
+	byte bad_data[TEST_HEADER];
+	struct test_pkt const pd = test_pkt(TEST_ST_DATA, c.conn_id, data_seq, 0);
+	test_put_header(bad_data, &pd, 0);
+	expect_icmp_ignored(c.ctx, peer, bad_data, hard, "mismatch DATA connid", api);
+
+	// ST_FIN carrying conn_id_send at an in-flight ST_DATA's seq_nr (type-only mismatch)
+	byte bad_fin[TEST_HEADER];
+	struct test_pkt const pf = test_pkt(TEST_ST_FIN, send_id, data_seq, 0);
+	test_put_header(bad_fin, &pf, 0);
+	expect_icmp_ignored(c.ctx, peer, bad_fin, hard, "mismatch FIN type", api);
+
+	// ST_SYN reusing an in-flight ST_DATA's seq_nr (e.g. after 65,536-packet wrap)
+	byte bad_syn[TEST_HEADER];
+	struct test_pkt const ps = test_pkt(TEST_ST_SYN, c.conn_id, data_seq, 0);
+	test_put_header(bad_syn, &ps, 0);
+	expect_icmp_ignored(c.ctx, peer, bad_syn, hard, "mismatch SYN type", api);
+
+	// ST_STATE carrying conn_id_recv must neither reset nor trigger a keep-alive probe
+	byte bad_state[TEST_HEADER];
+	struct test_pkt const pst = test_pkt(TEST_ST_STATE, c.conn_id, (uint16)(data_seq + 1),
+		(uint16)(c.peer_seq - 1));
+	test_put_header(bad_state, &pst, 0);
+	size_t const sent_before = test_sent_count;
+	expect_icmp_ignored(c.ctx, peer, bad_state, hard, "mismatch STATE connid", api);
+	test_expect(test_sent_count == sent_before,
+		"mismatch STATE connid %s %s: sent %zu keep-alives, want 0",
+		peer->name, api, test_sent_count - sent_before);
+	utp_destroy(c.ctx);
+}
+
+// An ST_STATE sent before a packet that has since been selectively ACKed is
+// stale: hard reports do not end the connection, and too-big is ignored.
+static void check_stale_ack_before_sack(const struct test_peer *peer, hard_report_fn hard,
+	const char *api)
+{
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	utp_setsockopt(c.s, UTP_NODELAY, 1);
+	byte d1[TEST_HEADER];
+	in_flight(&c, d1);
+	uint16 const seq1 = test_seq_of(d1);
+
+	// Send an ACK (ST_STATE) whose seq_nr is seq1 + 1, then send DATA(seq1 + 1).
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq++, "a");
+	test_expect(test_flush_ack(&c), "ACK before SACK %s %s: ACK sent", peer->name, api);
+	byte ack_hdr[TEST_HEADER];
+	memcpy(ack_hdr, test_sent, sizeof ack_hdr);
+	test_expect(test_seq_of(ack_hdr) == (uint16)(seq1 + 1),
+		"ACK before SACK %s %s: ACK seq_nr %u, want %u",
+		peer->name, api, test_seq_of(ack_hdr), (uint16)(seq1 + 1));
+
+	byte d2[TEST_HEADER];
+	in_flight(&c, d2);
+	uint16 const seq2 = test_seq_of(d2);
+	test_expect(seq2 == (uint16)(seq1 + 1), "ACK before SACK %s %s: DATA2 seq_nr %u",
+		peer->name, api, seq2);
+
+	// Peer SACKs DATA2 (leaving DATA1 unacked, without advancing conn->ack_nr).
+	test_conn_sack(&c, (uint16)(seq1 - 1), test_sack_bit((uint16)(seq1 - 1), seq2));
+	size_t const before = test_sent_count;
+	expect_icmp_ignored(c.ctx, peer, ack_hdr, hard, "ACK before SACK", api);
+	if (hard == new_api) {
+		test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE,
+			"ACK before SACK %s %s: probes with keep-alive (%zu sent)",
+			peer->name, api, test_sent_count - before);
+	}
+	test_expect(still_reads(&c), "ACK before SACK %s %s: data is still read", peer->name, api);
+	utp_destroy(c.ctx);
+}
+
 static void check_soft_report(const struct test_peer *peer, struct icmp_report r)
 {
 	byte syn[TEST_HEADER];
@@ -631,6 +841,20 @@ static void check_window_probe_timeout(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// A soft ICMP report on a selectively ACKed packet is ignored, so a later
+// timeout still reports UTP_ETIMEDOUT instead of the soft error.
+static void check_stale_sacked_soft(const struct test_peer *peer)
+{
+	byte sacked[TEST_HEADER];
+	struct test_conn c = sacked_flight(peer, "SACKed soft", NULL, sacked);
+	test_expect(report(c.ctx, peer, sacked, host_unreachable(peer), 0) == 1,
+		"SACKed soft %s: recognised", peer->name);
+	time_out(c.ctx);
+	test_expect(test_error == UTP_ETIMEDOUT,
+		"SACKed soft %s: timeout error %d, want ETIMEDOUT", peer->name, test_error);
+	utp_destroy(c.ctx);
+}
+
 static void check_soft_error(const struct test_peer *peer)
 {
 	check_connect_timeout(peer, "host unreachable", host_unreachable(peer), 0, UTP_EHOSTUNREACH);
@@ -640,6 +864,7 @@ static void check_soft_error(const struct test_peer *peer)
 	check_open_timeout(peer, 0);
 	check_open_timeout(peer, 1);
 	check_window_probe_timeout(peer);
+	check_stale_sacked_soft(peer);
 }
 
 // utp_process_icmp_error() resets on any report about a packet in flight.
@@ -733,6 +958,17 @@ static void checks(const struct test_peer *peer)
 	check_reset_after_fin(peer, 1);
 	check_stale(peer, new_api, "new");
 	check_stale(peer, old_api, "old");
+	check_stale_sacked(peer, new_api, "new");
+	check_stale_sacked(peer, old_api, "old");
+	check_stale_sacked_fin(peer, new_api, "new");
+	check_stale_sacked_fin(peer, old_api, "old");
+	check_stale_sacked_probe(peer);
+	check_unsent_packet(peer, new_api, "new");
+	check_unsent_packet(peer, old_api, "old");
+	check_mismatched_header(peer, new_api, "new");
+	check_mismatched_header(peer, old_api, "old");
+	check_stale_ack_before_sack(peer, new_api, "new");
+	check_stale_ack_before_sack(peer, old_api, "old");
 	check_closed(peer);
 	check_soft(peer);
 	check_too_big(peer, 0, 1420, 1420);
