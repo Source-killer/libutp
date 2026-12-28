@@ -150,7 +150,11 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 
 	// Only a negative gain, a delay over the target, makes the window smaller here.
 	size_t const before = max_window;
-	if (slow_start) {
+	// The delay sample lags the queue by a round trip, in which slow start doubles the window,
+	// so the queue is about twice what the sample shows. Exiting at a quarter of the target
+	// keeps that doubling under the target.
+	bool const delay_exit = slow_start && our_delay > target / 4;
+	if (slow_start && !delay_exit) {
 		// TCP-style slow start: the window grows by what was acked, doubling every
 		// round trip until it reaches ssthresh or the delay nears the target. One ACK
 		// can at most double it: a cumulative ACK for a flight sent under a larger
@@ -161,13 +165,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 		// tested at.
 		size_t const ss_cwnd = size_t(std::min<uint64>(
 			max_window + std::min(bytes_acked, max_window), growth_limit));
-		if (our_delay > target / 4) {
-			// The delay sample lags the queue by a round trip, in which slow start
-			// doubles the window, so the queue is about twice what the sample shows.
-			// Exiting at a quarter of the target keeps that doubling under the target.
-			max_window = ledbat_cwnd;
-			ssthresh = std::min(ssthresh, max_window);
-		} else if (inflight_peak * 2 < max_window) {
+		if (inflight_peak * 2 < max_window) {
 			// Up to the window an MTU probe needs (mtu_probe_size_wanted(): four packets and the
 			// padding, which is less than the ceiling): else a sender that keeps less in flight
 			// never gets a probe out.
@@ -178,7 +176,6 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 		} else {
 			max_window = std::max(std::min(ss_cwnd, ssthresh), ledbat_cwnd);
 		}
-		if (max_window >= ssthresh) slow_start = false;
 	} else {
 		max_window = ledbat_cwnd;
 	}
@@ -205,6 +202,15 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 				pkt->sent_window = uint32(pkt->sent_window * scale);
 		}
 		probe_lost_window = uint32(probe_lost_window * scale);
+	}
+
+	// Check slow-start exit after clamping: send_buffer() caps both max_window and a delay-exit
+	// ssthresh, and must not end slow start while max_window stays below ssthresh.
+	if (delay_exit) {
+		ssthresh = std::min(ssthresh, max_window);
+		slow_start = false;
+	} else if (slow_start && max_window >= ssthresh) {
+		slow_start = false;
 	}
 
 	// used in parse_log.py
@@ -298,8 +304,11 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 		// idling. No need to be aggressive about resetting the
 		// congestion window. Just let it decay by a 3:rd.
 		// don't set it any lower than the packet size though
-		if ((int)(ctx->current_ms - last_acked) >= MIN_IDLE_DECAY)
+		if ((int)(ctx->current_ms - last_acked) >= MIN_IDLE_DECAY) {
 			max_window = std::max<size_t>(max_window * 2 / 3, size_t(packet_size));
+			// Clear the pre-idle peak so an app-limited burst after idle does not grow the window.
+			inflight_peak = 0;
+		}
 	} else {
 		// With packets in flight, the oldest is in outbuf (the resend in retransmit_on_timeout() asserts
 		// it). Its timed_out bit tells a repeated timeout of these packets from the
@@ -367,6 +376,7 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 		}
 		max_window = packet_size;
 		slow_start = true;
+		if (cur_window_packets == 0) inflight_peak = 0;
 		loss_cut_send_nr = next_send_nr;
 	}
 }
