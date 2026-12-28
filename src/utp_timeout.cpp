@@ -80,7 +80,7 @@ void UTPSocket::send_tail_loss_probe()
 {
 	const uint probe_timeout = 2U * rtt_ms() + 10U;
 	const bool rto_due = (int)(ctx->current_ms - rto_timeout) >= 0 && rto_timeout > 0;
-	const uint16 oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
+	const uint16 oldest = oldest_seq();
 	// Not while the peer's window is closed: it holds back on purpose. Not while the oldest
 	// packet is the MTU probe: its ACK may only be late, and the timeout judges its size.
 	if (cur_window_packets > 0 && !probe_sent && !timeout_resent && got_rtt && state != CS_FIN_SENT
@@ -132,20 +132,17 @@ bool UTPSocket::retransmit_on_timeout()
 	if (!ignore_loss) cut_window_on_timeout(packet_size);
 
 	// every packet should be considered lost
-	flush_from = seq_nr - cur_window_packets;
+	flush_from = oldest_seq();
 	for (int i = 0; i < cur_window_packets; ++i) {
 		OutgoingPacket *pkt = outbuf.get(seq_nr - i - 1);
 		if (pkt == 0 || pkt->transmissions == 0 || pkt->need_resend) continue;
-		pkt->need_resend = true;
-		assert(cur_window >= pkt->payload + pkt->padding);
-		cur_window -= pkt->payload + pkt->padding;
-		pkt->padding = 0;
+		mark_lost(pkt);
 	}
 
 	// the RTO resends the oldest packet below: a later timeout of it is a repeat. Not when
 	// it sends it for the first time: no copy of it was in flight, so the RTO set no ssthresh.
 	if (!ignore_loss && cur_window_packets > 0) {
-		OutgoingPacket *const resent = outbuf.get(seq_nr - cur_window_packets);
+		OutgoingPacket *const resent = oldest_packet();
 		if (resent->transmissions > 0)
 			resent->timed_out = true;
 	}
@@ -158,15 +155,15 @@ bool UTPSocket::retransmit_on_timeout()
 		// used in parse_log.py
 		log(UTP_LOG_NORMAL, "Packet timeout. Resend. seq_nr:%u. timeout:%u "
 			"max_window:%u cur_window_packets:%d"
-			, seq_nr - cur_window_packets, retransmit_timeout
+			, oldest_seq(), retransmit_timeout
 			, (uint)max_window, int(cur_window_packets));
 
-		OutgoingPacket *pkt = outbuf.get(seq_nr - cur_window_packets);
+		OutgoingPacket *pkt = oldest_packet();
 		assert(pkt);
 
 		// Re-send the packet.
 		send_packet(pkt);
-		skip_fast_resend_past((seq_nr - cur_window_packets) & ACK_NR_MASK);
+		skip_fast_resend_past(oldest_seq());
 	}
 
 	return true;
@@ -179,7 +176,7 @@ void UTPSocket::check_timeouts()
 	#endif
 
 	// this invariant should always be true
-	assert(cur_window_packets == 0 || outbuf.get(seq_nr - cur_window_packets));
+	assert(cur_window_packets == 0 || oldest_packet());
 
 	#if UTP_DEBUG_LOGGING
 	log(UTP_LOG_DEBUG, "CheckTimeouts timeout:%d max_window:%u cur_window:%u "

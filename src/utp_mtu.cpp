@@ -68,7 +68,7 @@ size_t UTPSocket::mtu_probe_size_for(const OutgoingPacket *pkt) const
 	// a packet built before the floor came down goes with UTP_UDP_FRAGMENT
 	if (pkt->transmissions > 0 || p1->type() != ST_DATA || pkt->length > mtu.floor)
 		return 0;
-	bool const oldest = pkt_seq_nr == ((seq_nr - cur_window_packets) & ACK_NR_MASK);
+	bool const oldest = pkt_seq_nr == oldest_seq();
 	bool lone;
 	size_t const probe_size = mtu_probe_size_wanted(pkt->length, lone);
 	if (lone && !oldest) return 0;
@@ -190,7 +190,7 @@ bool UTPSocket::mtu_timeout()
 	// everything else arrived, so it was most likely dropped for its
 	// size. If every packet sent timed out, that says nothing about
 	// its size.
-	uint16 const oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
+	uint16 const oldest = oldest_seq();
 	// `unacked`: a packet after the oldest was sent and not acked,
 	// so it timed out too
 	bool acked, unacked;
@@ -228,7 +228,7 @@ bool UTPSocket::mtu_timeout()
 void UTPSocket::packets_after(uint16 seq, bool &acked, bool &unacked) const
 {
 	acked = unacked = false;
-	uint16 const oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
+	uint16 const oldest = oldest_seq();
 	for (int i = ((seq - oldest) & ACK_NR_MASK) + 1; i < cur_window_packets; ++i) {
 		OutgoingPacket const *p = outbuf.get(oldest + i);
 		if (p == NULL) acked = true;
