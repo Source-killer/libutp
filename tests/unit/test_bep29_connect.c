@@ -6,7 +6,9 @@
  */
 #include "utp_test.h"
 
+static uint64 on_firewall_allow(utp_callback_arguments *a) { (void)a; return 0; }
 static uint64 on_firewall_block(utp_callback_arguments *a) { (void)a; return 1; }
+static uint64 on_firewall_block_high(utp_callback_arguments *a) { (void)a; return (uint64)1 << 32; }
 
 // libutp opens the connection; the test's SYN-ACK must carry its receive id
 // and ack the SYN.
@@ -145,21 +147,32 @@ static void check_repeated_syn_limit(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// Without UTP_ON_ACCEPT, or when UTP_ON_FIREWALL says no, a SYN opens nothing.
+// Without UTP_ON_ACCEPT, or when UTP_ON_FIREWALL returns non-zero, a SYN opens
+// nothing; a 0 result lets it in.
 static void check_refused(const struct test_peer *peer)
 {
-	struct test_pkt const syn = test_pkt(TEST_ST_SYN, 0x2000, 300, 0);
 	utp_context *ctx = test_context(1452);
+	struct test_pkt syn = test_pkt(TEST_ST_SYN, 0x2000, 300, 0);
 	test_receive_pkt(ctx, peer, &syn);
 	test_expect(test_sent_count == 0, "refused %s: no UTP_ON_ACCEPT, no SYN-ACK", peer->name);
 	utp_destroy(ctx);
 
-	ctx = test_context(1452);
-	test_track(ctx);
-	utp_set_callback(ctx, UTP_ON_FIREWALL, on_firewall_block);
-	test_receive_pkt(ctx, peer, &syn);
-	test_expect(test_sent_count == 0 && test_accept_count == 0, "refused %s: firewall, no SYN-ACK", peer->name);
-	utp_destroy(ctx);
+	static const struct { utp_callback_t *cb; int accept; const char *what; } cases[] = {
+		{ on_firewall_allow, 1, "firewall allows 0" },
+		{ on_firewall_block, 0, "firewall blocks 1" },
+		{ on_firewall_block_high, 0, "firewall blocks 1 << 32" },
+	};
+	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+		ctx = test_context(1452);
+		syn = test_pkt(TEST_ST_SYN, 0x2000, 300, 0);
+		test_track(ctx);
+		utp_set_callback(ctx, UTP_ON_FIREWALL, cases[i].cb);
+		test_receive_pkt(ctx, peer, &syn);
+		test_expect(test_sent_count == (size_t)cases[i].accept
+			&& test_accept_count == cases[i].accept,
+			"refused %s: %s", peer->name, cases[i].what);
+		utp_destroy(ctx);
+	}
 }
 
 // An unanswered SYN is resent after 3 s, again after twice that, and the
