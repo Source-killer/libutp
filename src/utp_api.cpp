@@ -105,7 +105,7 @@ struct_utp_context::struct_utp_context()
 struct_utp_context::~struct_utp_context()
 {
 	// Deleting a socket returns its packets to packet_pool, so the sockets go first.
-	utp_sockets.erase_if([](auto const&) { return true; });
+	utp_sockets.clear();
 	for (void *pkt : packet_pool) free(pkt);
 }
 

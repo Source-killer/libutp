@@ -33,15 +33,19 @@ char addrbuf[65];
 
 UTPSocket::~UTPSocket()
 {
-	UTP_DEBUG_LOG(log, "Killing socket");
-
-	utp_call_on_state_change(ctx, this, UTP_STATE_DESTROYING);
-
 	if (ctx->last_utp_socket == this) {
 		ctx->last_utp_socket = NULL;
 	}
 
 	// remove the socket from ack_sockets if it was there also
+	removeSocketFromAckList(this);
+
+	UTP_DEBUG_LOG(log, "Killing socket");
+	// UTP_LOG may have called utp_read_drained(this)
+	removeSocketFromAckList(this);
+
+	utp_call_on_state_change(ctx, this, UTP_STATE_DESTROYING);
+	// UTP_STATE_DESTROYING may have called utp_read_drained(this)
 	removeSocketFromAckList(this);
 
 	// Free all memory occupied by the socket object.
