@@ -37,6 +37,214 @@ static void check_syn(const struct test_peer *peer)
 	utp_destroy(ctx);
 }
 
+// Handshake IDs and sequence numbers shared by the SYN-ACK accept tests.
+enum {
+	SYN_ID = 0x2000,
+	SYN_SEQ = 300,
+	SYN_ACK_SEQ = 0x7000,
+};
+
+static uint64 accept_socket_us = 5000000;
+static const struct test_peer *accept_peer;
+
+static uint64 on_accept_socket_us(utp_callback_arguments *a)
+{
+	const uint64 *now = a->socket ? utp_get_userdata(a->socket) : NULL;
+	test_expect(now != NULL, "syn ack custom clock: UTP_GET_MICROSECONDS sees socket userdata");
+	return now ? *now : 0;
+}
+
+static uint64 on_accept_set_userdata(utp_callback_arguments *a)
+{
+	utp_set_userdata(a->socket, &accept_socket_us);
+	return 0;
+}
+
+static uint64 on_accept_install_clock(utp_callback_arguments *a)
+{
+	utp_set_userdata(a->socket, &accept_socket_us);
+	utp_set_callback(a->context, UTP_GET_MICROSECONDS, on_accept_socket_us);
+	return 0;
+}
+
+static uint64 on_accept_reset_same_clock(utp_callback_arguments *a)
+{
+	accept_socket_us = 1000000;
+	utp_set_userdata(a->socket, &accept_socket_us);
+	utp_set_callback(a->context, UTP_GET_MICROSECONDS, on_accept_socket_us);
+	return 0;
+}
+
+static uint64 on_accept_receive_data(utp_callback_arguments *a)
+{
+	utp_set_userdata(a->socket, &accept_socket_us);
+	// Out-of-order DATA (past a hole at SYN_SEQ + 1) on the peer's send id (SYN_ID + 1),
+	// acking before the SYN-ACK's seq_nr so the SYN-ACK stays the only packet sent.
+	struct test_pkt data = test_pkt(TEST_ST_DATA, SYN_ID + 1, SYN_SEQ + 2, SYN_ACK_SEQ - 1);
+	data.tv_usec = (uint32)(accept_socket_us - 4000);
+	data.data = test_data;
+	data.len = 5;
+	test_receive_pkt(a->context, accept_peer, &data);
+	return 0;
+}
+
+static uint64 on_accept_receive_syn(utp_callback_arguments *a)
+{
+	utp_set_userdata(a->socket, &accept_socket_us);
+	struct test_pkt syn = test_pkt(TEST_ST_SYN, SYN_ID, SYN_SEQ, 0);
+	syn.tv_usec = (uint32)(accept_socket_us - 3000);
+	test_receive_pkt(a->context, accept_peer, &syn);
+	return 0;
+}
+
+static uint64 on_accept_clear_held(utp_callback_arguments *a)
+{
+	utp_set_userdata(a->socket, &accept_socket_us);
+	utp_context_clear_time(a->context);
+	accept_socket_us += 25000;
+	return 0;
+}
+
+// The SYN-ACK reports how long the SYN took, as does the one that answers a
+// resent SYN: including a 0 timestamp, 32-bit wrap, and a receive timestamp.
+static void check_syn_ack(const struct test_peer *peer)
+{
+	static const struct {
+		const char *what;
+		uint64 now_us, received_us;
+		uint32 syn_usec, want_diff;
+	} cases[] = {
+		{ "7 ms delay", 1000000, 0, 993000, 7000 },
+		{ "0 timestamp", 1000000, 0, 0, 0 },
+		// 64-bit clock past UINT32_MAX wrapping across 0 on the wire (3000 - 0xfffff000 = 7096).
+		{ "32-bit wrap", 0x100000000ULL + 3000, 0, 0xfffff000u, 7096 },
+		{ "received_us", 2000000, 1995000, 1988000, 7000 },
+	};
+	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+		utp_context *ctx = test_context(1452);
+		test_track(ctx);
+		test_now_ms = cases[i].now_us / 1000;
+		test_now_extra_us = cases[i].now_us % 1000;
+		test_received_us = cases[i].received_us;
+		struct test_pkt syn = test_pkt(TEST_ST_SYN, SYN_ID, SYN_SEQ, 0);
+		syn.tv_usec = cases[i].syn_usec;
+		test_receive_pkt(ctx, peer, &syn);
+		test_expect(test_sent_count == 1 && test_type_of(test_sent) == TEST_ST_STATE
+			&& test_be32(test_sent + 4) == (uint32)cases[i].now_us
+			&& test_be32(test_sent + 8) == cases[i].want_diff,
+			"syn ack %s: %s: tv_usec %u, diff %u (want %u, %u)", peer->name, cases[i].what,
+			(unsigned)test_be32(test_sent + 4), (unsigned)test_be32(test_sent + 8),
+			(unsigned)(uint32)cases[i].now_us, (unsigned)cases[i].want_diff);
+
+		if (i == 0) {
+			test_now_ms += 1000;
+			syn.tv_usec = (uint32)(test_now_ms * 1000 - 9000);
+			test_receive_pkt(ctx, peer, &syn);
+			test_expect(test_sent_count == 2 && test_be32(test_sent + 8) == 9000,
+				"syn ack %s: resent SYN: timestamp difference 9000 us (%u)", peer->name,
+				(unsigned)test_be32(test_sent + 8));
+
+			// A resent SYN with received_us uses received_us while stamping with the clock.
+			test_now_ms += 1000;
+			test_received_us = test_now_ms * 1000 - 5000;
+			syn.tv_usec = (uint32)(test_received_us - 6000);
+			test_receive_pkt(ctx, peer, &syn);
+			test_expect(test_sent_count == 3
+				&& test_be32(test_sent + 4) == (uint32)(test_now_ms * 1000)
+				&& test_be32(test_sent + 8) == 6000,
+				"syn ack %s: resent SYN received_us: tv_usec %u, diff %u", peer->name,
+				(unsigned)test_be32(test_sent + 4), (unsigned)test_be32(test_sent + 8));
+
+			// A resent SYN without a timestamp clears reply_micro back to 0.
+			test_received_us = 0;
+			syn.tv_usec = 0;
+			test_receive_pkt(ctx, peer, &syn);
+			test_expect(test_sent_count == 4 && test_be32(test_sent + 8) == 0,
+				"syn ack %s: resent SYN without timestamp: 0 (%u)", peer->name,
+				(unsigned)test_be32(test_sent + 8));
+		}
+		utp_destroy(ctx);
+	}
+}
+
+// Per-socket UTP_GET_MICROSECONDS is not called before UTP_ON_ACCEPT gives the
+// application the socket; clock changes, held time, and re-entrant packets
+// during UTP_ON_ACCEPT keep the SYN-ACK's timestamp difference consistent.
+static void check_syn_ack_accept_clock(const struct test_peer *peer)
+{
+	accept_peer = peer;
+	static const struct {
+		const char *what;
+		int default_clock;
+		uint64 received_us;
+		utp_callback_t *on_accept;
+		size_t want_sent;
+		uint32 syn_usec, want_diff;
+	} cases[] = {
+		{ "per-socket clock", 0, 0, on_accept_set_userdata, 1, 5000000 - 7000, 7000 },
+		{ "DATA in accept", 0, 0, on_accept_receive_data, 1, 5000000 - 7000, 4000 },
+		{ "resent SYN in accept", 0, 0, on_accept_receive_syn, 2, 5000000 - 7000, 3000 },
+		{ "clock installed in accept", 1, 0, on_accept_install_clock, 1, 5000000 - 7000, 7000 },
+		{ "clock installed with received_us", 1, 1995000, on_accept_install_clock, 1,
+			5000000 - 7000, 7000 },
+		{ "same-pointer clock reset with received_us", 0, 5000000, on_accept_reset_same_clock, 1,
+			1000000 - 7000, 7000 },
+	};
+	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+		accept_socket_us = 5000000;
+		utp_context *ctx;
+		if (cases[i].default_clock) {
+			utp_destroy(test_context(1452));
+			ctx = utp_init(2);
+			utp_set_callback(ctx, UTP_SENDTO, test_on_sendto);
+		} else {
+			ctx = test_context(1452);
+			test_set_random(ctx, SYN_ACK_SEQ);
+			utp_set_callback(ctx, UTP_GET_MICROSECONDS, on_accept_socket_us);
+		}
+		utp_set_callback(ctx, UTP_ON_ACCEPT, cases[i].on_accept);
+		test_received_us = cases[i].received_us;
+		struct test_pkt syn = test_pkt(TEST_ST_SYN, SYN_ID, SYN_SEQ, 0);
+		syn.tv_usec = cases[i].syn_usec;
+		test_receive_pkt(ctx, peer, &syn);
+		test_expect(test_sent_count == cases[i].want_sent
+			&& test_be32(test_sent + 4) == (uint32)accept_socket_us
+			&& test_be32(test_sent + 8) == cases[i].want_diff,
+			"syn ack accept clock %s: %s: sent %zu, tv_usec %u, diff %u", peer->name,
+			cases[i].what, test_sent_count, (unsigned)test_be32(test_sent + 4),
+			(unsigned)test_be32(test_sent + 8));
+		utp_destroy(ctx);
+	}
+
+	// Held time with a custom clock snapshots arrival time before UTP_ON_ACCEPT;
+	// resetting the same callback pointer drops that held snapshot.
+	static const struct {
+		const char *what;
+		utp_callback_t *on_accept;
+		uint32 syn_usec;
+	} held_cases[] = {
+		{ "held time cleared in accept", on_accept_clear_held, 5000000 - 7000 },
+		{ "same-pointer clock reset with held time", on_accept_reset_same_clock, 1000000 - 7000 },
+	};
+	for (size_t i = 0; i < sizeof held_cases / sizeof held_cases[0]; i++) {
+		accept_socket_us = 5000000;
+		utp_context *ctx = test_context(1452);
+		utp_set_callback(ctx, UTP_GET_MICROSECONDS, on_accept_socket_us);
+		utp_set_callback(ctx, UTP_ON_ACCEPT, held_cases[i].on_accept);
+		test_expect(utp_context_set_time(ctx, 5000, accept_socket_us) == 1,
+			"syn ack accept clock %s: %s: hold time", peer->name, held_cases[i].what);
+		struct test_pkt syn = test_pkt(TEST_ST_SYN, SYN_ID, SYN_SEQ, 0);
+		syn.tv_usec = held_cases[i].syn_usec;
+		test_receive_pkt(ctx, peer, &syn);
+		test_expect(test_sent_count == 1
+			&& test_be32(test_sent + 4) == (uint32)accept_socket_us
+			&& test_be32(test_sent + 8) == 7000,
+			"syn ack accept clock %s: %s: tv_usec %u, diff %u", peer->name, held_cases[i].what,
+			(unsigned)test_be32(test_sent + 4), (unsigned)test_be32(test_sent + 8));
+		utp_destroy(ctx);
+	}
+}
+
 // DATA after the handshake: the send id (receive id + 1), the next seq_nr,
 // the peer's last seq_nr as ack_nr, and the timestamp difference of the
 // peer's last packet.
@@ -307,6 +515,8 @@ static void check_reset_unknown(const struct test_peer *peer)
 static void check_all(const struct test_peer *peer)
 {
 	check_syn(peer);
+	check_syn_ack(peer);
+	check_syn_ack_accept_clock(peer);
 	check_data(peer);
 	check_window(peer);
 	check_syn_extensions(peer);

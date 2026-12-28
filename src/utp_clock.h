@@ -23,17 +23,31 @@
 #ifndef __UTP_CLOCK_H__
 #define __UTP_CLOCK_H__
 
+#include <optional>
 #include "utp_internal.h"
 
 uint64 utp_default_get_milliseconds(utp_callback_arguments *args);
 uint64 utp_default_get_microseconds(utp_callback_arguments *args);
+
+static inline bool utp_uses_default_microseconds(const utp_context *ctx) noexcept
+{
+	return ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds;
+}
+
+// Cached or held microsecond time when available without calling a custom clock callback.
+static inline std::optional<uint64> utp_cached_microseconds(const utp_context *ctx) noexcept
+{
+	if (utp_uses_default_microseconds(ctx)) return ctx->current_us;
+	if (ctx->time_held) return ctx->last_time_us;
+	return std::nullopt;
+}
 
 // Cache the time for the whole API call. A callback may call into another socket, and every socket
 // shares current_ms: it holds the context's time, so the clocks get no socket here.
 // Only the default microsecond clock is cached; a custom one is read where it is used.
 static inline void utp_update_clock(utp_context *ctx)
 {
-	if (ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds) {
+	if (utp_uses_default_microseconds(ctx)) {
 		ctx->current_us = utp_call_get_microseconds(ctx, NULL);
 		// The default millisecond clock is the microsecond clock / 1000.
 		if (ctx->callbacks[UTP_GET_MILLISECONDS] == &utp_default_get_milliseconds) {
@@ -48,8 +62,8 @@ static inline void utp_update_clock(utp_context *ctx)
 
 static inline uint64 utp_socket_microseconds(utp_context *ctx, utp_socket *socket)
 {
-	return ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds
-		? ctx->current_us : utp_call_get_microseconds(ctx, socket);
+	if (const auto cached = utp_cached_microseconds(ctx)) return *cached;
+	return utp_call_get_microseconds(ctx, socket);
 }
 
 #endif //__UTP_CLOCK_H__

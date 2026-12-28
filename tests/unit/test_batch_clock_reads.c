@@ -191,12 +191,22 @@ static void check_callback_then_send(void)
 
 	utp_set_callback(c.ctx, UTP_ON_ACCEPT, on_slow_callback);
 	struct test_peer const other = test_other_port(c.peer);
-	struct test_pkt const syn = test_pkt(TEST_ST_SYN, 0x2000, 300, 0);
+	struct test_pkt syn = test_pkt(TEST_ST_SYN, 0x2000, 300, 0);
+	// Non-zero timestamp before acked_at so the SYN-ACK reports a real arrival delay.
+	uint32 const syn_offset = acked_at == 7000 ? 7001 : 7000;
+	syn.tv_usec = acked_at - syn_offset;
 	test_receive_pkt(c.ctx, &other, &syn);
 	uint32 const accepted_at = packet_timestamp(test_sent);
+	uint32 const syn_delay = test_be32(test_sent + 8);
+	uint32 const arrived_at = syn.tv_usec + syn_delay;
 	test_expect(test_ack_of(test_sent) == 300 && accepted_at - acked_at >= pause_us,
 		"the SYN-ACK after a slow accept is stamped after it (%u us later)",
 		(unsigned)(accepted_at - acked_at));
+	test_expect(syn_delay >= syn_offset
+		&& (uint32)(arrived_at - acked_at) < accepted_at - acked_at
+		&& (uint32)(accepted_at - arrived_at) >= pause_us,
+		"the SYN-ACK's delay skips the slow accept (delay %u us, hold %u us)",
+		(unsigned)syn_delay, (unsigned)(accepted_at - arrived_at));
 	utp_destroy(c.ctx);
 }
 

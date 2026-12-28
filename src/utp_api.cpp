@@ -74,6 +74,7 @@ struct_utp_context::struct_utp_context()
 	, last_time_us(0)
 	, floor_ms(false)
 	, floor_us(false)
+	, us_clock_gen(0)
 	, last_utp_socket(NULL)
 	, log_normal(false)
 	, log_mtu(false)
@@ -136,6 +137,7 @@ void utp_set_callback(utp_context *ctx, int callback_name, utp_callback_t *proc)
 		} else {
 			ctx->last_time_us = 0;
 			ctx->floor_us = false;
+			++ctx->us_clock_gen;
 		}
 	}
 }

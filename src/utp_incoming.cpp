@@ -269,8 +269,6 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		, flagnames[pk_flags], pk_seq_nr, pk_ack_nr, statenames[conn->state]
 		, uint64(pf1->tv_usec), (uint32)(pf1->reply_micro));
 
-	// mark receipt time
-	uint64 time = received_us ? received_us : utp_socket_microseconds(conn->ctx, conn);
 	// The clock never reads earlier than an arrival it was given (a time held before the packet
 	// arrived, a receive timestamp ahead of the clock), as utp_context_set_time() raises a time
 	// earlier than one already used: else the ACK would be stamped before the packet it answers
@@ -366,6 +364,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		conn->schedule_ack();
 		return 0;
 	}
+
+	// After the early returns so SYNs and dropped packets skip custom clock callbacks.
+	const uint64 time = received_us ? received_us : utp_socket_microseconds(conn->ctx, conn);
 
 	const AckCount count = count_acked(conn, pf1, pk_ack_nr, selack_ptr, time);
 	const int acks = count.acks;

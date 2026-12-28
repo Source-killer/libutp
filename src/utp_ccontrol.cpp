@@ -456,14 +456,11 @@ static void update_average_delay(UTPSocket *conn, const uint32 actual_delay)
 uint32 update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const uint64 time,
 	const int64 min_rtt)
 {
-	uint64 p = pf1->tv_usec;
-
 	conn->last_measured_delay = conn->ctx->current_ms;
 
 	// get delay in both directions
 	// record the delay to report back
-	const uint32 their_delay = (uint32)(p == 0 ? 0 : time - p);
-	conn->reply_micro = their_delay;
+	const uint32 their_delay = set_reply_micro(conn, pf1->tv_usec, time);
 	uint32 prev_delay_base = conn->their_hist.delay_base;
 	if (their_delay != 0) conn->their_hist.add_sample(their_delay, conn->ctx->current_ms);
 
