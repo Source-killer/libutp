@@ -170,8 +170,11 @@ void UTPSocket::mtu_search_update()
 		// searching
 		mtu.last = mtu.floor;
 		mtu_log("DONE");
-		mtu.ceiling = mtu.floor;
-		mtu.discover_time = ctx->current_ms + MTU_SEARCH_RESTART_MS;
+		if (mtu.floor < mtu.ceiling) {
+			mtu.ceiling = mtu.floor;
+			mtu.ceiling_source = MtuSearch::CEILING_SEARCH;
+		}
+		mtu.grid_search = false;
 		return;
 	}
 	uint32_t const grid = common != 0 ? 0 : mtu_grid_size(lo, mtu.ceiling);
@@ -213,14 +216,15 @@ bool UTPSocket::mtu_timeout()
 	// go out with UTP_UDP_FRAGMENT and say nothing. A probe counts at
 	// its packet's size: send_packet() pads a copy. Search again from
 	// the family floor. Lost ACKs, or an outage, time out on a path
-	// that still carries the old floor: probe that size first. A
-	// ceiling an ICMP report gave still holds.
+	// that still carries the old floor: probe that size first. The
+	// ceiling stays: a search that had ended then ends at that probe's
+	// ACK, with no probes of the sizes it ruled out.
 	if (retransmit_count == MTU_BLACK_HOLE_TIMEOUTS - 1
 		&& first->length > mtu_family_floor() && first->length <= mtu.floor) {
 		mtu_log("BLACK-HOLE");
 		uint32_t const lost_floor = mtu.floor;
 		mtu.floor = mtu_family_floor();
-		mtu_reset(mtu.ceiling_reported ? mtu.ceiling : UINT32_MAX, lost_floor);
+		mtu_reset(lost_floor);
 	}
 	return ignore_loss;
 }
@@ -284,8 +288,10 @@ void UTPSocket::mtu_probe_lost()
 		mtu.probe = NULL;
 		return;
 	}
-	bool const lost_ceiling = mtu.probe_losses_size == mtu.ceiling && mtu.ceiling - mtu.floor > MTU_SEARCH_DONE_GAP;
-	if (lost_ceiling && !mtu.ceiling_reported) {
+	mtu_postpone_reset();
+	bool const lost_ceiling = mtu.probe_losses_size == mtu.ceiling
+		&& mtu.ceiling - mtu.floor > MTU_SEARCH_DONE_GAP;
+	if (lost_ceiling && mtu.ceiling_source == MtuSearch::CEILING_HOST) {
 		// With no common size below, binary search, and try the ceiling
 		// again at the end (mtu_search_update()). Not from a floor an earlier
 		// search found: that search ended there.
@@ -306,10 +312,11 @@ void UTPSocket::mtu_probe_lost()
 	}
 	// A reported ceiling lost with no common size below: search the grid,
 	// as below a host ceiling lost at its first try
-	if (lost_ceiling && mtu_no_common_size_above(mtu.floor))
+	if (lost_ceiling && mtu.ceiling_source == MtuSearch::CEILING_REPORTED
+		&& mtu_no_common_size_above(mtu.floor))
 		mtu.grid_search = true;
 	mtu.ceiling = mtu.probe_losses_size - 1;
-	mtu.ceiling_reported = false;
+	mtu.ceiling_source = MtuSearch::CEILING_SEARCH;
 	// just below a lost size, the ceiling is worth a probe only as a common size
 	mtu.ceiling_probed = mtu_common_size(mtu.ceiling, mtu.ceiling + 1, false) == 0;
 	mtu_search_update();
@@ -345,7 +352,10 @@ void UTPSocket::mtu_probe_acked(const OutgoingPacket *pkt, const uint16_t seq,
 	if (pkt == mtu.probe) mtu.probe = NULL;
 	if (arrived > mtu.floor) {
 		mtu.floor = arrived;
-		mtu.ceiling = std::max(mtu.ceiling, mtu.floor);
+		if (mtu.floor > mtu.ceiling) {
+			mtu.ceiling = mtu.floor;
+			mtu.ceiling_source = MtuSearch::CEILING_SEARCH;
+		}
 		mtu_search_update();
 		// One packet of the new size must fit: with nothing in flight, no ACK would grow the window.
 		// RFC 8899, section 3, forbids a raise in bytes, but LEDBAT's minimum window is a number
@@ -402,10 +412,10 @@ uint32_t UTPSocket::mtu_grid_size(uint32_t lo, uint32_t hi) const
 // Probe the ceiling first; lost, the search goes on below it
 // (mtu_probe_lost()). With no common size above `grid_floor` it goes over the
 // grid, also when a probe made smaller to fit the window is lost in place of
-// the ceiling's. `reported`: the ceiling is an ICMP report's.
-void UTPSocket::mtu_search_from_ceiling(uint32_t grid_floor, bool reported)
+// the ceiling's. `source`: where the ceiling came from.
+void UTPSocket::mtu_search_from_ceiling(uint32_t grid_floor, MtuSearch::CeilingSource source)
 {
-	mtu.ceiling_reported = reported;
+	mtu.ceiling_source = source;
 	mtu.ceiling_probed = false;
 	mtu.grid_search = mtu_no_common_size_above(grid_floor);
 	mtu_search_update();
@@ -415,6 +425,13 @@ void UTPSocket::mtu_search_from_ceiling(uint32_t grid_floor, bool reported)
 void UTPSocket::mtu_log(const char *tag)
 {
 	log(UTP_LOG_MTU, "MTU [%s] floor:%d ceiling:%d current:%d", tag, mtu.floor, mtu.ceiling, mtu.last);
+}
+
+void UTPSocket::mtu_postpone_reset() noexcept
+{
+	uint64_t const due = ctx->current_ms + MTU_SEARCH_RESTART_MS;
+	// 0 is the "never started" sentinel in mtu_reset_due() and icmp_too_big()
+	mtu.discover_time = due != 0 ? due : UINT64_MAX;
 }
 
 // An ICMP report: the packet `quoted_seq` was too big for a hop that takes
@@ -439,53 +456,70 @@ void UTPSocket::mtu_too_big(uint16_t quoted_seq, uint32_t reported)
 	}
 
 	if (about_probe) mtu_probe_mark_lost();
-	if (reported >= mtu.ceiling) {
-		// A late report about an earlier probe, or one about a packet the
-		// ceiling already allows: nothing to learn (RFC 8899, section 4.6.2).
-		// Acting on it would cancel the probe in flight, forget its losses and
-		// move the next probe to the ceiling.
-	} else if (reported != 0) {
-		mtu.ceiling = reported;
-		// every packet is mtu.floor bytes: a route narrower than it must lower it
-		mtu.floor = std::min(mtu.floor, mtu.ceiling);
-		// The floor may be lower than the report: there might be more
-		// segments with smaller MTUs after the one that sent it. But test
-		// the reported size first.
-		mtu_search_from_ceiling(mtu.floor, true);
-	} else {
-		// Otherwise, binary search. We can't trust the next hop mtu, and
-		// unless the report quotes the probe we don't know what size the
-		// packet that failed was. It seems reasonably conservative to just
-		// lower the ceiling: below the probe, which was too big, or else
-		// below the ceiling. This should not happen on working networks anyway.
-		mtu.ceiling = (mtu.floor + too_big) / 2;
-		// a guess, not a probed size: no cutoff at it
-		mtu.ceiling_probed = mtu.ceiling_reported = false;
-		mtu.grid_search = true;
-		mtu_search_update();
+	// A report at or above the ceiling teaches nothing (RFC 8899, section
+	// 4.6.2), and a sizeless report on a finished search lowers nothing:
+	// leave the probe, its losses, and the ceiling state alone.
+	uint32_t const next_ceiling = reported != 0 ? reported : (mtu.floor + too_big) / 2;
+	if (next_ceiling < mtu.ceiling) {
+		mtu.ceiling = next_ceiling;
+		// A lower ceiling puts off the periodic search: no try at a larger
+		// size soon after a Packet Too Big (RFC 1191, section 6.3)
+		mtu_postpone_reset();
+		if (reported != 0) {
+			// every packet is mtu.floor bytes: a route narrower than it must lower it
+			mtu.floor = std::min(mtu.floor, mtu.ceiling);
+			// The floor may be lower than the report: there might be more
+			// segments with smaller MTUs after the one that sent it. But test
+			// the reported size first.
+			mtu_search_from_ceiling(mtu.floor, MtuSearch::CEILING_REPORTED);
+		} else {
+			// No valid next-hop MTU: `next_ceiling` above halved
+			// [floor, too_big]. A guess, not a probed size: no cutoff at it.
+			mtu.ceiling_probed = false;
+			mtu.ceiling_source = MtuSearch::CEILING_SEARCH;
+			mtu.grid_search = true;
+			mtu_search_update();
+		}
 	}
 	mtu_log("ICMP");
 }
 
-// `max_ceiling`: a ceiling an earlier ICMP report gave
 // `first_probe`: the size to probe first, unless the ceiling is below it
-void UTPSocket::mtu_reset(uint32_t max_ceiling, uint32_t first_probe)
+void UTPSocket::mtu_reset(uint32_t first_probe)
 {
+	// Only the periodic search raises the ceiling back to the host's MTU; a
+	// false black hole must not postpone it (a real one does when its probes
+	// fail in mtu_probe_lost()).
+	bool const periodic = mtu_reset_due();
+	if (periodic) mtu_postpone_reset();
 	// The callback's value is unchecked, and 0 when UTP_GET_UDP_MTU is unset.
 	// With no room for payload after the header, get_packet_size() would be 0
 	// or wrap around
 	uint32_t udp_mtu = get_udp_mtu();
 	if (udp_mtu <= get_header_size()) udp_mtu = mtu_family_floor();
-	mtu.ceiling = std::min(udp_mtu, max_ceiling);
-	// Keep the size the last search confirmed, so packets stay that size and
-	// the search probes only above it, unless the host's MTU for this route
-	// is now smaller.
-	mtu.floor = std::min<uint32_t>(mtu.floor ? mtu.floor : mtu_family_floor(), mtu.ceiling);
-	// The ceiling is the host's or the route's MTU, which is often the
-	// path's: probe it first, and the search may end at the first ACK. A
-	// reported ceiling the host's MTU does not lower is still the report's.
-	mtu_search_from_ceiling(mtu_family_floor(), mtu.ceiling == max_ceiling);
+	if (periodic || udp_mtu < mtu.ceiling) {
+		mtu.ceiling = udp_mtu;
+		// Keep the size the last search confirmed, so packets stay that size
+		// and the search probes only above it, unless the ceiling is smaller.
+		mtu.floor = std::min(mtu.floor, mtu.ceiling);
+		// A host or route ceiling is often the path's MTU: probe it first
+		// unless `first_probe` is smaller, and the search may end at its ACK.
+		mtu_search_from_ceiling(mtu_family_floor(), MtuSearch::CEILING_HOST);
+	} else {
+		// Kept ceiling across a black hole: keep ceiling_source and (while the
+		// search is still open above first_probe) ceiling_probed and
+		// grid_search. After a finished search, allow probing the old floor
+		// once; search the grid if no common size lies below a host/reported
+		// ceiling, or at or below a search-derived one.
+		if (first_probe >= mtu.ceiling) {
+			uint32_t const hi = mtu.ceiling
+				+ (mtu.ceiling_source == MtuSearch::CEILING_SEARCH ? 1 : 0);
+			mtu.ceiling_probed = false;
+			mtu.grid_search = mtu_common_size(
+				mtu_family_floor() + PROBE_PADDING_MIN, hi, false) == 0;
+		}
+		mtu_search_update();
+	}
 	mtu.last = std::min(first_probe, mtu.ceiling);
 	mtu_log("RESET");
-	mtu.discover_time = ctx->current_ms + MTU_SEARCH_RESTART_MS;
 }
