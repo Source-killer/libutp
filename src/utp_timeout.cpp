@@ -86,7 +86,7 @@ void UTPSocket::send_tail_loss_probe()
 	if (cur_window_packets > 0 && !probe_sent && !timeout_resent && got_rtt && state != CS_FIN_SENT
 		&& max_window_user > 0 && (mtu.probe == NULL || outbuf.get(oldest) != mtu.probe)
 		&& (rto_due || (int)(ctx->current_ms - last_acked) >= (int)probe_timeout)) {
-		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(oldest);
+		OutgoingPacket *pkt = outbuf.get(oldest);
 		if (pkt != NULL && pkt->transmissions > 0 && !pkt->need_resend
 			&& (rto_due || utp_socket_microseconds(ctx, this) - pkt->time_sent >= uint64(probe_timeout) * 1000U)) {
 			const uint64 lost_send_nr = pkt->send_nr;
@@ -134,7 +134,7 @@ bool UTPSocket::retransmit_on_timeout()
 	// every packet should be considered lost
 	flush_from = seq_nr - cur_window_packets;
 	for (int i = 0; i < cur_window_packets; ++i) {
-		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
+		OutgoingPacket *pkt = outbuf.get(seq_nr - i - 1);
 		if (pkt == 0 || pkt->transmissions == 0 || pkt->need_resend) continue;
 		pkt->need_resend = true;
 		assert(cur_window >= pkt->payload + pkt->padding);
@@ -145,7 +145,7 @@ bool UTPSocket::retransmit_on_timeout()
 	// the RTO resends the oldest packet below: a later timeout of it is a repeat. Not when
 	// it sends it for the first time: no copy of it was in flight, so the RTO set no ssthresh.
 	if (!ignore_loss && cur_window_packets > 0) {
-		OutgoingPacket *const resent = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
+		OutgoingPacket *const resent = outbuf.get(seq_nr - cur_window_packets);
 		if (resent->transmissions > 0)
 			resent->timed_out = true;
 	}
@@ -161,7 +161,7 @@ bool UTPSocket::retransmit_on_timeout()
 			, seq_nr - cur_window_packets, retransmit_timeout
 			, (uint)max_window, int(cur_window_packets));
 
-		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
+		OutgoingPacket *pkt = outbuf.get(seq_nr - cur_window_packets);
 		assert(pkt);
 
 		// Re-send the packet.

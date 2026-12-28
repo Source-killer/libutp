@@ -52,7 +52,7 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 		OutgoingPacket *pkt = NULL;
 
 		if (cur_window_packets > 0) {
-			pkt = (OutgoingPacket*)outbuf.get(seq_nr - 1);
+			pkt = outbuf.get(seq_nr - 1);
 		}
 
 		const size_t header_size = get_header_size();
@@ -193,7 +193,7 @@ uint64 utp_write_ref_acked(utp_socket *conn)
 	// bytes. While libutp handles an ACK (in a UTP_LOG callback, say), the window can still start
 	// with packets the ACK freed: their bytes are acked.
 	for (uint16 i = conn->cur_window_packets; i > 0; i--) {
-		const OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - i);
+		const OutgoingPacket *pkt = conn->outbuf.get(conn->seq_nr - i);
 		if (pkt != NULL) return pkt->offset;
 	}
 	return conn->write_offset;
@@ -229,7 +229,7 @@ int utp_write_ref_copy(utp_socket *conn, const struct utp_iovec *iovec, size_t n
 	// Every packet from the oldest in the window to the newest written; ACKed ones are NULL.
 	for (uint16 i = 0; i < conn->cur_window_packets; i++) {
 		const uint16 seq = (conn->seq_nr - conn->cur_window_packets + i) & ACK_NR_MASK;
-		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(seq);
+		OutgoingPacket *pkt = conn->outbuf.get(seq);
 		if (pkt == NULL || !pkt->by_ref) continue;
 
 		const size_t header_size = pkt->length - pkt->payload;

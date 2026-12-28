@@ -54,7 +54,7 @@ uint UTPSocket::sent_after_past_sack(const uint64 after_send_nr, const int repor
 	const uint16 oldest = (seq_nr - cur_window_packets) & ACK_NR_MASK;
 	uint count = 0;
 	for (int i = 1 + reported_bits; i < cur_window_packets; ++i) {
-		const OutgoingPacket *const pkt = (const OutgoingPacket*)outbuf.get(oldest + i);
+		const OutgoingPacket *const pkt = outbuf.get(oldest + i);
 		if (pkt != NULL && pkt->transmissions > 0 && pkt->send_nr > after_send_nr) {
 			if (++count >= DUPLICATE_ACKS_BEFORE_RESEND)
 				break;
@@ -77,7 +77,7 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 	// A selective ACK without the oldest packet: it is missing
 	if (!oldest_acked) return;
 
-	const OutgoingPacket *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
+	const OutgoingPacket *oldest = outbuf.get(seq_nr - cur_window_packets);
 	if (oldest == NULL || oldest->transmissions < 2)
 		return;
 
@@ -95,7 +95,7 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 	_stats.loss_cut_bytes = undo_loss_cut_bytes;
 	loss_cut_send_nr = undo_loss_cut_send_nr;
 	for (int i = 0; i < cur_window_packets; ++i) {
-		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
+		OutgoingPacket *pkt = outbuf.get(seq_nr - i - 1);
 		if (pkt == NULL || !pkt->need_resend) continue;
 		pkt->need_resend = false;
 		cur_window += pkt->payload;
@@ -108,7 +108,7 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
 // 2: the packet has not been sent yet
 int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_time, const uint32 peer_reply_micro, DelayCredit& credit)
 {
-	OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq);
+	OutgoingPacket *pkt = outbuf.get(seq);
 
 	// the packet has already been acked (or not sent)
 	if (pkt == NULL) {
@@ -236,7 +236,7 @@ size_t UTPSocket::selective_ack_bytes(const uint base, const byte *const mask, c
 			continue;
 
 		// Ignore packets we haven't sent yet or packets that have already been acked.
-		const OutgoingPacket *const pkt = (const OutgoingPacket*)outbuf.get(v);
+		const OutgoingPacket *const pkt = outbuf.get(v);
 		if (!pkt || pkt->transmissions == 0)
 			continue;
 
@@ -288,7 +288,7 @@ void UTPSocket::resend_lost_packets(const uint16 reported_end, const uint64 cut_
 	int lost = 0;
 	uint16 first_lost = 0;
 	for (int i = 0; i < n; ++i) {
-		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(oldest + i);
+		OutgoingPacket *pkt = outbuf.get(oldest + i);
 		if (pkt == NULL)
 			continue; // acked
 		if (pkt->need_resend) {
@@ -324,7 +324,7 @@ void UTPSocket::resend_lost_packets(const uint16 reported_end, const uint64 cut_
 
 	// The first lost packet goes at once, whatever the window, as TCP's fast retransmit does
 	// (RFC 5681, 3.2): lost packets the ACK does not report on may still fill the window.
-	send_packet((OutgoingPacket*)outbuf.get(first_lost));
+	send_packet(outbuf.get(first_lost));
 	skip_fast_resend_past(first_lost);
 	// flush_packets() resends the rest once the window has room. The packets before
 	// flush_from were sent and need nothing: start it at the first lost one. A flush_from
@@ -348,7 +348,7 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 	uint64 past_empty_sack = 0;
 	if (((base - oldest) & ACK_NR_MASK) == 1 && sack_is_empty(mask, len)) {
 		for (int i = 1 + reported_bits; i < cur_window_packets; ++i) {
-			const OutgoingPacket *const pkt = (const OutgoingPacket*)outbuf.get(oldest + i);
+			const OutgoingPacket *const pkt = outbuf.get(oldest + i);
 			if (pkt != NULL && pkt->transmissions > 0)
 				past_empty_sack = std::max(past_empty_sack, pkt->send_nr);
 		}
@@ -393,7 +393,7 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 
 		// ignore bits that represents packets we haven't sent yet
 		// or packets that have already been acked
-		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(v);
+		OutgoingPacket *pkt = outbuf.get(v);
 		if (bit_set && (!pkt || pkt->transmissions > 0))
 			seen_acked = true;
 		if (!pkt || pkt->transmissions == 0) {
@@ -460,7 +460,7 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 	while (nr > 0) {
 		// base + bits above can pass 65535: compare seq_nrs masked
 		uint v = resends[--nr] & ACK_NR_MASK;
-		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(v);
+		OutgoingPacket *pkt = outbuf.get(v);
 
 		// this may be an old (re-ordered) packet, and some of the
 		// packets in here may have been acked already. In which
