@@ -383,7 +383,8 @@ OptionSpec const options[] = {
     { "--udp-mtu", "N", Scope::Any, nullptr, "what UTP_GET_UDP_MTU returns (default: libutp's own; see utp.h)",
       // over the 20-byte uTP header, up to a 9216-byte jumbo frame's payload
       INT(21, 9188, o.udp_mtu = static_cast<uint64_t>(v)) },
-    { "--log-mtu", nullptr, Scope::Any, nullptr, "print libutp's MTU search lines to stderr, prefixed snd/rcv",
+    { "--log-mtu", nullptr, Scope::Any, nullptr,
+      "print libutp's MTU search lines to stderr, prefixed with the wall-clock time and snd/rcv",
       FLAG(o.log_mtu = true) },
     { "--hold-time", nullptr, Scope::Any, nullptr,
       "one clock reading per drain, through utp_context_hold_time() (a libutp that has it)",
@@ -877,7 +878,10 @@ uint64_t on_error(utp_callback_arguments* a)
 
 uint64_t on_log(utp_callback_arguments* a)
 {
-    std::fprintf(stderr, "%s %s\n", peer_of(a->context).tag, reinterpret_cast<char const*>(a->buf));
+    timespec ts{};
+    clock_gettime(CLOCK_REALTIME, &ts); // to match the lines with a packet capture
+    std::fprintf(stderr, "%lld.%06ld %s %s\n", static_cast<long long>(ts.tv_sec), ts.tv_nsec / 1000,
+                 peer_of(a->context).tag, reinterpret_cast<char const*>(a->buf));
     return 0;
 }
 
