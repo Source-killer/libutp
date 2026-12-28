@@ -22,6 +22,7 @@
  * THE SOFTWARE.
  */
 
+#include <assert.h>
 #include <algorithm>
 
 #include "utp_callbacks.h"
@@ -155,9 +156,10 @@ uint64 utp_clock_floor(uint64 now, uint64 *last, bool *floor)
 	return now;
 }
 
+// Callers in utp_clock.h handle time_held before invoking the clock callbacks.
 uint64 utp_call_get_milliseconds(utp_context *ctx, utp_socket *socket)
 {
-	if (ctx->time_held) return ctx->last_time_ms;
+	assert(!ctx->time_held);
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_GET_MILLISECONDS]) return 0;
 	args.callback_type = UTP_GET_MILLISECONDS;
@@ -168,7 +170,7 @@ uint64 utp_call_get_milliseconds(utp_context *ctx, utp_socket *socket)
 
 uint64 utp_call_get_microseconds(utp_context *ctx, utp_socket *socket)
 {
-	if (ctx->time_held) return ctx->last_time_us;
+	assert(!ctx->time_held);
 	utp_callback_arguments args;
 	if (!ctx->callbacks[UTP_GET_MICROSECONDS]) return 0;
 	args.callback_type = UTP_GET_MICROSECONDS;
