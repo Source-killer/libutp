@@ -565,7 +565,8 @@ double ms(std::chrono::nanoseconds d)
 
 #define UTP_BENCH_API(F) \
     F(init) F(context_set_option) F(set_callback) F(process_udp) F(process_icmp_fragmentation) \
-    F(issue_deferred_acks) F(check_timeouts) F(read_drained) F(write) F(get_delays) F(create_socket) F(connect)
+    F(issue_deferred_acks) F(check_timeouts) F(read_drained) F(write) F(get_delays) F(get_stats) \
+    F(create_socket) F(connect)
 
 struct UtpApi
 {
@@ -1384,6 +1385,19 @@ uint64_t udp_rcvbuf_errors(std::FILE* f)
     return errors;
 }
 
+// The MTU search's floor; 0 from a libutp whose utp_socket_stats has no mtu_guess.
+template<class Stats>
+auto mtu_floor(Stats const* stats, int) -> decltype(stats->mtu_guess)
+{
+    return stats != nullptr ? stats->mtu_guess : 0;
+}
+
+template<class Stats>
+uint32_t mtu_floor(Stats const*, long)
+{
+    return 0;
+}
+
 // Ends the process on a failed system call. Not std::exit(), for the reason in on_error().
 [[noreturn]] void die(char const* what)
 {
@@ -1479,6 +1493,7 @@ public:
 
     void send(Peer& from, utp_callback_arguments const* a) override
     {
+        end_[from.side].max_datagram = std::max(end_[from.side].max_datagram, a->len);
         if ((a->flags & (UTP_UDP_DONTFRAG | Fragment)) != 0)
         {
             // As utp.h asks: an MTU probe goes out whole, never fragmented here, and a datagram
@@ -1637,7 +1652,9 @@ public:
 
     void print_stats() const override
     {
-        std::printf(" rcvbuf_kib %d", rcvbuf_kib_);
+        std::printf(" rcvbuf_kib %d max_datagram %zu mtu_floor %u", rcvbuf_kib_,
+                    end_[0].max_datagram,
+                    static_cast<unsigned>(mtu_floor(sender.api.get_stats(send_sock), 0)));
         if (opt.icmp)
         {
             std::printf(" icmp %llu", static_cast<unsigned long long>(end_[0].icmp));
@@ -1671,6 +1688,7 @@ private:
         size_t n_copies = 0;
         size_t n_kept = 0; // refs into libutp's buffers: send before libutp may free them
         uint64_t icmp = 0; // --icmp: errors handed to libutp
+        size_t max_datagram = 0; // the largest datagram sent
         uint64_t zc_queued = 0;
         uint64_t zc_copied = 0;
     };
