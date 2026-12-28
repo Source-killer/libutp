@@ -20,6 +20,10 @@
  * THE SOFTWARE.
  */
 
+// for rand_s(), before <stdlib.h>
+#if defined(WIN32) && !defined(_CRT_RAND_S)
+	#define _CRT_RAND_S
+#endif
 #include <stdlib.h>
 #include <assert.h>
 #include <algorithm>
@@ -50,6 +54,30 @@
 	#include <net/route.h>		// rt_msghdr, RTM_GET
 	#include <sys/ioctl.h>		// SIOCGIFMTU
 	#include <sys/time.h>		// timeval
+	#include <atomic>
+	#include <chrono>
+#endif
+
+// Guard arc4random() by each platform's <stdlib.h> visibility macro so strict POSIX flags
+// (e.g. -D_POSIX_C_SOURCE) fall back cleanly. Linux uses getrandom() across glibc 2.25+,
+// musl, and uClibc-ng.
+#if defined(WIN32)
+	#define UTP_RANDOM_WIN32 1
+#elif (defined(__APPLE__) && defined(__DARWIN_C_LEVEL) && defined(__DARWIN_C_FULL) \
+		&& __DARWIN_C_LEVEL >= __DARWIN_C_FULL) \
+	|| ((defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)) \
+		&& defined(__BSD_VISIBLE) && __BSD_VISIBLE) \
+	|| (defined(__NetBSD__) && defined(_NETBSD_SOURCE)) \
+	|| defined(__ANDROID__)
+	#define UTP_RANDOM_ARC4RANDOM 1
+#elif defined(__linux__) && __has_include(<sys/random.h>)
+	#define UTP_RANDOM_GETRANDOM 1
+	#include <errno.h>
+	#include <sys/random.h>
+#endif
+
+#if !defined(UTP_RANDOM_ARC4RANDOM)
+	#include <stdint.h>
 	#include <atomic>
 	#include <chrono>
 #endif
@@ -233,5 +261,35 @@ uint64 utp_default_get_udp_overhead(utp_callback_arguments *args) {
 }
 
 uint64 utp_default_get_random(utp_callback_arguments * /*args*/) {
-	return rand();
+#if defined(UTP_RANDOM_ARC4RANDOM)
+	return arc4random();
+#else
+#if defined(UTP_RANDOM_WIN32)
+	unsigned int value;
+	if (rand_s(&value) == 0) return value;
+#elif defined(UTP_RANDOM_GETRANDOM)
+	// Fails with ENOSYS on a kernel without getrandom(), or EPERM under seccomp.
+	uint32 value;
+	ssize_t n;
+	do {
+		n = getrandom(&value, sizeof(value), 0);
+	} while (n < 0 && errno == EINTR);
+	if (n >= 0 && (size_t)n == sizeof(value)) return value;
+#endif
+	// Fallback when no OS source is available or the call fails: avoid rand(), whose global
+	// state races across threads and belongs to the application.
+	static std::atomic<uint32> fallback_seq;
+	uint64 const seq = fallback_seq.fetch_add(1, std::memory_order_relaxed);
+	// Signed-to-unsigned wrap and address-to-integer conversion are intentional for bit mixing.
+	uint64 x = (uint64)std::chrono::steady_clock::now().time_since_epoch().count();
+	x ^= (uint64)(uintptr_t)&fallback_seq;
+	// SplitMix64 (Steele et al. 2014) golden-ratio step and Mix13 finalizer.
+	uint64 const SPLITMIX_STEP = 0x9e3779b97f4a7c15ULL;
+	uint64 const SPLITMIX_MUL1 = 0xbf58476d1ce4e5b9ULL;
+	uint64 const SPLITMIX_MUL2 = 0x94d049bb133111ebULL;
+	x += seq * SPLITMIX_STEP;
+	x = (x ^ (x >> 30)) * SPLITMIX_MUL1;
+	x = (x ^ (x >> 27)) * SPLITMIX_MUL2;
+	return (x ^ (x >> 31)) & UINT32_MAX;
+#endif
 }

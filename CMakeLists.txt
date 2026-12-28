@@ -109,6 +109,7 @@ target_link_libraries(libutp
 
 target_compile_definitions(libutp
     PRIVATE
+        $<$<BOOL:${WIN32}>:_CRT_RAND_S>
         $<$<BOOL:${WIN32}>:_WINSOCK_DEPRECATED_NO_WARNINGS>
     PUBLIC
         $<$<BOOL:${LIBUTP_SHARED}>:UTP_DLL>
