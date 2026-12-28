@@ -428,9 +428,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	if (conn->cur_window_packets > 0 && !overtaken)
 		count_duplicate_ack(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, count, time);
 
-	// Judge the timeout only once the peer ACKs a new packet, while the oldest
-	// outgoing packet and its retransmission time are still available.
-	if (conn->timeout_undo_pending && newly_acked)
+	// Judge the timeout on the first ACK of any packet, before ack_sent_packets()
+	// and resend_losses() act on the timeout's window and need_resend flags.
+	if (newly_acked && conn->undo.pending)
 		conn->undo_spurious_timeout(oldest_acked, pf1->tv_usec, pf1->reply_micro);
 
 	UTP_DEBUG_LOG(conn->log, "acks:%d acked_bytes:%u seq_nr:%d cur_window:%u cur_window_packets:%u relative_seqnr:%u max_window:%u min_rtt:%u rtt:%u",

@@ -73,28 +73,25 @@ uint UTPSocket::sent_after_past_sack(const uint64 after_send_nr, const int repor
 // flight again, so they are not resent (the Eifel response, RFC 4015).
 void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint32 peer_reply_micro)
 {
-	timeout_undo_pending = false;
+	undo.pending = false;
 
 	// A selective ACK without the oldest packet: it is missing
 	if (!oldest_acked) return;
 
-	const OutgoingPacket *oldest = oldest_packet();
-	if (oldest == NULL || oldest->transmissions < 2)
-		return;
-
 	// Without a timestamp, no undo.
 	if (!has_timestamps(peer_time, peer_reply_micro)
-		|| echoes_send_since(undo_first_resend, peer_time, peer_reply_micro))
+		|| echoes_send_since(undo.first_resend, peer_time, peer_reply_micro))
 		return;
 
-	log(UTP_LOG_NORMAL, "Spurious timeout. max_window:%u timeout_window:%u", (uint)undo_max_window, (uint)max_window);
+	log(UTP_LOG_NORMAL, "Spurious timeout. max_window:%u timeout_window:%u",
+		(uint)undo.max_window, (uint)max_window);
 	// Take back the timeout's cut, and any cut since
-	max_window = undo_max_window;
-	slow_start = undo_slow_start;
-	ssthresh = undo_ssthresh;
-	_stats.loss_cuts = undo_loss_cuts;
-	_stats.loss_cut_bytes = undo_loss_cut_bytes;
-	loss_cut_send_nr = undo_loss_cut_send_nr;
+	max_window = undo.max_window;
+	slow_start = undo.slow_start;
+	ssthresh = undo.ssthresh;
+	_stats.loss_cuts = undo.loss_cuts;
+	_stats.loss_cut_bytes = undo.loss_cut_bytes;
+	loss_cut_send_nr = undo.loss_cut_send_nr;
 	for (int i = 0; i < cur_window_packets; ++i) {
 		OutgoingPacket *pkt = outbuf.get(seq_nr - i - 1);
 		if (pkt == NULL || !pkt->need_resend) continue;

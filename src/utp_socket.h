@@ -377,8 +377,6 @@ struct UTPSocket {
 	// A timeout has resent since the peer last acknowledged a packet (retransmit_count skips
 	// probe timeouts)
 	bool timeout_resent:1;
-	// A timeout shrank the window and the peer has acknowledged nothing since
-	bool timeout_undo_pending:1;
 	// The peer has sent a selective ACK: it adds one whenever it holds packets past a hole
 	bool peer_sent_sack:1;
 	// The peer has sent DATA or a FIN
@@ -574,15 +572,19 @@ struct UTPSocket {
 	uint64 inflight_peak_ms;
 
 	// The congestion state before the last timeout, restored if it proves spurious
-	size_t undo_max_window;
-	bool undo_slow_start;
-	size_t undo_ssthresh;
-	uint32 undo_loss_cuts;
-	uint64 undo_loss_cut_bytes;
-	uint64 undo_loss_cut_send_nr;
-	// When the oldest packet was resent before the timeout it judges, in microseconds. Later
-	// resends move its time_sent.
-	uint64 undo_first_resend;
+	struct UndoState {
+		size_t max_window = 0;
+		size_t ssthresh = 0;
+		uint64 loss_cut_bytes = 0;
+		uint64 loss_cut_send_nr = 0;
+		// When the oldest packet was resent before the timeout it judges, in microseconds.
+		// Later resends move its time_sent.
+		uint64 first_resend = 0;
+		uint32 loss_cuts = 0;
+		bool slow_start = false;
+		bool pending = false; // waiting for the first ACK to judge the timeout
+	};
+	UndoState undo;
 
 	void undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint32 peer_reply_micro);
 

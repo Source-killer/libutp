@@ -256,30 +256,33 @@ void UTPSocket::cut_window_on_timeout(const int packet_size)
 		// Not when a packet waits for a resend already: RACK or an earlier timeout
 		// found a loss, which an undo would take back.
 		if (first_timeout) {
-			undo_max_window = max_window;
-			undo_slow_start = slow_start;
-			undo_ssthresh = ssthresh;
-			undo_loss_cuts = _stats.loss_cuts;
-			undo_loss_cut_bytes = _stats.loss_cut_bytes;
-			undo_loss_cut_send_nr = loss_cut_send_nr;
-			bool loss_known = false;
-			for (int i = 0; i < cur_window_packets && !loss_known; ++i) {
-				const OutgoingPacket *pkt = outbuf.get(seq_nr - i - 1);
-				loss_known = pkt != NULL && pkt->need_resend;
+			// Judge only if it was resent once before (the tail loss probe, RACK, a
+			// selective ACK or an earlier timeout), which restarted the timeout, and
+			// measure from that resend: an ACK echoing an earlier copy answers the
+			// original. A probe lost for its size went out once more, unpadded, before
+			// any congestion resend. The peer echoes the last packet it took, not the one
+			// that filled the gap: measured from the timeout's own resend, a packet of
+			// ours reordered behind it would pass a real loss for a delay spike. Resent
+			// twice, the first resend's time is gone.
+			const uint first_sends = oldest_pkt->lost_for_size ? 2U : 1U;
+			bool pending = oldest_pkt->transmissions == first_sends + 1
+				&& !oldest_pkt->need_resend;
+			const uint16 oldest = oldest_seq();
+			for (int i = 1; i < cur_window_packets && pending; ++i) {
+				const OutgoingPacket *pkt = outbuf.get(oldest + i);
+				if (pkt == NULL) continue;
+				if (pkt->transmissions == 0) break;
+				pending = !pkt->need_resend;
 			}
-			timeout_undo_pending = !loss_known;
-			if (timeout_undo_pending) {
-				// Judge only if it was resent once before (the tail loss probe, RACK, a
-				// selective ACK or an earlier timeout), which restarted the timeout, and
-				// measure from that resend: an ACK echoing an earlier copy answers the
-				// original. A probe lost for its size went out once more, unpadded, before
-				// any congestion resend. The peer echoes the last packet it took, not the one
-				// that filled the gap: measured from the timeout's own resend, a packet of
-				// ours reordered behind it would pass a real loss for a delay spike. Resent
-				// twice, the first resend's time is gone.
-				const uint first_sends = oldest_pkt->lost_for_size ? 2U : 1U;
-				timeout_undo_pending = oldest_pkt->transmissions == first_sends + 1;
-				undo_first_resend = oldest_pkt->time_sent;
+			undo.pending = pending;
+			if (pending) {
+				undo.max_window = max_window;
+				undo.slow_start = slow_start;
+				undo.ssthresh = ssthresh;
+				undo.loss_cuts = _stats.loss_cuts;
+				undo.loss_cut_bytes = _stats.loss_cut_bytes;
+				undo.loss_cut_send_nr = loss_cut_send_nr;
+				undo.first_resend = oldest_pkt->time_sent;
 			}
 		}
 
