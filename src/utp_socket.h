@@ -54,11 +54,18 @@
 #define MIN_CLOSE_WAIT 4000
 #define MAX_CLOSE_WAIT 60000
 #define CUR_DELAY_SIZE 3
-// experiments suggest that a clock skew of 10 ms per 325 seconds
-// is not impossible. Reset delay_base every 13 minutes. The clock
-// skew is dealt with by observing the delay base in the other
-// direction, and adjusting our own upwards if the opposite direction
-// delay base keeps going down
+// Base delay is the lowest sample across DELAY_BASE_HISTORY one-minute slots; add_sample() steps
+// at most one slot per >1 minute gap when a sample arrives. A route change that adds more than
+// target_delay to our one-way delay reads as queue and holds max_window to at most two packets
+// (one after a timeout) until all slots turn over (about DELAY_BASE_HISTORY minutes of traffic,
+// or longer while idle).
+// BEP 29 keeps two minutes. Do not shorten the history alone: a queue held for as long as the
+// history raises the base delay, and the queue then grows past the target. rtt_hist
+// (shortest_rtt()) is also a DelayHist, so a standing queue would raise shortest_rtt() too.
+//
+// The history also limits error from clock drift: experiments suggest 10 ms per 325 seconds is
+// not impossible. Drift is also handled by watching the peer's base delay and shifting ours up
+// when theirs keeps falling.
 #define DELAY_BASE_HISTORY 13
 #define MAX_WINDOW_DECAY 100 // ms
 
@@ -198,8 +205,8 @@ struct DelayHist {
 		// progress at the exact same rate. They are assumed to be
 		// drifting, which causes the delay samples to contain
 		// a systematic error, either they are under-
-		// estimated or over-estimated. This is why we update the
-		// delay_base every two minutes, to adjust for this.
+		// estimated or over-estimated. So old samples leave the
+		// delay_base history.
 
 		// This means the values will keep drifting and eventually wrap.
 		// We can cross the wrapping boundry in two directions, either
@@ -276,7 +283,6 @@ struct DelayHist {
 			// it to the current sample, then update it
 			delay_base_hist[delay_base_idx] = sample;
 			delay_base = delay_base_hist[0];
-			// Assign the lowest delay in the last 2 minutes to delay_base
 			for (size_t i = 0; i < DELAY_BASE_HISTORY; i++) {
 				if (wrapping_compare_less(delay_base_hist[i], delay_base, TIMESTAMP_MASK))
 					delay_base = delay_base_hist[i];

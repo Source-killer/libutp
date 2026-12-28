@@ -164,6 +164,9 @@ enum {
 	UTP_RCVBUF,	// the receive window to advertise, less the bytes the application has not read;
 			// a window smaller than the peer's packets can stop the peer from sending for good
 	UTP_TARGET_DELAY,	// the queueing delay LEDBAT aims at, in us, at least 1; setting less returns -1
+				// Limit: a route change that adds more than this to outbound one-way delay
+				// holds the window to at most two packets for about 13 minutes of traffic
+				// (longer while idle, since base delay ages only on incoming samples).
 	UTP_ICMP_SOFT,		// socket only: while connecting, utp_process_icmp() takes no ICMP error as the end of the connection
 	UTP_WRITE_REF,	// socket only: 1 before the first stream byte makes the socket write by reference; see utp_write_ref()
 	UTP_NODELAY,	// socket only: 1 sends the end of a write, and utp_close()'s FIN, at once;
