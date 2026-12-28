@@ -21,8 +21,8 @@ A 16-bit number that identifies a socket in each packet. The two directions
 of one connection use two IDs that are one apart.
 
 **Half-open connection**:
-An accepted connection whose peer has not yet shown that it received the
-SYN-ACK.
+An accepted connection whose peer has not yet sent DATA, or a FIN with ack_nr
+one below the SYN-ACK's seq_nr; an ST_STATE does not end it.
 
 **RST info**:
 A record of a reset that the context sent in reply to a packet for no known
