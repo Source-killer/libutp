@@ -97,6 +97,7 @@ namespace
 using Clock = std::chrono::steady_clock;
 
 constexpr size_t Batch = 64; // datagrams per sendmmsg()/recvmmsg(), and segments per GSO message
+constexpr size_t PacketBuf = 2048; // the bytes of a datagram that is copied or batched
 constexpr size_t IpUdpHeaders = 20 + 8; // of the in-memory link, whose peers are IPv4
 
 // ---------------------------------------------------------------------------------------------------
@@ -357,7 +358,8 @@ OptionSpec const options[] = {
       "open each socket in this network namespace (/run/netns/a, /proc/PID/ns/net); needs CAP_SYS_ADMIN",
       [](Options& o, char const* a) { return split_pair(a, o.netns); } },
     { "--udp-mtu", "N", Scope::Any, nullptr, "what UTP_GET_UDP_MTU returns (default: libutp's own; see utp.h)",
-      INT(21, 2048, o.udp_mtu = static_cast<uint64_t>(v)) }, // over the 20-byte uTP header; 2048: the size of Packet::buf
+      // over the 20-byte uTP header, up to a 9216-byte jumbo frame's payload
+      INT(21, 9188, o.udp_mtu = static_cast<uint64_t>(v)) },
     { "--log-mtu", nullptr, Scope::Any, nullptr, "print libutp's MTU search lines to stderr, prefixed snd/rcv",
       FLAG(o.log_mtu = true) },
     { "--hold-time", nullptr, Scope::Any, nullptr,
@@ -471,6 +473,15 @@ bool parse(int argc, char** argv)
             return false;
         }
     }
+    // only a plain --udp sends a datagram without copying it into a Packet::buf
+    if (opt.udp_mtu > PacketBuf && (!opt.udp || opt.mmsg))
+    {
+        std::fprintf(stderr,
+                     "--udp-mtu over %zu needs --udp without --mmsg, --gso, --gro or "
+                     "--zerocopy-batch\n",
+                     PacketBuf);
+        return false;
+    }
     if (opt.write_chunk > (64 << 10) && opt.source_size == 0)
     {
         std::fprintf(stderr, "--write-kib: 1 to 64, more with --source-mib\n");
@@ -512,7 +523,7 @@ struct Packet
 {
     Clock::time_point deliver_at;
     size_t len;
-    std::array<unsigned char, 2048> buf;
+    std::array<unsigned char, PacketBuf> buf;
 };
 
 Clock::time_point run_start; // set before the peers open
@@ -1487,7 +1498,8 @@ public:
         if (opt.zerocopy)
         {
             e.refs.reserve(MaxQueued);
-            e.copies.reset(new std::array<unsigned char, 2048>[MaxQueued]); // not zeroed: each slot is written before it is sent
+            // not zeroed: each slot is written before it is sent
+            e.copies.reset(new std::array<unsigned char, PacketBuf>[MaxQueued]);
         }
     }
 
@@ -1684,7 +1696,8 @@ private:
         sockaddr_storage to = {}; // --mmsg: where the batch goes; not other->addr behind NAT
         std::vector<Packet> outbox; // --mmsg: copies of the datagrams to send
         std::vector<Ref> refs; // --zerocopy-batch: the datagrams to send
-        std::unique_ptr<std::array<unsigned char, 2048>[]> copies; // the ones libutp does not keep
+        // the ones libutp does not keep
+        std::unique_ptr<std::array<unsigned char, PacketBuf>[]> copies;
         size_t n_copies = 0;
         size_t n_kept = 0; // refs into libutp's buffers: send before libutp may free them
         uint64_t icmp = 0; // --icmp: errors handed to libutp
