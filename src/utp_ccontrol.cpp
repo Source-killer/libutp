@@ -35,6 +35,8 @@
 // An idle connection's window decays at a timeout only after this many ms without an ACK: the old
 // 1 s RTO floor, so a sender that pauses between bursts keeps its window as before MIN_RTO fell.
 #define MIN_IDLE_DECAY 1000
+// this is the minimum max_window value. It can never drop below this
+#define MIN_WINDOW_SIZE 10
 
 size_t UTPSocket::delay_decrease(const DelayCredit& credit, const double overshoot) noexcept
 {
@@ -226,6 +228,62 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 			current_delay_sum, current_delay_samples, average_delay_base,
 			uint64(last_maxed_out_window), int(opt_sndbuf), uint64(ctx->current_ms));
 	return delay_sample_ms;
+}
+
+// Test if we're ready to decay max_window
+// XXX this breaks when spaced by > INT_MAX/2, which is 49
+// days; the failure mode in that case is we do an extra decay
+// or fail to do one when we really shouldn't.
+static bool can_decay_win(const UTPSocket *conn, int64 msec) noexcept
+{
+	return (msec - conn->last_rwin_decay) >= MAX_WINDOW_DECAY;
+}
+
+// Halve the congestion window for the loss of a copy sent at `lost_send_nr`
+// under a window of `lost_window`, unless the window already answers for it.
+// `cut_send_nr` is the new cut boundary. If the window shrank since that copy
+// went out, cut only what is left to half of `lost_window`, and move the
+// boundary only past the copies that this answers for. A loss of a copy sent
+// before the last halving for loss began, or found less than MAX_WINDOW_DECAY
+// after that, takes no more than what is left of that halving. Never drop
+// below two full packets, RFC 6817's MIN_CWND (or MIN_WINDOW_SIZE): with one
+// in flight, no later packet's ACK can show its loss, and a window below one
+// could hold every new packet until a timeout.
+void UTPSocket::maybe_decay_win(const uint64 current_ms, const uint64 lost_send_nr,
+	const size_t lost_window, const uint64 cut_send_nr) noexcept
+{
+	if (window_answers(lost_send_nr, lost_window))
+		return;
+	const size_t before = max_window;
+	if (lost_send_nr > loss_halving_send_nr && can_decay_win(this, current_ms)) {
+		if (before >= lost_window)
+			loss_cut_send_nr = cut_send_nr;
+		loss_halving_send_nr = cut_send_nr;
+		loss_keep_ratio = 0.5;
+		last_rwin_decay = current_ms;
+	} else if (loss_keep_ratio >= 1) {
+		return;
+	}
+	const size_t floor = std::min(before, std::max<size_t>(2 * get_packet_size(), MIN_WINDOW_SIZE));
+	max_window = std::max({std::max(before, lost_window) / 2, size_t(before * loss_keep_ratio), floor});
+	if (max_window < before) {
+		if (loss_keep_ratio <= 0.5) // the first cut of this halving
+			++_stats.loss_cuts;
+		_stats.loss_cut_bytes += before - max_window;
+		for (int i = 0; i < cur_window_packets; ++i) {
+			OutgoingPacket *const pkt = outbuf.get(seq_nr - i - 1);
+			if (pkt == NULL)
+				continue;
+			if (pkt->send_nr > cut_send_nr) // this ACK resent it before the cut: count it as sent after
+				pkt->sent_window = uint32(max_window);
+			else if (pkt->sent_window / 2 >= max_window) // answered, even if the window grows again
+				loss_cut_send_nr = std::max(loss_cut_send_nr, pkt->send_nr);
+		}
+	}
+	loss_keep_ratio = before >= lost_window || max_window <= floor
+		? 1 : std::min(1.0, loss_keep_ratio * before / max_window);
+	slow_start = false;
+	ssthresh = max_window;
 }
 
 // The window cut of a timeout that is a loss of the path
