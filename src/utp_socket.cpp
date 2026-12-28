@@ -375,11 +375,11 @@ void UTPSocket::abort_connection(int err)
 			UTP_DEBUG_LOG(log, "abort in state %s, ignoring", statenames[state]);
 			return;
 
+		case CS_GOT_FIN:
 		case CS_DESTROY_DELAY:
 		case CS_FIN_SENT:
-			state = CS_DESTROY;
-			// as in check_timeouts(): with nothing of ours in flight, the
-			// connection was done
+			state = (state == CS_GOT_FIN) ? CS_RESET : CS_DESTROY;
+			// With nothing of ours in flight, the connection was done.
 			if (cur_window_packets == 0) return;
 			break;
 

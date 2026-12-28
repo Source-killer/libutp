@@ -202,9 +202,9 @@ void UTPSocket::send_window_probe()
 
 	const uint16 next_seq_nr = seq_nr;
 	send_ack();
-	// A callback of the ACK's may have queued a packet, for example a FIN, or ended the
-	// connection: no probe follows either.
-	if (seq_nr != next_seq_nr || state >= CS_RESET) return;
+	// A callback of the ACK's may have queued a packet, for example a FIN, entered close wait,
+	// or ended the connection: no probe follows.
+	if (seq_nr != next_seq_nr || in_close_wait() || state >= CS_RESET) return;
 
 	byte packet[sizeof(PacketFormatV1) + 1] = {};
 	PacketFormatV1 *const p1 = (PacketFormatV1*)packet;
@@ -303,11 +303,14 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	}
 
 	uint16 const pkt_seq_nr = p1->seq_nr;
+	if (in_close_wait())
+		extend_close_wait(retransmit_timeout);
 	// A resend of the oldest packet restarts the timeout, as in TCP (RFC 6298, 5.3): whatever
 	// resent it, its ACK has a round trip to come back. It also supersedes any pending tail
 	// loss probe for that packet.
 	if (pkt->transmissions > 0 && pkt_seq_nr == oldest_seq()) {
-		rto_timeout = ctx->current_ms + retransmit_timeout;
+		if (!in_close_wait())
+			rto_timeout = ctx->current_ms + retransmit_timeout;
 		probe_lost_send_nr = 0;
 		duplicate_ack = 0;
 	}

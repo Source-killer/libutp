@@ -72,12 +72,12 @@ static utp_context *connecting(const struct test_peer *peer, byte *syn)
 	return ctx;
 }
 
-// Send one byte on the open connection; its DATA header, unacked, goes to `pkt`.
+// Send one byte on the open connection; its DATA header, unacked, goes to `pkt` if non-NULL.
 static void in_flight(struct test_conn *c, byte *pkt)
 {
 	test_expect(utp_write(c->s, test_data, 1) == 1, "%s: one byte written", c->peer->name);
 	test_expect(test_type_of(test_sent) == TEST_ST_DATA, "%s: a DATA packet went out", c->peer->name);
-	memcpy(pkt, test_sent, TEST_HEADER);
+	if (pkt) memcpy(pkt, test_sent, TEST_HEADER);
 }
 
 // A DATA packet from the peer is read: the connection is still open.
@@ -273,22 +273,36 @@ static void check_hard_after_fin(const struct test_peer *peer)
 	memcpy(ack, test_sent, sizeof ack);
 	test_expect(new_api(c.ctx, peer, ack) == 1, "hard after FIN %s: recognised", peer->name);
 	test_expect(test_error == -1, "hard after FIN %s: error %d, want none", peer->name, test_error);
-	// ended: a RESET finds nothing left to end (check_reset_after_fin())
-	struct test_pkt const rst = test_conn_pkt(&c, TEST_ST_RESET, c.peer_seq);
-	test_receive_pkt(c.ctx, peer, &rst);
-	test_expect(test_error == -1, "hard after FIN %s: a RESET then reports %d, want none", peer->name, test_error);
+	// Ended (CS_RESET): close destroys at the next tick instead of waiting 4 s in CS_DESTROY_DELAY.
+	utp_close(c.s);
+	test_now_ms += 100;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_on_destroying == 1, "hard after FIN %s: destroyed at once on close",
+		peer->name);
 	utp_destroy(c.ctx);
 }
 
-// The peer closed (CS_GOT_FIN) and then sends a RESET: that reports
-// UTP_ECONNRESET, so a host that has not closed the socket learns of it.
-static void check_reset_after_fin(const struct test_peer *peer)
+// The peer closed (CS_GOT_FIN) and then sends a RESET, as when an ACK of its
+// FIN arrives after it is gone. That is an error only with DATA in flight,
+// which may be lost.
+static void check_reset_after_fin(const struct test_peer *peer, int data_in_flight)
 {
-	struct test_conn c = fin_acked(peer);
+	struct test_conn c = test_connected(peer, 1452, 0, 1000);
+	if (data_in_flight) in_flight(&c, NULL);
+	test_send_str(&c, TEST_ST_FIN, c.peer_seq++, NULL);
+	test_expect(test_on_eof == 1, "reset after FIN %s, data in flight %d: EOF",
+		peer->name, data_in_flight);
 	struct test_pkt const rst = test_conn_pkt(&c, TEST_ST_RESET, c.peer_seq);
 	test_receive_pkt(c.ctx, peer, &rst);
-	test_expect(test_error == UTP_ECONNRESET, "reset after FIN %s: error %d, want UTP_ECONNRESET", peer->name,
-		test_error);
+	int const want = data_in_flight ? UTP_ECONNRESET : -1;
+	test_expect(test_error == want, "reset after FIN %s, data in flight %d: err %d, want %d",
+		peer->name, data_in_flight, test_error, want);
+	// Ended (CS_RESET): close destroys at the next tick instead of waiting 4 s in CS_DESTROY_DELAY.
+	utp_close(c.s);
+	test_now_ms += 100;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_on_destroying == 1, "reset after FIN %s, data %d: destroyed on close",
+		peer->name, data_in_flight);
 	utp_destroy(c.ctx);
 }
 
@@ -715,7 +729,8 @@ static void checks(const struct test_peer *peer)
 	check_hard_on_older_ack_with_ack_due(peer);
 	check_hard_on_older_ack_after_idle(peer);
 	check_hard_after_fin(peer);
-	check_reset_after_fin(peer);
+	check_reset_after_fin(peer, 0);
+	check_reset_after_fin(peer, 1);
 	check_stale(peer, new_api, "new");
 	check_stale(peer, old_api, "old");
 	check_closed(peer);

@@ -37,7 +37,7 @@
 // also gives up once its probes are the longest wait apart, so that a peer that answers
 // them cannot keep it for ever (TCP does the same to an orphaned socket). It waits for one
 // answer first: the RTO alone may be that long.
-// False when the connection was aborted.
+// False when the connection left active states (ended or entered close wait).
 bool UTPSocket::probe_closed_window()
 {
 	if ((window_holds_oldest()
@@ -54,7 +54,7 @@ bool UTPSocket::probe_closed_window()
 			max_window_user = 1;
 		} else {
 			send_window_probe();
-			if (state >= CS_RESET) return false;
+			if (in_close_wait() || state >= CS_RESET) return false;
 			const uint answer_timeout = rto << window_probes;
 			zerowindow_time = ctx->current_ms + answer_timeout;
 			++window_probes;
@@ -184,7 +184,7 @@ void UTPSocket::check_timeouts()
 		(int)(rto_timeout - ctx->current_ms), (uint)max_window, (uint)cur_window,
 		statenames[state], cur_window_packets);
 
-	flush_packets();
+	if (!in_close_wait()) flush_packets();
 
 	switch (state) {
 	case CS_FIN_SENT:
@@ -207,6 +207,7 @@ void UTPSocket::check_timeouts()
 		if (window_holds_oldest()) rto_timeout = ctx->current_ms + retransmit_timeout;
 
 		send_tail_loss_probe();
+		if (in_close_wait() || state >= CS_RESET) return;
 
 		if ((int)(ctx->current_ms - rto_timeout) >= 0
 			&& rto_timeout > 0) {
@@ -229,12 +230,10 @@ void UTPSocket::check_timeouts()
 	// Close?
 	case CS_GOT_FIN:
 	case CS_DESTROY_DELAY:
-		if ((int)(ctx->current_ms - rto_timeout) >= 0) {
-			state = (state == CS_DESTROY_DELAY) ? CS_DESTROY : CS_RESET;
-			if (cur_window_packets > 0) {
-				utp_call_on_error(ctx, this, UTP_ECONNRESET);
-			}
-		}
+		if ((int)(ctx->current_ms - rto_timeout) >= 0)
+			abort_connection(UTP_ECONNRESET);
+		else
+			flush_packets();
 		break;
 	// prevent warning
 	case CS_UNINITIALIZED:

@@ -48,6 +48,11 @@
 #define SYN_RECV_TIMEOUT 30000
 // The longest wait (ms) between two window probes of a peer that answers them
 #define MAX_WINDOW_PROBE_DELAY 15000
+// How long, in ms, a socket stays after the peer's FIN: 3 RTOs for ACKs of our DATA in flight or
+// a measured slow path, within these limits. A peer that only received has no RTT sample, so its
+// first FIN resend after a lost ACK comes after an initial RTO of up to 3 s.
+#define MIN_CLOSE_WAIT 4000
+#define MAX_CLOSE_WAIT 60000
 #define CUR_DELAY_SIZE 3
 // experiments suggest that a clock skew of 10 ms per 325 seconds
 // is not impossible. Reset delay_base every 13 minutes. The clock
@@ -464,7 +469,7 @@ struct UTPSocket {
 	uint rto;
 	DelayHist rtt_hist;
 	uint retransmit_timeout;
-	// The RTO timer will timeout here.
+	// The RTO timer will timeout here, or the close wait in CS_GOT_FIN and CS_DESTROY_DELAY.
 	uint64 rto_timeout;
 	// When a window probe is due: window_probe_delay() after the peer's last ACK that put it off,
 	// or the answer timeout after a probe that has no answer yet. A window that releases a held
@@ -795,7 +800,7 @@ struct UTPSocket {
 	#endif
 
 	void abort_connection(int err);
-	// The steps of check_timeouts(). A false return: the connection was aborted.
+	// The steps of check_timeouts(). A false return stops the active-state checks.
 	bool probe_closed_window();
 	void send_tail_loss_probe();
 	void cut_window_on_timeout(int packet_size);
@@ -821,6 +826,19 @@ struct UTPSocket {
 	[[nodiscard]] bool window_probe_due() const noexcept
 	{
 		return cur_window == 0 && (int)(ctx->current_ms - zerowindow_time) >= 0;
+	}
+	// Waiting out a close delay (CS_GOT_FIN or CS_DESTROY_DELAY); no RTO retransmits run here.
+	[[nodiscard]] bool in_close_wait() const noexcept
+	{
+		return state == CS_GOT_FIN || state == CS_DESTROY_DELAY;
+	}
+	// Extends the close wait after the peer's FIN to at least `wait` ms from now (capped at
+	// MAX_CLOSE_WAIT), never shortening it. Wrap-safe for 32-bit clocks (utp_clock_floor()).
+	void extend_close_wait(uint wait) noexcept
+	{
+		if (!got_fin) return;
+		const uint64 deadline = ctx->current_ms + std::min<uint>(wait, MAX_CLOSE_WAIT);
+		if ((int)(deadline - rto_timeout) > 0) rto_timeout = deadline;
 	}
 	// How long (ms) a peer window too small for a full packet holds new packets before a window
 	// probe goes out. The peer may never announce that the window opened (libtorrent does not), or
