@@ -239,9 +239,7 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 	// Update fast resend counter
 	conn->skip_fast_resend_past(pk_ack_nr);
 
-	#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "fast_resend_seq_nr:%u", conn->fast_resend_seq_nr);
-	#endif
+	UTP_DEBUG_LOG(conn->log, "fast_resend_seq_nr:%u", conn->fast_resend_seq_nr);
 
 	for (int i = 0; i < acks; ++i) {
 		int ack_status = conn->ack_packet(conn->oldest_seq(), time, pf1->tv_usec, pf1->reply_micro, credit);
@@ -261,10 +259,7 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 		}
 		conn->cur_window_packets--;
 
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "decementing cur_window_packets:%u", conn->cur_window_packets);
-		#endif
-
+		UTP_DEBUG_LOG(conn->log, "decementing cur_window_packets:%u", conn->cur_window_packets);
 	}
 
 	// packets in front of this may have been acked by a
@@ -276,10 +271,7 @@ static void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const u
 	while (conn->cur_window_packets > 0 && !conn->oldest_packet()) {
 		conn->cur_window_packets--;
 
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "decementing cur_window_packets:%u", conn->cur_window_packets);
-		#endif
-
+		UTP_DEBUG_LOG(conn->log, "decementing cur_window_packets:%u", conn->cur_window_packets);
 	}
 
 	#ifdef _DEBUG
@@ -444,10 +436,7 @@ static bool complete_connect(UTPSocket *conn, const uint16 pk_ack_nr, const uint
 static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len)
 {
 	if (len > 0 && conn->state != CS_FIN_SENT) {
-
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "Got Data len:%u (rb:%u)", (uint)len, (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
-		#endif
+		UTP_DEBUG_LOG(conn->log, "Got Data len:%u (rb:%u)", (uint)len, (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
 
 		// Post bytes to the upper layer
 		conn->deliver_payload(data, len);
@@ -470,9 +459,7 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 				conn->rto_timeout = conn->ctx->current_ms + std::min<uint>(conn->rto * 3, 60);
 
 
-				#if UTP_DEBUG_LOGGING
-				conn->log(UTP_LOG_DEBUG, "Posting EOF");
-				#endif
+				UTP_DEBUG_LOG(conn->log, "Posting EOF");
 
 				utp_call_on_state_change(conn->ctx, conn, UTP_STATE_EOF);
 			}
@@ -516,10 +503,7 @@ static size_t receive_payload(UTPSocket *conn, const uint16 pk_seq_nr, const uin
 
 	// Is this a finalize packet?
 	if (pk_flags == ST_FIN && !conn->got_fin) {
-
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "Got FIN eof_pkt:%u", pk_seq_nr);
-		#endif
+		UTP_DEBUG_LOG(conn->log, "Got FIN eof_pkt:%u", pk_seq_nr);
 
 		conn->got_fin = true;
 		conn->eof_pkt = pk_seq_nr;
@@ -555,11 +539,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	uint16 pk_ack_nr = pf1->ack_nr;
 	uint8 pk_flags   = pf1->type();
 
-	#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "Got %s. seq_nr:%u ack_nr:%u state:%s timestamp:" I64u " reply_micro:%u"
+	UTP_DEBUG_LOG(conn->log, "Got %s. seq_nr:%u ack_nr:%u state:%s timestamp:" I64u " reply_micro:%u"
 		, flagnames[pk_flags], pk_seq_nr, pk_ack_nr, statenames[conn->state]
 		, uint64(pf1->tv_usec), (uint32)(pf1->reply_micro));
-	#endif
 
 	// mark receipt time
 	uint64 time = received_us ? received_us : utp_socket_microseconds(conn->ctx, conn);
@@ -586,10 +568,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	if ((pk_flags != ST_SYN || conn->state != CS_SYN_RECV) && 
 		(wrapping_compare_less(conn->seq_nr - 1, pk_ack_nr, ACK_NR_MASK)
 		|| wrapping_compare_less(pk_ack_nr, conn->seq_nr - 1 - curr_window, ACK_NR_MASK))) {
-#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "Invalid ack_nr: %u. our seq_nr: %u last unacked: %u"
-	, pk_ack_nr, conn->seq_nr, conn->oldest_seq());
-#endif
+		UTP_DEBUG_LOG(conn->log, "Invalid ack_nr: %u. our seq_nr: %u last unacked: %u"
+			, pk_ack_nr, conn->seq_nr, conn->oldest_seq());
 		return 0;
 	}
 
@@ -611,21 +591,16 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	const byte *const data = parse_extensions(packet, len, overtaken ? NULL : &selack_ptr,
 		&ext_bits);
 	if (data == NULL) {
-
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "Invalid extension chain");
-		#endif
+		UTP_DEBUG_LOG(conn->log, "Invalid extension chain");
 
 		return 0;
 	}
 	if (ext_bits != NULL) {
 		memcpy(conn->extensions, ext_bits, 8);
 
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "got extension bits:%02x%02x%02x%02x%02x%02x%02x%02x",
+		UTP_DEBUG_LOG(conn->log, "got extension bits:%02x%02x%02x%02x%02x%02x%02x%02x",
 			conn->extensions[0], conn->extensions[1], conn->extensions[2], conn->extensions[3],
 			conn->extensions[4], conn->extensions[5], conn->extensions[6], conn->extensions[7]);
-		#endif
 	}
 
 	if (conn->state == CS_SYN_SENT) {
@@ -654,10 +629,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			conn->schedule_ack();
 		}
 
-		#if UTP_DEBUG_LOGGING
-		conn->log(UTP_LOG_DEBUG, "    Got old Packet/Ack (%u/%u)=%u"
+		UTP_DEBUG_LOG(conn->log, "    Got old Packet/Ack (%u/%u)=%u"
 			, pk_seq_nr, conn->ack_nr, seqnr);
-		#endif
 		return 0;
 	}
 
@@ -683,11 +656,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	if (conn->timeout_undo_pending && newly_acked)
 		conn->undo_spurious_timeout(oldest_acked, pf1->tv_usec, pf1->reply_micro);
 
-	#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "acks:%d acked_bytes:%u seq_nr:%d cur_window:%u cur_window_packets:%u relative_seqnr:%u max_window:%u min_rtt:%u rtt:%u",
+	UTP_DEBUG_LOG(conn->log, "acks:%d acked_bytes:%u seq_nr:%d cur_window:%u cur_window_packets:%u relative_seqnr:%u max_window:%u min_rtt:%u rtt:%u",
 		acks, (uint)acked_bytes, conn->seq_nr, (uint)conn->cur_window, conn->cur_window_packets,
 		seqnr, (uint)conn->max_window, (uint)(min_rtt / 1000), conn->rtt_ms());
-	#endif
 
 	const uint32 actual_delay = update_delays(conn, pf1, time, min_rtt);
 
@@ -738,10 +709,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// this invariant should always be true
 	assert(conn->cur_window_packets == 0 || conn->oldest_packet());
 
-	#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "acks:%d acked_bytes:%u seq_nr:%u cur_window:%u cur_window_packets:%u ",
+	UTP_DEBUG_LOG(conn->log, "acks:%d acked_bytes:%u seq_nr:%u cur_window:%u cur_window_packets:%u ",
 		acks, (uint)acked_bytes, conn->seq_nr, (uint)conn->cur_window, conn->cur_window_packets);
-	#endif
 
 	// The callbacks so far may have handed us other packets of this connection, or a copy of
 	// this one, and so moved ack_nr.

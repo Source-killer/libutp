@@ -222,6 +222,14 @@ private:
 	void log_impl(utp_socket *socket, char const *fmt, va_list va);
 };
 
+// UTP_DEBUG_LOG(conn->log, fmt, ...) logs at UTP_LOG_DEBUG. Without UTP_DEBUG_LOGGING the call
+// and its arguments compile to nothing.
+#if UTP_DEBUG_LOGGING
+#define UTP_DEBUG_LOG(logger, ...) logger(UTP_LOG_DEBUG, __VA_ARGS__)
+#else
+#define UTP_DEBUG_LOG(logger, ...) ((void)0)
+#endif
+
 inline bool struct_utp_context::would_log(int level)
 {
 	if (level == UTP_LOG_NORMAL) return log_normal;
