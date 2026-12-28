@@ -77,7 +77,7 @@ namespace
 using Clock = std::chrono::steady_clock;
 
 constexpr size_t Batch = 64; // datagrams per sendmmsg()/recvmmsg(), and segments per GSO message
-constexpr size_t IpUdpHeaders = 20 + 8; // IPv4: the links carry sockaddr_in peers only
+constexpr size_t IpUdpHeaders = 20 + 8; // of the in-memory link, whose peers are IPv4
 
 // ---------------------------------------------------------------------------------------------------
 // Options
@@ -95,6 +95,33 @@ enum class Span
     Call, // after every libutp call as well
     Drain // only at the end of a drain and of a loop step (unsafe)
 };
+
+socklen_t addr_len(sockaddr_storage const& a)
+{
+    return a.ss_family == AF_INET6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in);
+}
+
+// An IPv4 or IPv6 address, port 0.
+bool parse_ip(char const* s, sockaddr_storage& to)
+{
+    to = {};
+    auto& v4 = reinterpret_cast<sockaddr_in&>(to);
+    auto& v6 = reinterpret_cast<sockaddr_in6&>(to);
+    if (inet_pton(AF_INET, s, &v4.sin_addr) == 1)
+    {
+        v4.sin_family = AF_INET;
+        return true;
+    }
+    v6.sin6_family = AF_INET6;
+    return inet_pton(AF_INET6, s, &v6.sin6_addr) == 1;
+}
+
+sockaddr_storage loopback()
+{
+    sockaddr_storage a;
+    parse_ip("127.0.0.1", a);
+    return a;
+}
 
 struct Options
 {
@@ -130,7 +157,7 @@ struct Options
     Span span = Span::Rule;
     uint16_t port = 0; // --udp: 0 binds free ports
     int rcvbuf = -1; // the receiver's SO_RCVBUF in bytes; 0: the kernel's default; -1: 8 MiB, as the sender
-    in_addr ips[2] = { { htonl(INADDR_LOOPBACK) }, { htonl(INADDR_LOOPBACK) } }; // sender, receiver
+    sockaddr_storage ips[2] = { loopback(), loopback() }; // sender, receiver
     std::string netns[2]; // empty: the process's own
     // libutp
     uint64_t udp_mtu = 0; // 0: libutp's default
@@ -296,12 +323,13 @@ OptionSpec const options[] = {
       "the receiver's SO_RCVBUF, as setsockopt() asks for it; 0 keeps the kernel's default, as a peer that never "
       "sets it (default 8192)",
       NUM(o.rcvbuf = static_cast<int>(v) * 1024) },
-    { "--ips", "S,R", Scope::Udp, nullptr, "the sender's and the receiver's IPv4 address (default 127.0.0.1)",
+    { "--ips", "S,R", Scope::Udp, nullptr,
+      "the sender's and the receiver's IPv4 or IPv6 address (default 127.0.0.1)",
       [](Options& o, char const* a)
       {
           std::string both[2];
-          return split_pair(a, both) && inet_pton(AF_INET, both[0].c_str(), &o.ips[0]) == 1 &&
-              inet_pton(AF_INET, both[1].c_str(), &o.ips[1]) == 1;
+          return split_pair(a, both) && parse_ip(both[0].c_str(), o.ips[0]) &&
+              parse_ip(both[1].c_str(), o.ips[1]) && o.ips[0].ss_family == o.ips[1].ss_family;
       } },
     { "--netns", "S,R", Scope::Udp, nullptr,
       "open each socket in this network namespace (/run/netns/a, /proc/PID/ns/net); needs CAP_SYS_ADMIN",
@@ -605,7 +633,7 @@ struct Peer
     char const* const tag; // for --log-mtu
     utp_context* ctx = nullptr;
     UtpApi api;
-    sockaddr_in addr = {};
+    sockaddr_storage addr = {};
     Peer* other = nullptr;
     // Written by this peer's thread, on a cache line of their own: the other thread reads `addr` for every
     // datagram it hands to libutp, and a counter on that line costs --threads ~7% of its CPU.
@@ -619,14 +647,14 @@ struct Peer
     void process_udp(unsigned char const* buf, size_t len)
     {
         before_free();
-        api.process_udp(ctx, buf, len, from(), sizeof(sockaddr_in));
+        api.process_udp(ctx, buf, len, from(), addr_len(other->addr));
         after_call();
     }
 
     void process_icmp(unsigned char const* buf, size_t len, uint16_t next_hop_mtu)
     {
         before_free();
-        api.process_icmp_fragmentation(ctx, buf, len, from(), sizeof(sockaddr_in), next_hop_mtu);
+        api.process_icmp_fragmentation(ctx, buf, len, from(), addr_len(other->addr), next_hop_mtu);
         after_call();
     }
 
@@ -650,9 +678,9 @@ struct Peer
         return n;
     }
 
-    void connect(utp_socket* s, sockaddr_in const& to)
+    void connect(utp_socket* s, sockaddr_storage const& to)
     {
-        api.connect(s, reinterpret_cast<sockaddr const*>(&to), sizeof(to));
+        api.connect(s, reinterpret_cast<sockaddr const*>(&to), addr_len(to));
         after_call();
     }
 
@@ -787,9 +815,10 @@ uint64_t read_buffer_size(utp_callback_arguments* /*a*/)
 void open_peer(Peer& peer, Peer& other, uint16_t port)
 {
     peer.other = &other;
-    peer.addr.sin_family = AF_INET;
-    peer.addr.sin_port = htons(port);
-    peer.addr.sin_addr = opt.ips[peer.side];
+    peer.addr = opt.ips[peer.side];
+    (peer.addr.ss_family == AF_INET6 ?
+         reinterpret_cast<sockaddr_in6&>(peer.addr).sin6_port :
+         reinterpret_cast<sockaddr_in&>(peer.addr).sin_port) = htons(port);
     if (opt.lib[peer.side] != nullptr)
     {
         peer.api = load_api(opt.lib[peer.side]);
@@ -1262,9 +1291,9 @@ auto in_netns(std::string const& path, F fn)
     return result;
 }
 
-int socket_in_netns(std::string const& path)
+int socket_in_netns(std::string const& path, int family)
 {
-    return in_netns(path, [] { return socket(AF_INET, SOCK_DGRAM, 0); });
+    return in_netns(path, [family] { return socket(family, SOCK_DGRAM, 0); });
 }
 
 // The receiver's network namespace's /proc/net/snmp, opened once: it stays in that namespace.
@@ -1310,6 +1339,14 @@ uint64_t udp_rcvbuf_errors(std::FILE* f)
     return errors;
 }
 
+// Ends the process on a failed system call. Not std::exit(), for the reason in on_error().
+[[noreturn]] void die(char const* what)
+{
+    std::perror(what);
+    std::fflush(nullptr);
+    std::_Exit(1);
+}
+
 class UdpLink final : public Link
 {
 public:
@@ -1328,7 +1365,12 @@ public:
     void open(Peer& peer) override
     {
         End& e = end_[peer.side];
-        e.fd = socket_in_netns(opt.netns[peer.side]);
+        e.fd = socket_in_netns(opt.netns[peer.side], peer.addr.ss_family);
+        if (e.fd < 0)
+        {
+            std::perror("socket");
+            std::exit(1);
+        }
         int buf = 8 << 20;
         int const rcvbuf = peer.side == 1 && opt.rcvbuf >= 0 ? opt.rcvbuf : buf;
         if (rcvbuf > 0)
@@ -1349,14 +1391,19 @@ public:
         }
         setsockopt(e.fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
         socklen_t len = sizeof(peer.addr);
-        if (bind(e.fd, reinterpret_cast<sockaddr*>(&peer.addr), sizeof(peer.addr)) != 0 ||
+        if (bind(e.fd, reinterpret_cast<sockaddr*>(&peer.addr), addr_len(peer.addr)) != 0 ||
             getsockname(e.fd, reinterpret_cast<sockaddr*>(&peer.addr), &len) != 0) // the port, if it was 0
         {
             std::perror("bind");
             std::exit(1);
         }
+        if (peer.addr.ss_family == AF_INET6)
+        {
+            e.level = IPPROTO_IPV6;
+            e.mtu_discover = IPV6_MTU_DISCOVER; // its modes have the values of IP_MTU_DISCOVER's
+        }
         socklen_t pmtudisc_len = sizeof(e.pmtudisc);
-        if (getsockopt(e.fd, IPPROTO_IP, IP_MTU_DISCOVER, &e.pmtudisc, &pmtudisc_len) != 0)
+        if (getsockopt(e.fd, e.level, e.mtu_discover, &e.pmtudisc, &pmtudisc_len) != 0)
         {
             std::perror("IP_MTU_DISCOVER");
             std::exit(1);
@@ -1387,9 +1434,9 @@ public:
             flush(from);
             End const& p = end_[from.side];
             int const probe = IP_PMTUDISC_PROBE;
-            setsockopt(p.fd, IPPROTO_IP, IP_MTU_DISCOVER, &probe, sizeof(probe));
+            setsockopt(p.fd, p.level, p.mtu_discover, &probe, sizeof(probe));
             sendto(p.fd, a->buf, a->len, 0, a->address, a->address_len);
-            setsockopt(p.fd, IPPROTO_IP, IP_MTU_DISCOVER, &p.pmtudisc, sizeof(p.pmtudisc));
+            set_df(p, p.pmtudisc);
             ++from.send_calls;
             return;
         }
@@ -1544,6 +1591,8 @@ private:
     {
         int fd = -1;
         int pmtudisc = 0; // the socket's IP_MTU_DISCOVER, restored after each probe
+        int level = IPPROTO_IP; // of setsockopt(): IPv4's or IPv6's
+        int mtu_discover = IP_MTU_DISCOVER;
         std::unique_ptr<MmsgBufs> mm; // --mmsg
         std::vector<Packet> outbox; // --mmsg: copies of the datagrams to send
         std::vector<Ref> refs; // --zerocopy-batch: the datagrams to send
@@ -1553,6 +1602,14 @@ private:
         uint64_t zc_queued = 0;
         uint64_t zc_copied = 0;
     };
+
+    static void set_df(End const& e, int mode)
+    {
+        if (setsockopt(e.fd, e.level, e.mtu_discover, &mode, sizeof(mode)) != 0)
+        {
+            die("IP_MTU_DISCOVER");
+        }
+    }
 
     // --gro: the size of the segments a coalesced read holds
     static size_t gro_segment(msghdr& h, size_t len)
@@ -1596,7 +1653,7 @@ private:
                 mmsghdr& m = msgs[n_msgs];
                 m = {};
                 m.msg_hdr.msg_name = &peer.other->addr;
-                m.msg_hdr.msg_namelen = sizeof(sockaddr_in);
+                m.msg_hdr.msg_namelen = addr_len(peer.other->addr);
                 m.msg_hdr.msg_iov = &iovs[n_iovs - (next - start)];
                 m.msg_hdr.msg_iovlen = next - start;
                 if (next - start > 1)
