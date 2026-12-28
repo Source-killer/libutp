@@ -117,6 +117,13 @@ enum class Span
     Drain // only at the end of a drain and of a loop step (unsafe)
 };
 
+enum class Df // --df: who decides which datagrams carry it
+{
+    Libutp, // its UTP_SENDTO flags
+    All, // every datagram does
+    Kernel // the socket's default
+};
+
 socklen_t addr_len(sockaddr_storage const& a)
 {
     return a.ss_family == AF_INET6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in);
@@ -172,6 +179,7 @@ struct Options
     bool icmp = false; // --icmp, which --udp takes too
     // UDP link
     bool udp = false;
+    Df df = Df::Libutp;
     bool mmsg = false;
     bool gso = false;
     bool gro = false;
@@ -329,6 +337,15 @@ OptionSpec const options[] = {
       "reports (adds icmp)",
       FLAG(o.icmp = true) },
     { "--udp", nullptr, Scope::Any, nullptr, "two UDP sockets instead of the in-memory link", FLAG(o.udp = true) },
+    { "--df", "all|kernel", Scope::Udp, nullptr,
+      "ignore libutp's flags: set DF on every datagram, or send all of them as the kernel does by "
+      "default (default: as utp.h asks)",
+      [](Options& o, char const* a)
+      {
+          std::string const v = a;
+          o.df = v == "all" ? Df::All : Df::Kernel;
+          return v == "all" || v == "kernel";
+      } },
     { "--mmsg", nullptr, Scope::Udp, nullptr, "send and read up to 64 datagrams per sendmmsg()/recvmmsg()",
       FLAG(o.mmsg = true) },
     { "--gso", nullptr, Scope::Udp, nullptr, "send runs of same-size datagrams as one UDP_SEGMENT message (implies --mmsg)",
@@ -1478,6 +1495,10 @@ public:
             e.level = IPPROTO_IPV6;
             e.mtu_discover = IPV6_MTU_DISCOVER; // its modes have the values of IP_MTU_DISCOVER's
         }
+        if (opt.df == Df::All)
+        {
+            set_df(e, IP_PMTUDISC_DO);
+        }
         socklen_t pmtudisc_len = sizeof(e.pmtudisc);
         if (getsockopt(e.fd, e.level, e.mtu_discover, &e.pmtudisc, &pmtudisc_len) != 0)
         {
@@ -1512,7 +1533,7 @@ public:
     void send(Peer& from, utp_callback_arguments const* a) override
     {
         end_[from.side].max_datagram = std::max(end_[from.side].max_datagram, a->len);
-        if ((a->flags & (UTP_UDP_DONTFRAG | Fragment)) != 0)
+        if (opt.df == Df::Libutp && (a->flags & (UTP_UDP_DONTFRAG | Fragment)) != 0)
         {
             // As utp.h asks: an MTU probe goes out whole, never fragmented here, and a datagram
             // over the MTU floor goes out with DF clear. After the batch, alone
