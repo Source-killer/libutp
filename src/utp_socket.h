@@ -601,7 +601,7 @@ struct UTPSocket {
 		snprintf(buf2, 4096, "%p %s %06u %s", (void*)this, addrfmt(addr, addrbuf), conn_id_recv, buf);
 		buf2[4095] = '\0';
 
-		ctx->log_unchecked(this, "%s", buf2);
+		ctx->log_unchecked(level, this, "%s", buf2);
 	}
 
 	void schedule_ack();

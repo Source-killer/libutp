@@ -48,15 +48,11 @@ void send_to_addr(utp_context *ctx, const byte *p, size_t len, const PackedSockA
 void UTPSocket::schedule_ack()
 {
 	if (ida == -1){
-		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "schedule_ack");
-		#endif
+		UTP_DEBUG_LOG(log, "schedule_ack");
 		ida = ctx->ack_sockets.size();
 		ctx->ack_sockets.push_back(this);
 	} else {
-		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "schedule_ack: already in list");
-		#endif
+		UTP_DEBUG_LOG(log, "schedule_ack: already in list");
 	}
 }
 
@@ -90,14 +86,9 @@ void UTPSocket::send_data(byte* b, size_t length, bandwidth_type_t type, uint32 
 		}
 		utp_call_on_overhead_statistics(ctx, this, true, n, type);
 	}
-#if UTP_DEBUG_LOGGING
-	int flags2 = b1->type();
-	uint16 seq_nr = b1->seq_nr;
-	uint16 ack_nr = b1->ack_nr;
-	log(UTP_LOG_DEBUG, "send %s len:%u id:%u timestamp:" I64u " reply_micro:%u flags:%s seq_nr:%u ack_nr:%u",
-		addrfmt(addr, addrbuf), (uint)length, conn_id_send, time, reply_micro, flagnames[flags2],
-		seq_nr, ack_nr);
-#endif
+	UTP_DEBUG_LOG(log, "send %s len:%u id:%u timestamp:" I64u " reply_micro:%u flags:%s seq_nr:%u ack_nr:%u",
+		addrfmt(addr, addrbuf), (uint)length, conn_id_send, time, reply_micro, flagnames[b1->type()],
+		(uint16)b1->seq_nr, (uint16)b1->ack_nr);
 	if (ref) {
 		utp_register_sent_packet(ctx, length);
 		utp_call_sendto_ref(ctx, this, b, length - ref->payload, ref->offset, ref->payload,
@@ -146,22 +137,16 @@ void UTPSocket::send_state(const uint16 ack)
 				last = i;
 				++held;
 
-				#if UTP_DEBUG_LOGGING
-				log(UTP_LOG_DEBUG, "EACK packet [%u]", (uint16)(ack + i + 2));
-				#endif
+				UTP_DEBUG_LOG(log, "EACK packet [%u]", (uint16)(ack + i + 2));
 			}
 		}
 		const size_t sack_len = (last / 32 + 1) * 4;
 		pfa.ext_len = (byte)sack_len;
 		len += sack_len + 2;
 
-		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "Sending EACK %u [%u] len:%u", ack, conn_id_send, (uint)sack_len);
-		#endif
+		UTP_DEBUG_LOG(log, "Sending EACK %u [%u] len:%u", ack, conn_id_send, (uint)sack_len);
 	} else {
-		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "Sending ACK %u [%u]", ack, conn_id_send);
-		#endif
+		UTP_DEBUG_LOG(log, "Sending ACK %u [%u]", ack, conn_id_send);
 	}
 
 	removeSocketFromAckList(this);
@@ -199,9 +184,7 @@ void UTPSocket::send_keep_alive()
 
 	const uint16 ack = ack_nr - 1;
 
-	#if UTP_DEBUG_LOGGING
-	log(UTP_LOG_DEBUG, "Sending KeepAlive ACK %u [%u]", ack, conn_id_send);
-	#endif
+	UTP_DEBUG_LOG(log, "Sending KeepAlive ACK %u [%u]", ack, conn_id_send);
 
 	send_state(ack);
 }
@@ -230,9 +213,7 @@ void UTPSocket::send_window_probe()
 	p1->seq_nr = (uint16)(oldest_seq() - 1);
 	p1->ack_nr = ack_nr;
 
-	#if UTP_DEBUG_LOGGING
-	log(UTP_LOG_DEBUG, "Sending window probe %u [%u]", (uint)window_probes, conn_id_send);
-	#endif
+	UTP_DEBUG_LOG(log, "Sending window probe %u [%u]", (uint)window_probes, conn_id_send);
 
 	send_data(packet, sizeof(packet), ack_overhead);
 }
@@ -387,12 +368,10 @@ bool UTPSocket::is_full(size_t bytes, const bool resend)
 	bytes = std::min(bytes, get_packet_size());
 	size_t const max_send = this->max_send();
 
-	#if UTP_DEBUG_LOGGING
-	log(UTP_LOG_DEBUG, "is_full:%s. cur_window:%u pkt:%u max:%u cur_window_packets:%u max_window:%u"
+	UTP_DEBUG_LOG(log, "is_full:%s. cur_window:%u pkt:%u max:%u cur_window_packets:%u max_window:%u"
 		, (cur_window + bytes > max_send) ? "true" : "false"
 		, (uint)cur_window, (uint)bytes, (uint)max_send, cur_window_packets
 		, (uint)max_window);
-	#endif
 
 	// A probe is due: keep room for its padding. In a full window each ACK
 	// frees about one packet, which the next one takes, so padding larger
@@ -430,9 +409,7 @@ bool UTPSocket::is_write_full(size_t const bytes)
 {
 	if (cur_window_packets < MAX_FLIGHT_PACKETS) return is_full(bytes);
 
-	#if UTP_DEBUG_LOGGING
-	log(UTP_LOG_DEBUG, "is_write_full:true cur_window_packets:%d MAX:%d", cur_window_packets, MAX_FLIGHT_PACKETS);
-	#endif
+	UTP_DEBUG_LOG(log, "is_write_full:true cur_window_packets:%d MAX:%d", cur_window_packets, MAX_FLIGHT_PACKETS);
 
 	last_maxed_out_window = ctx->current_ms;
 	set_send_limit(SEND_LIMIT_CWND);
@@ -443,10 +420,8 @@ void UTPSocket::notify_writable()
 {
 	if (state == CS_CONNECTED_FULL && !is_write_full(new_packet_size())) {
 		state = CS_CONNECTED;
-		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "Socket writable. max_window:%u cur_window:%u packet_size:%u",
+		UTP_DEBUG_LOG(log, "Socket writable. max_window:%u cur_window:%u packet_size:%u",
 			(uint)max_window, (uint)cur_window, (uint)get_packet_size());
-		#endif
 		utp_call_on_state_change(this->ctx, this, UTP_STATE_WRITABLE);
 	}
 }

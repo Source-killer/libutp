@@ -112,29 +112,21 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 
 	// the packet has already been acked (or not sent)
 	if (pkt == NULL) {
-
-		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "got ack for:%u (already acked, or never sent)", seq);
-		#endif
+		UTP_DEBUG_LOG(log, "got ack for:%u (already acked, or never sent)", seq);
 
 		return 1;
 	}
 
 	// can't ack packets that haven't been sent yet!
 	if (pkt->transmissions == 0) {
-
-		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "got ack for:%u (never sent, pkt_size:%u need_resend:%u)",
+		UTP_DEBUG_LOG(log, "got ack for:%u (never sent, pkt_size:%u need_resend:%u)",
 			seq, (uint)pkt->payload, pkt->need_resend);
-		#endif
 
 		return 2;
 	}
 
-	#if UTP_DEBUG_LOGGING
-	log(UTP_LOG_DEBUG, "got ack for:%u (pkt_size:%u need_resend:%u)",
+	UTP_DEBUG_LOG(log, "got ack for:%u (pkt_size:%u need_resend:%u)",
 		seq, (uint)pkt->payload, pkt->need_resend);
-	#endif
 
 	// Whether the ACK answers the resend, or an earlier copy: then the resend's send time says
 	// nothing about what the peer has received (RFC 8985, step 2). The ACK's timestamps tell, however
@@ -188,10 +180,8 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 			const uint rtt_var_ms = (uint)((rtt_var_us + 500) / 1000);
 			rto = std::max<uint>(rtt_ms() + rtt_var_ms * 4U, MIN_RTO);
 
-			#if UTP_DEBUG_LOGGING
-			log(UTP_LOG_DEBUG, "rtt:%u avg:%u var:%u rto:%u",
+			UTP_DEBUG_LOG(log, "rtt:%u avg:%u var:%u rto:%u",
 				(uint)(ertt_us / 1000), rtt_ms(), rtt_var_ms, rto);
-			#endif
 		}
 
 	}
@@ -392,11 +382,8 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 		if (bit_set && (!pkt || pkt->transmissions > 0))
 			seen_acked = true;
 		if (!pkt || pkt->transmissions == 0) {
-
-			#if UTP_DEBUG_LOGGING
-			log(UTP_LOG_DEBUG, "skipping %u. pkt:%p transmissions:%u %s",
+			UTP_DEBUG_LOG(log, "skipping %u. pkt:%p transmissions:%u %s",
 				v, (void*)pkt, pkt?pkt->transmissions:0, pkt?"(not sent yet?)":"(already acked?)");
-			#endif
 			continue;
 		}
 
@@ -438,16 +425,10 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
 			}
 			resends[nr++] = v;
 
-			#if UTP_DEBUG_LOGGING
-			log(UTP_LOG_DEBUG, "no ack for %u", v);
-			#endif
-
+			UTP_DEBUG_LOG(log, "no ack for %u", v);
 		} else {
-
-			#if UTP_DEBUG_LOGGING
-			log(UTP_LOG_DEBUG, "not resending %u sacked_after:%u dup_ack:%u fast_resend_seq_nr:%u",
+			UTP_DEBUG_LOG(log, "not resending %u sacked_after:%u dup_ack:%u fast_resend_seq_nr:%u",
 				v, pkt->sacked_after, duplicate_ack, fast_resend_seq_nr);
-			#endif
 		}
 	} while (--bits >= -1);
 

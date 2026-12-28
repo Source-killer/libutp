@@ -178,12 +178,10 @@ void UTPSocket::check_timeouts()
 	// this invariant should always be true
 	assert(cur_window_packets == 0 || oldest_packet());
 
-	#if UTP_DEBUG_LOGGING
-	log(UTP_LOG_DEBUG, "CheckTimeouts timeout:%d max_window:%u cur_window:%u "
-			 "state:%s cur_window_packets:%u",
-			 (int)(rto_timeout - ctx->current_ms), (uint)max_window, (uint)cur_window,
-			 statenames[state], cur_window_packets);
-	#endif
+	UTP_DEBUG_LOG(log, "CheckTimeouts timeout:%d max_window:%u cur_window:%u "
+		"state:%s cur_window_packets:%u",
+		(int)(rto_timeout - ctx->current_ms), (uint)max_window, (uint)cur_window,
+		statenames[state], cur_window_packets);
 
 	if (state != CS_DESTROY) flush_packets();
 

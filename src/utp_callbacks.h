@@ -41,6 +41,6 @@ uint64 utp_call_get_milliseconds(utp_context *ctx, utp_socket *s);
 uint64 utp_clock_floor(uint64 now, uint64 *last, bool *floor);
 uint64 utp_call_get_microseconds(utp_context *ctx, utp_socket *s);
 uint32 utp_call_get_random(utp_context *ctx, utp_socket *s);
-void utp_call_log(utp_context *ctx, utp_socket *s, const byte *buf);
+void utp_call_log(utp_context *ctx, utp_socket *s, int level, const byte *buf);
 
 #endif // __UTP_CALLBACKS_H__
