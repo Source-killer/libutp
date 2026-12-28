@@ -720,7 +720,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// An ACK or a window update can make room for queued packets or retransmissions. They go out
 	// here, once ack_nr counts this packet, and carry its ACK (send_packet()). The writable
 	// callback comes after them: a write in it goes behind the resends.
-	if (conn->state != CS_DESTROY) conn->flush_packets();
+	conn->flush_packets();
 	conn->notify_writable();
 	return taken;
 }
