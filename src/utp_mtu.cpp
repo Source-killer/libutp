@@ -321,7 +321,7 @@ void UTPSocket::mtu_probe_acked(const OutgoingPacket *pkt, const uint16 seq, con
 	uint32 arrived = pkt == mtu.probe ? pkt->probe_size : 0;
 	if (pkt->lost_for_size && seq == mtu.lost_seq && pkt->transmissions == 2
 		&& has_timestamps(peer_time, peer_reply_micro)
-		&& !echoes_send_since(pkt->time_sent - uint64(shortest_rtt()) * 500U,
+		&& !echoes_send_since(pkt->time_sent - shortest_rtt() / 2,
 			peer_time, peer_reply_micro)) {
 		// The echo is older than the resend by half the shortest round trip: the probe
 		// may only be late, overtaken by later packets. A younger echo is likely of a

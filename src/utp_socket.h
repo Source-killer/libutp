@@ -707,10 +707,10 @@ struct UTPSocket {
 		return pkt->transmissions == 1 && (pkt == mtu.probe || pkt->lost_for_size);
 	}
 
-	// The shortest round trip seen recently, in milliseconds
-	[[nodiscard]] uint shortest_rtt() const noexcept
+	// The shortest round trip seen recently, in microseconds
+	[[nodiscard]] uint64 shortest_rtt() const noexcept
 	{
-		return rtt_hist.delay_base_initialized ? rtt_hist.delay_base : rtt_ms();
+		return rtt_hist.delay_base_initialized ? rtt_hist.delay_base : rtt_us;
 	}
 
 	// Whether the window already answers for a copy sent at `send_nr` under a window of

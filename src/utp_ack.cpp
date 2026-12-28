@@ -36,7 +36,7 @@ bool UTPSocket::answers_last_send(const OutgoingPacket *const pkt, const uint64 
 	return has_timestamps(peer_time, peer_reply_micro)
 		? echoes_send_since(pkt->time_sent, peer_time, peer_reply_micro)
 		: now >= pkt->time_sent
-			&& now - pkt->time_sent >= std::max<uint64>(uint64(shortest_rtt()) * 1000U, 1000U);
+			&& now - pkt->time_sent >= (shortest_rtt() ? shortest_rtt() : 1000U);
 }
 
 // Highest send_nr of `pkt` that a selective ACK proves the peer holds, or 0 when `pkt` was resent
@@ -134,8 +134,8 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 	// soon or late it comes: the round trip misjudges a short path, where the round trips measured
 	// with a full window include queueing and a resend's ACK comes back faster, and a delay spike,
 	// where the original's ACK comes a round trip after the resend. Without timestamps, an ACK
-	// less than a round trip after the resend, and at least 1 ms (rtt is 0 on a path under 1 ms),
-	// answers an earlier copy.
+	// less than a round trip after the resend answers an earlier copy; a round trip that reads
+	// 0 counts as 1 ms.
 	const bool last_send = answers_last_send(pkt, now, peer_time, peer_reply_micro);
 	if (last_send)
 		latest_acked_send_time = std::max(latest_acked_send_time, pkt->time_sent);
@@ -177,7 +177,8 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 				rtt_var_us = rtt_var_us - rtt_var_us / 4 + delta / 4;
 				rtt_us = rtt_us - rtt_us / 8 + ertt_us / 8;
 			}
-			rtt_hist.add_sample((uint32)(ertt_us / 1000), ctx->current_ms);
+			// Clamp to INT32_MAX: past it, the wrap-aware minimum reads the sample as short.
+			rtt_hist.add_sample((uint32)std::min<uint64>(ertt_us, INT32_MAX), ctx->current_ms);
 			const uint rtt_var_ms = (uint)((rtt_var_us + 500) / 1000);
 			rto = std::max<uint>(rtt_ms() + rtt_var_ms * 4U, MIN_RTO);
 
