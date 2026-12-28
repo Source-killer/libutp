@@ -54,7 +54,7 @@ application
 | Incoming | One received packet of one socket: ACK fields, FIN, state changes |
 | Reorder buffer | Packets held out of order, payload delivery, the debug check of both buffers |
 | ACK | Acknowledged packets, selective ACKs, fast resend, spurious-timeout detection, RTT samples |
-| Congestion control | LEDBAT: growth and decrease of the congestion window, slow start, loss cuts |
+| Congestion control | LEDBAT: delay sampling, clock drift, growth and decrease of the congestion window, slow start, loss cuts |
 | Send | Building and sending packets: data, ACK, keepalive, window probe, reset; the send window; the deferred-ACK list |
 | Write | The application's writes, by copy and by reference, into packets |
 | Timers | The RTO, the tail loss probe, keepalives, window probes, close delays, and the deletion of dead sockets |
@@ -68,8 +68,8 @@ application
 | Support | Peer addresses and their text form, hashing, big-endian integers, small templates |
 
 An area does the job it owns, and asks the owner for every other job. For
-example, Incoming gives each ACK to the ACK area, and the ACK area gives each
-delay sample to Congestion control.
+example, Incoming gives each ACK to the ACK area and each delay sample to
+Congestion control, and the ACK area asks Congestion control for loss cuts.
 
 ### Calls between areas
 

@@ -971,8 +971,10 @@ static const uint32 PROBE_PADDING_MIN = (2 + 8) + 2;
 		&& int32(peer_time - peer_reply_micro - uint32(send_time)) >= 0;
 }
 
-// Adds one delay sample of the peer to the average that gives the clock drift.
-void update_average_delay(UTPSocket *conn, const uint32 actual_delay);
+// utp_ccontrol.cpp
+
+uint32 update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const uint64 time,
+	const int64 min_rtt);
 
 // utp_ack.cpp
 

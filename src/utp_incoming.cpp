@@ -26,7 +26,6 @@
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
-#include <limits.h> // for INT_MAX
 #include <time.h>
 
 #include <algorithm>
@@ -56,56 +55,6 @@ static void utp_register_recv_packet(UTPSocket *conn, size_t len)
 	conn->ctx->context_stats._nraw_recv[size_bucket(len)]++;
 }
 
-
-// Takes the delay samples of a packet, both ways. Returns the peer's sample of our delay, or 0.
-static uint32 update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const uint64 time, const int64 min_rtt)
-{
-	uint64 p = pf1->tv_usec;
-
-	conn->last_measured_delay = conn->ctx->current_ms;
-
-	// get delay in both directions
-	// record the delay to report back
-	const uint32 their_delay = (uint32)(p == 0 ? 0 : time - p);
-	conn->reply_micro = their_delay;
-	uint32 prev_delay_base = conn->their_hist.delay_base;
-	if (their_delay != 0) conn->their_hist.add_sample(their_delay, conn->ctx->current_ms);
-
-	// if their new delay base is less than their previous one
-	// we should shift our delay base in the other direction in order
-	// to take the clock skew into account
-	if (prev_delay_base != 0 &&
-		wrapping_compare_less(conn->their_hist.delay_base, prev_delay_base, TIMESTAMP_MASK)) {
-		// never adjust more than 10 milliseconds
-		if (prev_delay_base - conn->their_hist.delay_base <= 10000) {
-			conn->our_hist.shift(prev_delay_base - conn->their_hist.delay_base);
-		}
-	}
-
-	const uint32 actual_delay = (uint32(pf1->reply_micro)==INT_MAX?0:uint32(pf1->reply_micro));
-
-	// if the actual delay is 0, it means the other end
-	// hasn't received a sample from us yet, and doesn't
-	// know what it is. We can't update out history unless
-	// we have a true measured sample
-	if (actual_delay != 0) {
-		conn->our_hist.add_sample(actual_delay, conn->ctx->current_ms);
-
-		update_average_delay(conn, actual_delay);
-	}
-
-	// Their delay base is not shifted when ours falls: a later low delay would shift it back,
-	// which shifts ours again, and both bases spiral away.
-
-	// if the delay estimate exceeds the RTT, adjust the base_delay to
-	// compensate
-	assert(min_rtt >= 0);
-	if (int64(conn->our_hist.get_value()) > min_rtt) {
-		conn->our_hist.shift((uint32)(conn->our_hist.get_value() - min_rtt));
-	}
-
-	return actual_delay;
-}
 
 static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_seq_nr,
 	const uint16 pk_ack_nr, const uint8 pk_flags, const bool overtaken, const bool oldest_acked)
