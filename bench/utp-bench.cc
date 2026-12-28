@@ -620,6 +620,7 @@ Link* net = nullptr;
 // Peer: one libutp context and its calls into libutp.
 
 constexpr int StableBuffer = 8; // UTP_UDP_STABLE_BUFFER, where libutp has it (#13)
+constexpr int Fragment = 4; // UTP_UDP_FRAGMENT, where libutp has it
 
 struct Peer
 {
@@ -1428,13 +1429,13 @@ public:
 
     void send(Peer& from, utp_callback_arguments const* a) override
     {
-        if ((a->flags & UTP_UDP_DONTFRAG) != 0)
+        if ((a->flags & (UTP_UDP_DONTFRAG | Fragment)) != 0)
         {
-            // an MTU probe: after the batch, alone, and never fragmented here, as utp.h asks
+            // As utp.h asks: an MTU probe goes out whole, never fragmented here, and a datagram
+            // over the MTU floor goes out with DF clear. After the batch, alone
             flush(from);
             End const& p = end_[from.side];
-            int const probe = IP_PMTUDISC_PROBE;
-            setsockopt(p.fd, p.level, p.mtu_discover, &probe, sizeof(probe));
+            set_df(p, (a->flags & UTP_UDP_DONTFRAG) != 0 ? IP_PMTUDISC_PROBE : IP_PMTUDISC_DONT);
             sendto(p.fd, a->buf, a->len, 0, a->address, a->address_len);
             set_df(p, p.pmtudisc);
             ++from.send_calls;
