@@ -525,7 +525,8 @@ void handle_icmp(void)
 				continue;
 			}
 
-			debug("errqueue: level %d, type %d, len %zd\n", cmsg->cmsg_level, cmsg->cmsg_type, cmsg->cmsg_len);
+			debug("errqueue: level %d, type %d, len %zu\n", cmsg->cmsg_level, cmsg->cmsg_type,
+					(size_t)cmsg->cmsg_len);
 			debug("Remote host: %s\n", addr_str((struct sockaddr *) &remote));
 
 			e = (struct sock_extended_err *) CMSG_DATA(cmsg);
