@@ -48,7 +48,7 @@ static UTPSocket* parse_icmp_payload(utp_context *ctx, const byte *buffer, size_
 
 	const PacketFormatV1 *pf = (PacketFormatV1*)buffer;
 	const byte version = UTP_Version(pf);
-	const uint32 id = uint32(pf->connid);
+	const uint16 id = pf->connid;
 
 	// ICMP quotes a packet we sent, and libutp never sends an extension type above UTP_EXT_BITS.
 	if (version != 1 || pf->ext > UTP_EXT_BITS) {

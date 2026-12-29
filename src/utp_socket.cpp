@@ -264,6 +264,29 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	// too. it increases attackability though.
 	const uint16 init_seq_nr = uint16(utp_call_get_random(conn->ctx, conn));
 	utp_update_clock(conn->ctx);
+	// Bound random retries so a dense peer or low-entropy UTP_GET_RANDOM cannot hang;
+	// if random draws keep colliding, scan the 16-bit space once without callbacks.
+	constexpr uint MAX_RANDOM_TRIES = 64;
+	for (uint tries = 0; conn_ids_in_use(conn->ctx, psaddr, conn_seed); ) {
+		if (++tries < MAX_RANDOM_TRIES) {
+			conn_seed = uint16(utp_call_get_random(conn->ctx, conn));
+			continue;
+		}
+		bool found = false;
+		for (uint32 i = 1; i < 65536; ++i) {
+			const uint16 candidate = uint16(conn_seed + i);
+			if (!conn_ids_in_use(conn->ctx, psaddr, candidate)) {
+				conn_seed = candidate;
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			UTP_DEBUG_LOG(conn->log, "UTP_Connect failed, no free connection id");
+			return -1;
+		}
+		break;
+	}
 	utp_initialize_socket(conn, psaddr, conn_seed, conn_seed, uint16(conn_seed + 1), init_seq_nr);
 
 	assert(conn->cur_window_packets == 0);
@@ -271,12 +294,7 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	assert(sizeof(PacketFormatV1) == 20);
 
 	conn->state = CS_SYN_SENT;
-	while (!conn->ctx->utp_sockets.add(UTPSocketKey{ psaddr, conn->conn_id_recv }, conn)) {
-		conn_seed = uint16(utp_call_get_random(conn->ctx, conn));
-		conn->conn_seed = conn_seed;
-		conn->conn_id_recv = conn_seed;
-		conn->conn_id_send = uint16(conn_seed + 1);
-	}
+	conn->ctx->utp_sockets.add(UTPSocketKey{ psaddr, conn->conn_id_recv }, conn);
 	UTP_DEBUG_LOG(conn->log, "UTP socket initialized");
 
 	// Create and send a connect message
