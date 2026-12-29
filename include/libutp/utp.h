@@ -132,7 +132,8 @@ enum {
 	// Comes before the SYN-ACK is sent, so before any UTP_ON_ERROR,
 	// UTP_ON_READ or UTP_ON_STATE_CHANGE of the socket.
 	// An accepted socket gets UTP_ETIMEDOUT if the peer does not send
-	// DATA or FIN within 30 s.
+	// DATA or FIN within 30 s. Writes return 0 until the peer's first
+	// DATA, and no UTP_STATE_WRITABLE follows: write once UTP_ON_READ runs.
 	UTP_ON_ACCEPT,
 	UTP_ON_CONNECT,
 	UTP_ON_ERROR,
