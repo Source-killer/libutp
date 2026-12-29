@@ -26,16 +26,16 @@
 
 #include "utp_callbacks.h"
 
-int utp_call_on_firewall(utp_context *ctx, const struct sockaddr *address, socklen_t address_len)
+bool utp_call_on_firewall(utp_context *ctx, const struct sockaddr *address, socklen_t address_len)
 {
 	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_ON_FIREWALL]) return 0;
+	if (!ctx->callbacks[UTP_ON_FIREWALL]) return false;
 	args.callback_type = UTP_ON_FIREWALL;
 	args.context = ctx;
 	args.socket = NULL;
 	args.address = address;
 	args.address_len = address_len;
-	return (int)ctx->callbacks[UTP_ON_FIREWALL](&args);
+	return ctx->callbacks[UTP_ON_FIREWALL](&args) != 0;
 }
 
 void utp_call_on_accept(utp_context *ctx, utp_socket *socket, const struct sockaddr *address, socklen_t address_len)
