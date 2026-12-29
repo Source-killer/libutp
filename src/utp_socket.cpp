@@ -291,7 +291,6 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	// Setup initial timeout timer.
 	conn->retransmit_timeout = 3000;
 	conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
-	conn->last_rcv_win = conn->get_rcv_window();
 
 	// Create the connect packet.
 	const size_t header_size = sizeof(PacketFormatV1);
@@ -305,7 +304,6 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	p1->set_version_and_type(1, ST_SYN);
 	p1->ext = 0;
 	p1->connid = conn->conn_id_recv;
-	p1->windowsize = (uint32)conn->last_rcv_win;
 	p1->seq_nr = conn->seq_nr;
 	pkt->length = header_size;
 
