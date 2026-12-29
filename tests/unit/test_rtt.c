@@ -66,6 +66,7 @@ static void check_sub_ms_rtt(void)
 // Without ACK timestamps, the shortest round trip decides which copy it answers.
 static void check_resend_rtt(struct test_conn *c, uint64 ack_us, size_t repairs)
 {
+	size_t const before = test_tlp_repairs;
 	(void)utp_write(c->s, test_data, 1000);
 	uint16 const seq = test_seq_of(test_sent);
 	// the tail loss probe resends it
@@ -76,12 +77,12 @@ static void check_resend_rtt(struct test_conn *c, uint64 ack_us, size_t repairs)
 	}
 	test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == seq,
 		"rtt: %u is resent by the tail loss probe", seq);
-	test_now_extra_us += ack_us;
+	test_advance_us(ack_us);
 	struct test_pkt p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
 	p.ack_nr = seq;
 	p.tv_usec = p.reply_micro = 0;
 	test_receive_pkt(c->ctx, c->peer, &p);
-	test_expect(test_tlp_repairs == repairs, "rtt: an ACK %llu us after the resend %s it",
+	test_expect(test_tlp_repairs - before == repairs, "rtt: an ACK %llu us after the resend %s it",
 		(unsigned long long)ack_us, repairs ? "answers" : "does not answer");
 }
 
@@ -105,12 +106,13 @@ static void check_shortest_rtt(void)
 		check_resend_rtt(&c, cases[i].ack_us, cases[i].repairs);
 		utp_destroy(c.ctx);
 	}
-	// A round trip past 2^32 us does not wrap to a short one in the history.
+	// A round trip past 2^32 us neither wraps to a short one in the history nor pins it high.
 	struct test_conn c = test_connected(&test_ipv4, 1452, 2, 0x1001);
 	for (int i = 0; i < 20; i++) round_trip(&c, 1900);
 	round_trip(&c, 4294967296ULL + 500);
 	for (int i = 0; i < 200; i++) round_trip(&c, 1900);
 	check_resend_rtt(&c, 1000, 0);
+	check_resend_rtt(&c, 2500, 1);
 	utp_destroy(c.ctx);
 }
 
