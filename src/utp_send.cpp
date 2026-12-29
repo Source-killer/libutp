@@ -417,7 +417,14 @@ bool UTPSocket::is_full(size_t bytes, const bool resend)
 
 bool UTPSocket::is_write_full(size_t const bytes)
 {
-	if (cur_window_packets < MAX_FLIGHT_PACKETS) return is_full(bytes);
+	if (cur_window_packets < MAX_FLIGHT_PACKETS) {
+		// Behind a peer window below a full packet, count the bytes that wait too: is_full() does
+		// not, and the packet they are in would outgrow the window.
+		size_t const packet_size = get_packet_size();
+		size_t const queued = bytes < packet_size && max_window_user < packet_size
+			? unsent_payload() : 0;
+		return is_full(bytes + queued);
+	}
 
 	UTP_DEBUG_LOG(log, "is_write_full:true cur_window_packets:%d MAX:%d", cur_window_packets, MAX_FLIGHT_PACKETS);
 

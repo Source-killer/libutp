@@ -68,7 +68,27 @@ static void check_limits(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// The peer's window has room for the write, but not for the packet that Nagle holds as well.
+static void check_held_packet(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, MTU, 0, SYN_SEQ);
+	test_expect(utp_write(c.s, test_data, 300) == 300 && utp_write(c.s, test_data, 100) == 100,
+		"held packet %s: 300 bytes in flight, 100 held", peer->name);
+	test_peer_window = 500;
+	test_conn_ack(&c, c.peer_ack);
+	struct limits const before = limits_now(&c);
+	test_expect(utp_write(c.s, test_data, 150) == 0, "held packet %s: 150 more wait", peer->name);
+	expect(peer, "held packet", after_100ms(&c, before), 0, 100, 0);
+	utp_destroy(c.ctx);
+}
+
+static void check_family(const struct test_peer *peer)
+{
+	check_limits(peer);
+	check_held_packet(peer);
+}
+
 int main(void)
 {
-	return test_each_family(check_limits);
+	return test_each_family(check_family);
 }
