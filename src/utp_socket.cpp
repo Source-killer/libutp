@@ -138,7 +138,6 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->icmp_error			= -1;
 	conn->probe_sent			= false;
 	conn->timeout_resent		= false;
-	conn->timeout_undo_pending	= false;
 	conn->peer_sent_sack		= false;
 	conn->peer_sent_data		= false;
 	conn->last_acked			= 0;
@@ -149,13 +148,6 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->loss_keep_ratio		= 1;
 	conn->probe_lost_send_nr	= 0;
 	conn->probe_lost_window		= 0;
-	conn->undo_max_window		= 0;
-	conn->undo_slow_start		= false;
-	conn->undo_ssthresh			= 0;
-	conn->undo_loss_cuts		= 0;
-	conn->undo_loss_cut_bytes	= 0;
-	conn->undo_loss_cut_send_nr	= 0;
-	conn->undo_first_resend		= 0;
 	conn->rtt_us				= 0;
 	conn->rtt_var_us			= 0;
 	conn->got_rtt				= false;
