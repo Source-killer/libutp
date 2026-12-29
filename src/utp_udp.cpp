@@ -28,6 +28,8 @@
 
 #define RST_INFO_LIMIT 1000
 #define RST_INFO_TIMEOUT 10000
+// Cap incoming connections accepted from SYNs so a SYN flood cannot exhaust memory.
+#define MAX_INCOMING_SOCKETS 3000
 
 // id is either our recv id or our send id
 // if it's our send id, and we initiated the connection, our recv id is id + 1
@@ -56,6 +58,22 @@ static void report_received_overhead(UTPSocket *conn, size_t len, bandwidth_type
 	// only the statistics callback wants UTP_GET_UDP_OVERHEAD, which costs a call for each packet
 	if (conn->ctx->callbacks[UTP_ON_OVERHEAD_STATISTICS])
 		utp_call_on_overhead_statistics(conn->ctx, conn, false, len + conn->get_udp_overhead(), type);
+}
+
+static bool can_accept_incoming(utp_context *ctx)
+{
+	if (!ctx->callbacks[UTP_ON_ACCEPT]) {
+		UTP_DEBUG_LOG(ctx->log, NULL,
+			"rejected incoming connection, UTP_ON_ACCEPT callback not set");
+		return false;
+	}
+	if (ctx->utp_sockets.size() > MAX_INCOMING_SOCKETS) {
+		UTP_DEBUG_LOG(ctx->log, NULL,
+			"rejected incoming connection, too many uTP sockets %zu",
+			std::size(ctx->utp_sockets));
+		return false;
+	}
+	return true;
 }
 
 // Returns 1 if the UDP payload was recognized as a UTP packet, or 0 if it was not
@@ -162,7 +180,8 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		return 1;
 	}
 
-	if (auto* const conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id + 1 }); conn != nullptr) {
+	auto const key = UTPSocketKey{ addr, id + 1 };
+	if (auto* const conn = ctx->utp_sockets.lookup(key); conn != nullptr) {
 		// The SYN we accepted, resent: our SYN-ACK was lost. The accept below
 		// set ack_nr to its seq_nr, and only the peer's DATA or FIN, which moves us
 		// to CS_CONNECTED, advances it. Answer it at most 4 times, the
@@ -183,49 +202,59 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		return 1;
 	}
 
-	if (ctx->callbacks[UTP_ON_ACCEPT]) {
-		UTP_DEBUG_LOG(ctx->log, NULL, "Incoming connection from %s", addrfmt(addr, addrbuf));
+	if (!can_accept_incoming(ctx))
+		return 1;
 
-		if (ctx->utp_sockets.size() > 3000) {
-			UTP_DEBUG_LOG(ctx->log, NULL, "rejected incoming connection, too many uTP sockets %tu", std::size(ctx->utp_sockets));
+	UTP_DEBUG_LOG(ctx->log, NULL, "Incoming connection from %s", addrfmt(addr, addrbuf));
 
-			return 1;
-		}
-		// true means yes, block connection.  false means no, don't block.
-		if (utp_call_on_firewall(ctx, to, tolen)) {
-			UTP_DEBUG_LOG(ctx->log, NULL, "rejected incoming connection, firewall callback returned true");
-
-			return 1;
-		}
-
-		// Create a new UTP socket to handle this new connection
-		UTPSocket *conn = utp_create_socket(ctx);
-		utp_initialize_socket(conn, to, tolen, false, id, id+1, id);
-		conn->ack_nr = seq_nr;
-		conn->window_seq_nr = seq_nr;
-		conn->window_ack_nr = (conn->seq_nr - 1) & ACK_NR_MASK;
-		conn->window_usec = pf1->tv_usec;
-		conn->state = CS_SYN_RECV;
-
-		const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
-		conn->rto_timeout = ctx->current_ms + SYN_RECV_TIMEOUT;
-
-		// Before the SYN-ACK: the application may report an ICMP error, or hand us the peer's
-		// answer, from UTP_SENDTO. The callbacks for those need a socket it was given.
-		utp_call_on_accept(ctx, conn, to, tolen);
-
-		// we report overhead after on_accept(), because the callbacks are setup now
-		report_received_overhead(conn, len - read, header_overhead); // SYN
-
-		UTP_DEBUG_LOG(ctx->log, NULL, "recv send connect ACK");
-
-		// stamp it with the time after the callbacks above
-		utp_update_clock(ctx);
-		conn->send_ack();
+	// true means yes, block connection.  false means no, don't block.
+	if (utp_call_on_firewall(ctx, to, tolen)) {
+		UTP_DEBUG_LOG(ctx->log, NULL,
+			"rejected incoming connection, firewall callback returned true");
+		return 1;
 	}
-	else {
-		UTP_DEBUG_LOG(ctx->log, NULL, "rejected incoming connection, UTP_ON_ACCEPT callback not set");
+
+	const uint16 init_seq_nr = uint16(utp_call_get_random(ctx, NULL));
+	utp_update_clock(ctx);
+
+	// Pre-accept callbacks (UTP_ON_FIREWALL, UTP_GET_RANDOM, clock, UTP_LOG) may have
+	// changed callbacks or connected a socket that drew this id.
+	if (!can_accept_incoming(ctx))
+		return 1;
+	if (ctx->utp_sockets.contains(key)) {
+		UTP_DEBUG_LOG(ctx->log, NULL,
+			"rejected incoming connection, connection already exists");
+		return 1;
 	}
+
+	// Create a new UTP socket to handle this new connection
+	UTPSocket *conn = utp_create_socket(ctx);
+	utp_initialize_socket(conn, addr, uint16(id), uint16(id + 1), uint16(id), init_seq_nr);
+	conn->ack_nr = seq_nr;
+	conn->window_seq_nr = seq_nr;
+	conn->window_ack_nr = (conn->seq_nr - 1) & ACK_NR_MASK;
+	conn->window_usec = pf1->tv_usec;
+	conn->state = CS_SYN_RECV;
+	const bool added = ctx->utp_sockets.add(key, conn);
+	assert(added);
+	(void)added;
+	UTP_DEBUG_LOG(conn->log, "UTP socket initialized");
+
+	const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
+	conn->rto_timeout = ctx->current_ms + SYN_RECV_TIMEOUT;
+
+	// Before the SYN-ACK: the application may report an ICMP error, or hand us the peer's
+	// answer, from UTP_SENDTO. The callbacks for those need a socket it was given.
+	utp_call_on_accept(ctx, conn, to, tolen);
+
+	// we report overhead after on_accept(), because the callbacks are setup now
+	report_received_overhead(conn, len - read, header_overhead); // SYN
+
+	UTP_DEBUG_LOG(ctx->log, NULL, "recv send connect ACK");
+
+	// stamp it with the time after the callbacks above
+	utp_update_clock(ctx);
+	conn->send_ack();
 
 	return 1;
 }

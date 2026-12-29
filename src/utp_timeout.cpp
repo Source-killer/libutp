@@ -238,7 +238,6 @@ void UTPSocket::check_timeouts()
 		break;
 	// prevent warning
 	case CS_UNINITIALIZED:
-	case CS_IDLE:
 	case CS_RESET:
 	case CS_DESTROY:
 		break;

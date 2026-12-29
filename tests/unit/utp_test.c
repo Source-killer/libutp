@@ -410,7 +410,7 @@ struct test_conn test_syn_sent(const struct test_peer *peer, uint64 udp_mtu, uin
 	memset(&c, 0, sizeof c);
 	c.ctx = test_context(udp_mtu);
 	test_track(c.ctx);
-	// utp_initialize_socket() draws the receive id, then seq_nr
+	// utp_connect() draws the receive id, then seq_nr
 	test_set_random(c.ctx, (uint16)(syn_seq - 1));
 	c.s = test_connect(c.ctx, peer);
 	c.peer = peer;

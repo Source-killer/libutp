@@ -154,8 +154,9 @@ public:
 		return iter != map_.end() ? iter->second.get() : nullptr;
 	}
 
-	void add(Key const& key, Value* value) {
-		map_[key].reset(value);
+	// Does not overwrite an existing socket; returns false on a colliding key.
+	[[nodiscard]] bool add(Key const& key, Value* value) {
+		return map_.try_emplace(key, value).second;
 	}
 
 	// Each deletion calls UTP_STATE_DESTROYING, which may add another socket.

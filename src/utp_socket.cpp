@@ -60,39 +60,22 @@ void utp_socket_delete(UTPSocket* sock) {
 }
 
 void utp_initialize_socket(	utp_socket *conn,
-							const struct sockaddr *addr,
-							socklen_t addrlen,
-							bool need_seed_gen,
+							PackedSockAddr const& psaddr,
 							uint16 conn_seed,
 							uint16 conn_id_recv,
-							uint16 conn_id_send)
+							uint16 conn_id_send,
+							uint16 seq_nr)
 {
-	const auto psaddr = PackedSockAddr((const SOCKADDR_STORAGE*)addr, addrlen);
-
-	if (need_seed_gen) {
-		do {
-			conn_seed = utp_call_get_random(conn->ctx, conn);
-		} while (conn->ctx->utp_sockets.contains(UTPSocketKey{ psaddr, conn_seed }));
-
-		conn_id_recv += conn_seed;
-		conn_id_send += conn_seed;
-	}
-
-	conn->state					= CS_IDLE;
 	conn->conn_seed				= conn_seed;
 	conn->conn_id_recv			= conn_id_recv;
 	conn->conn_id_send			= conn_id_send;
 	conn->peer_sockaddr_len		= psaddr.to_sockaddr(&conn->peer_sockaddr);
 	conn->addr					= psaddr;
 
-	// BEP 29 starts an outgoing connection at seq_nr 1. if you need compatibility with 1.8.1,
-	// draw 1 here when connecting, so the two cursors below start there too. it increases
-	// attackability though.
-	conn->seq_nr				= utp_call_get_random(conn->ctx, conn);
+	conn->seq_nr				= seq_nr;
 	conn->fast_resend_seq_nr	= conn->seq_nr;
 	conn->flush_from			= conn->seq_nr;
 
-	utp_update_clock(conn->ctx);
 	conn->last_got_packet		= conn->ctx->current_ms;
 	conn->last_sent_packet		= conn->ctx->current_ms;
 	conn->last_measured_delay	= conn->ctx->current_ms + 0x70000000;
@@ -111,12 +94,8 @@ void utp_initialize_socket(	utp_socket *conn,
 	conn->mtu.floor = conn->mtu.ceiling = conn->mtu.last = conn->mtu_family_floor();
 	conn->mtu.discover_time = 0;
 
-	conn->ctx->utp_sockets.add(UTPSocketKey{ psaddr, conn->conn_id_recv }, conn);
-
 	// we need to fit one packet in the window when we start the connection
 	conn->max_window = conn->get_packet_size();
-
-	UTP_DEBUG_LOG(conn->log, "UTP socket initialized");
 }
 
 utp_socket*	utp_create_socket(utp_context *ctx)
@@ -276,13 +255,27 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 		return -1;
 	}
 
-	utp_initialize_socket(conn, to, tolen, true, 0, 0, 1);
+	const auto psaddr = PackedSockAddr((const SOCKADDR_STORAGE*)to, tolen);
+	uint16 conn_seed = uint16(utp_call_get_random(conn->ctx, conn));
+	// BEP 29 starts an outgoing connection at seq_nr 1. if you need compatibility with 1.8.1,
+	// draw 1 here when connecting, so the two cursors in utp_initialize_socket() start there
+	// too. it increases attackability though.
+	const uint16 init_seq_nr = uint16(utp_call_get_random(conn->ctx, conn));
+	utp_update_clock(conn->ctx);
+	utp_initialize_socket(conn, psaddr, conn_seed, conn_seed, uint16(conn_seed + 1), init_seq_nr);
 
 	assert(conn->cur_window_packets == 0);
 	assert(conn->outbuf.get(conn->seq_nr) == NULL);
 	assert(sizeof(PacketFormatV1) == 20);
 
 	conn->state = CS_SYN_SENT;
+	while (!conn->ctx->utp_sockets.add(UTPSocketKey{ psaddr, conn->conn_id_recv }, conn)) {
+		conn_seed = uint16(utp_call_get_random(conn->ctx, conn));
+		conn->conn_seed = conn_seed;
+		conn->conn_id_recv = conn_seed;
+		conn->conn_id_send = uint16(conn_seed + 1);
+	}
+	UTP_DEBUG_LOG(conn->log, "UTP socket initialized");
 
 	// Create and send a connect message
 
@@ -379,7 +372,6 @@ void UTPSocket::abort_connection(int err)
 {
 	switch(state) {
 		case CS_UNINITIALIZED:
-		case CS_IDLE:
 		case CS_RESET:
 		case CS_DESTROY:
 			UTP_DEBUG_LOG(log, "abort in state %s, ignoring", statenames[state]);
