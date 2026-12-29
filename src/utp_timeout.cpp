@@ -219,10 +219,13 @@ void UTPSocket::check_timeouts()
 		// in case it isn't
 		notify_writable();
 
-		if (state >= CS_CONNECTED && state < CS_GOT_FIN) {
-			if ((int)(ctx->current_ms - last_sent_packet) >= KEEPALIVE_INTERVAL) {
-				send_keep_alive();
-			}
+		const bool connected = state == CS_CONNECTED || state == CS_CONNECTED_FULL;
+		if (ack_scheduled() && (connected || state == CS_SYN_RECV)) {
+			// Drains outside the read loop may call no utp_issue_deferred_acks().
+			send_ack();
+		} else if (connected
+			&& (int)(ctx->current_ms - last_sent_packet) >= KEEPALIVE_INTERVAL) {
+			send_keep_alive();
 		}
 		break;
 	}

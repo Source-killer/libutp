@@ -47,7 +47,7 @@ UTPSocket::~UTPSocket()
 
 	utp_call_on_state_change(ctx, this, UTP_STATE_DESTROYING);
 	// state is CS_DESTROY or CS_UNINITIALIZED and this is detached, so no callback can enqueue it.
-	assert(ida == -1);
+	assert(!ack_scheduled());
 
 	// Free all memory occupied by the socket object.
 	drop_reorder_payload();
@@ -178,8 +178,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->inflight_peak_ms		= 0;
 	conn->clock_drift			= 0;
 	conn->clock_drift_raw		= 0;
-	conn->ida					= -1;	// set the index of every new socket in ack_sockets to
-										// -1, which also means it is not in ack_sockets yet
+	conn->ida					= UTPSocket::ACK_NOT_SCHEDULED;
 
 	memset(conn->extensions, 0, sizeof(conn->extensions));
 

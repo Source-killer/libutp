@@ -57,7 +57,7 @@ application
 | Congestion control | LEDBAT: delay sampling, clock drift, growth and decrease of the congestion window, slow start, loss cuts |
 | Send | Building and sending packets: data, ACK, keepalive, window probe, reset; the send window; the deferred-ACK list |
 | Write | The application's writes, by copy and by reference, into packets |
-| Timers | The RTO, the tail loss probe, keepalives, window probes, close delays, and the deletion of dead sockets |
+| Timers | The RTO, the tail loss probe, deferred ACKs, keepalives, window probes, close delays, and the deletion of dead sockets |
 | MTU search | The floor, the ceiling, probes, black-hole detection |
 | ICMP | ICMP reports: packet too big, hard and soft errors |
 | Lifecycle | Creating, connecting, closing and resetting a socket; socket options; statistics |
