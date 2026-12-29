@@ -28,7 +28,6 @@
 #include <stdio.h>
 
 #include <algorithm>
-#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -138,6 +137,10 @@ class UTPSocketHT {
 	using Map = std::unordered_map<Key, V>;
 
 public:
+	~UTPSocketHT() {
+		clear();
+	}
+
 	[[nodiscard]] auto contains(Key const& key) const {
 		return map_.count(key) != 0U;
 	}
@@ -151,16 +154,31 @@ public:
 		return iter != map_.end() ? iter->second.get() : nullptr;
 	}
 
-	void add(Key const& key, Value* value) {
-		map_[key].reset(value);
+	// Does not overwrite an existing socket; returns false on a colliding key.
+	[[nodiscard]] bool add(Key const& key, Value* value) {
+		return map_.try_emplace(key, value).second;
 	}
 
-	void erase_if(std::function<bool(Map::iterator const&)> pred) {
-		for (auto it = map_.begin(); it != map_.end(); ) {
-			if (pred(it)) {
-				it = map_.erase(it);
-			} else {
-				++it;
+	// Each deletion calls UTP_STATE_DESTROYING, which may add another socket.
+	// Extracting from map_.begin() keeps the map whole during the callback and avoids
+	// erase_if()'s vector allocation inside ~struct_utp_context().
+	void clear() {
+		while (!map_.empty()) {
+			auto const node = map_.extract(map_.begin());
+		}
+	}
+
+	// pred, and the deletion of a socket, call into the application, which may add a socket.
+	// A rehash then invalidates iterators, but not pointers to the elements.
+	template <typename Pred>
+	void erase_if(Pred pred) {
+		std::vector<Map::value_type*> items;
+		items.reserve(map_.size());
+		for (auto& item : map_) items.push_back(&item);
+		for (auto* const item : items) {
+			if (pred(item->second.get())) {
+				// out of the map first: the socket is deleted when `node` goes out of scope
+				auto const node = map_.extract(item->first);
 			}
 		}
 	}

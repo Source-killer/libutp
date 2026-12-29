@@ -272,7 +272,8 @@ typedef struct {
 // Public Functions
 UTP_API	utp_context*	utp_init						(int version);
 // Not from a callback: it frees the context and its sockets, which libutp still uses after the
-// callback returns.
+// callback returns. Also destroys any socket that UTP_STATE_DESTROYING opens, so connecting on
+// every UTP_STATE_DESTROYING never returns.
 UTP_API	void			utp_destroy						(utp_context *ctx);
 // libutp reads UTP_GET_MILLISECONDS with a NULL socket for its timers.
 UTP_API	void			utp_set_callback				(utp_context *ctx, int callback_name, utp_callback_t *proc);

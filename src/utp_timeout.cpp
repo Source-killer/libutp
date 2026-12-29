@@ -238,7 +238,6 @@ void UTPSocket::check_timeouts()
 		break;
 	// prevent warning
 	case CS_UNINITIALIZED:
-	case CS_IDLE:
 	case CS_RESET:
 	case CS_DESTROY:
 		break;
@@ -261,8 +260,7 @@ void utp_check_timeouts(utp_context *ctx)
 	expire_rst_info(ctx);
 
 	ctx->utp_sockets.erase_if(
-		[](auto& item){
-			auto& conn = item->second;
+		[](UTPSocket* conn){
 			conn->check_timeouts();
 			return conn->state == CS_DESTROY;
 		}

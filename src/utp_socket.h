@@ -104,7 +104,6 @@ extern char addrbuf[65];
 
 enum CONN_STATE {
 	CS_UNINITIALIZED = 0,
-	CS_IDLE,
 	CS_SYN_SENT,
 	CS_SYN_RECV,
 	CS_CONNECTED,
@@ -118,7 +117,8 @@ enum CONN_STATE {
 
 #if UTP_DEBUG_LOGGING
 static const cstr statenames[] = {
-	"UNINITIALIZED", "IDLE","SYN_SENT", "SYN_RECV", "CONNECTED","CONNECTED_FULL","GOT_FIN","DESTROY_DELAY","FIN_SENT","RESET","DESTROY"
+	"UNINITIALIZED", "SYN_SENT", "SYN_RECV", "CONNECTED", "CONNECTED_FULL",
+	"GOT_FIN", "DESTROY_DELAY", "FIN_SENT", "RESET", "DESTROY"
 };
 #endif
 
@@ -899,7 +899,8 @@ static inline void removeSocketFromAckList(UTPSocket *conn)
 void expire_rst_info(utp_context *ctx);
 UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint32 const id);
 size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, bool syn, uint64 received_us);
-void utp_initialize_socket(utp_socket *conn, const struct sockaddr *addr, socklen_t addrlen, bool need_seed_gen, uint16 conn_seed, uint16 conn_id_recv, uint16 conn_id_send);
+void utp_initialize_socket(utp_socket *conn, PackedSockAddr const& psaddr,
+	uint16 conn_seed, uint16 conn_id_recv, uint16 conn_id_send, uint16 seq_nr);
 
 static const uint32 PROBE_PADDING_MIN = (2 + 8) + 2;
 
