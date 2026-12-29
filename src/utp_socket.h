@@ -178,21 +178,27 @@ struct DelayHist {
 		}
 	}
 
+	void shift_cur_delay(const uint32 offset)
+	{
+		for (size_t i = 0; i < CUR_DELAY_SIZE; i++) {
+			cur_delay_hist[i] = cur_delay_hist[i] > offset ? cur_delay_hist[i] - offset : 0;
+		}
+	}
+
 	void shift(const uint32 offset)
 	{
-		// the offset should never be "negative"
-		// assert(offset < 0x10000000);
-
 		// increase all of our base delays by this amount
 		// this is used to take clock skew into account
-		// by observing the other side's changes in its base_delay
+		// by observing the other side's changes in its base delay
 		for (size_t i = 0; i < DELAY_BASE_HISTORY; i++) {
 			delay_base_hist[i] += offset;
 		}
 		delay_base += offset;
+		// Keep recent samples relative to the shifted base delay.
+		shift_cur_delay(offset);
 	}
 
-	void add_sample(const uint32 sample, uint64 current_ms)
+	uint32 add_sample(const uint32 sample, uint64 current_ms)
 	{
 		// The two clocks (in the two peers) are assumed not to
 		// progress at the exact same rate. They are assumed to be
@@ -246,42 +252,37 @@ struct DelayHist {
 			delay_base_initialized = true;
 		}
 
-		if (wrapping_compare_less(sample, delay_base_hist[delay_base_idx], TIMESTAMP_MASK)) {
-			// sample is smaller than the current delay_base_hist entry
-			// update it
-			delay_base_hist[delay_base_idx] = sample;
-		}
-
-		// is sample lower than delay_base? If so, update delay_base
-		if (wrapping_compare_less(sample, delay_base, TIMESTAMP_MASK)) {
-			// sample is smaller than the current delay_base
-			// update it
-			delay_base = sample;
-		}
-
-		// this operation may wrap, and is supposed to
-		const uint32 delay = sample - delay_base;
-		// sanity check. If this is triggered, something fishy is going on
-		// it means the measured sample was greater than 32 seconds!
-		//assert(delay < 0x2000000);
-
-		cur_delay_hist[cur_delay_idx] = delay;
-		cur_delay_idx = (cur_delay_idx + 1) % CUR_DELAY_SIZE;
-
-		// once every minute
+		// Rotate the 1-minute bucket before recording cur_delay_hist so the stored
+		// delay matches the current delay_base.
 		if (current_ms - delay_base_time > 60 * 1000) {
+			const uint32 old_base = delay_base;
 			delay_base_time = current_ms;
 			delay_base_idx = (delay_base_idx + 1) % DELAY_BASE_HISTORY;
-			// clear up the new delay base history spot by initializing
-			// it to the current sample, then update it
 			delay_base_hist[delay_base_idx] = sample;
 			delay_base = delay_base_hist[0];
-			// Assign the lowest delay in the last 2 minutes to delay_base
 			for (size_t i = 0; i < DELAY_BASE_HISTORY; i++) {
 				if (wrapping_compare_less(delay_base_hist[i], delay_base, TIMESTAMP_MASK))
 					delay_base = delay_base_hist[i];
 			}
+			// Keep earlier cur_delay_hist entries relative to a raised base delay.
+			if (wrapping_compare_less(old_base, delay_base, TIMESTAMP_MASK))
+				shift_cur_delay(delay_base - old_base);
+		} else {
+			if (wrapping_compare_less(sample, delay_base_hist[delay_base_idx], TIMESTAMP_MASK)) {
+				delay_base_hist[delay_base_idx] = sample;
+			}
+
+			if (wrapping_compare_less(sample, delay_base, TIMESTAMP_MASK)) {
+				delay_base = sample;
+			}
 		}
+
+		// this operation may wrap, and is supposed to
+		const uint32 delay = sample - delay_base;
+
+		cur_delay_hist[cur_delay_idx] = delay;
+		cur_delay_idx = (cur_delay_idx + 1) % CUR_DELAY_SIZE;
+		return delay;
 	}
 
 	uint32 get_value()

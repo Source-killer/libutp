@@ -477,25 +477,36 @@ uint32 update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const uint64 ti
 
 	const uint32 actual_delay = (uint32(pf1->reply_micro)==INT_MAX?0:uint32(pf1->reply_micro));
 
+	// count_acked() keeps min_rtt >= 0 (INT64_MAX when nothing sent once was acked).
+	assert(min_rtt >= 0);
+
 	// if the actual delay is 0, it means the other end
 	// hasn't received a sample from us yet, and doesn't
-	// know what it is. We can't update out history unless
+	// know what it is. We can't update our history unless
 	// we have a true measured sample
 	if (actual_delay != 0) {
-		conn->our_hist.add_sample(actual_delay, conn->ctx->current_ms);
+		const uint32 sample_delay = conn->our_hist.add_sample(actual_delay, conn->ctx->current_ms);
 
 		update_average_delay(conn, actual_delay);
+
+		// A delay estimate past the RTT means a wrong base delay, as after a clock step.
+		// Adjust the base delay to leave what this RTT adds to the shortest one: the queue
+		// built since then, without shifting past the 3-sample minimum delay.
+		const uint64 rtt = uint64(min_rtt); // non-negative per assert above
+		if (sample_delay > rtt) {
+			const uint32 delay = conn->our_hist.get_value();
+			if (delay > rtt) {
+				// queue <= rtt < delay <= sample_delay <= UINT32_MAX
+				const uint32 queue = conn->rtt_hist.delay_base_initialized
+					&& rtt > conn->rtt_hist.delay_base
+					? uint32(rtt - conn->rtt_hist.delay_base) : 0;
+				conn->our_hist.shift(std::min(delay, sample_delay - queue));
+			}
+		}
 	}
 
 	// Their delay base is not shifted when ours falls: a later low delay would shift it back,
 	// which shifts ours again, and both bases spiral away.
-
-	// if the delay estimate exceeds the RTT, adjust the base_delay to
-	// compensate
-	assert(min_rtt >= 0);
-	if (int64(conn->our_hist.get_value()) > min_rtt) {
-		conn->our_hist.shift((uint32)(conn->our_hist.get_value() - min_rtt));
-	}
 
 	return actual_delay;
 }
