@@ -186,9 +186,7 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 	}
 	retransmit_timeout = rto;
 	if (!in_close_wait()) rto_timeout = ctx->current_ms + rto;
-	// if need_resend is set, this packet has already
-	// been considered timed-out, and is not included in
-	// the cur_window anymore
+	// mark_lost() already removed need_resend packets from cur_window.
 	if (!pkt->need_resend) {
 		assert(cur_window >= pkt->payload + pkt->padding);
 		cur_window -= pkt->payload + pkt->padding;

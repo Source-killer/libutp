@@ -346,10 +346,8 @@ struct UTPSocket {
 	// the oldest un-acked packet in the send queue is seq_nr - cur_window_packets
 	uint16 cur_window_packets;
 
-	// how much of the window is used, number of bytes in-flight
-	// packets that have not yet been sent do not count, packets
-	// that are marked as needing to be re-sent (due to a timeout)
-	// don't count either
+	// bytes in flight: sent, unacked payload plus MTU probe padding;
+	// unsent packets and packets marked lost (need_resend) do not count
 	size_t cur_window;
 	// maximum window size, in bytes
 	size_t max_window;
