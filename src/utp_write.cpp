@@ -102,13 +102,11 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 	pkt->payload += payload;
 	pkt->length = header_size + pkt->payload;
 	write_offset += payload;
-	last_rcv_win = get_rcv_window();
 
 	PacketFormatV1* p1 = (PacketFormatV1*)pkt->data;
 	p1->set_version_and_type(1, flags);
 	p1->ext = 0;
 	p1->connid = conn_id_send;
-	p1->windowsize = (uint32)last_rcv_win;
 	p1->ack_nr = ack_nr;
 
 	if (append) {
@@ -307,20 +305,38 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 	return sent;
 }
 
+// States where the peer may still send data and wait for a receive window update.
+// Excluded during UTP_ON_READ (reading): deliver_in_order() has not advanced ack_nr yet and
+// schedules the ACK once delivery finishes.
+[[nodiscard]] static bool accepts_window_update(const UTPSocket *const conn) noexcept
+{
+	return !conn->reading && (conn->state == CS_SYN_RECV
+		|| conn->state == CS_CONNECTED
+		|| conn->state == CS_CONNECTED_FULL);
+}
+
 void utp_read_drained(utp_socket *conn)
 {
 	assert(conn);
 	if (!conn) return;
 
 	assert(conn->state != CS_UNINITIALIZED);
-	if (conn->state == CS_UNINITIALIZED) return;
+	// get_rcv_window() never exceeds opt_rcvbuf; also skips RCV_WIN_UNADVERTISED before first send.
+	if (!accepts_window_update(conn) || conn->opt_rcvbuf <= conn->last_rcv_win) return;
 
 	const size_t rcvwin = conn->get_rcv_window();
+	// UTP_GET_READ_BUFFER_SIZE may have closed, aborted, or re-entered delivery on this socket.
+	if (!accepts_window_update(conn)) return;
 
 	if (rcvwin > conn->last_rcv_win) {
-		// If the last window was 0, send the ACK now; else schedule it
-		if (conn->last_rcv_win == 0) {
+		// Not get_packet_size(): it stays at the MTU floor on a socket that only receives.
+		size_t const ethernet_payload = ETHERNET_MTU - conn->ip_overhead()
+			- conn->get_header_size();
+		size_t const full = std::min(ethernet_payload, conn->opt_rcvbuf);
+		// Send now when the peer may be holding data back behind the last window.
+		if (conn->last_rcv_win == 0 || (conn->last_rcv_win < full && rcvwin >= full)) {
 			utp_update_clock(conn->ctx);
+			if (!accepts_window_update(conn) || rcvwin <= conn->last_rcv_win) return;
 			conn->send_ack();
 		} else {
 			conn->schedule_ack();
