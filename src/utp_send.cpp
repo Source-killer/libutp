@@ -378,12 +378,11 @@ bool UTPSocket::is_full(size_t bytes, const bool resend)
 	// A probe is due: keep room for its padding. In a full window each ACK
 	// frees about one packet, which the next one takes, so padding larger
 	// than that would never fit (mtu_probe_size_for()), and the search would
-	// stall. The window holds at least four packets and the padding
+	// stall. The window holds at least the probe and three packets after it
 	// (mtu_probe_size_wanted()), so the room comes as it drains.
-	size_t const length = bytes + get_header_size();
 	bool lone;
-	size_t const probe_size = mtu_probe_size_wanted(length, lone);
-	size_t const reserve = probe_size != 0 && !lone ? probe_size - length : 0;
+	size_t const probe_size = mtu_probe_size_wanted(lone);
+	size_t const needed = probe_size != 0 && !lone ? probe_size - get_header_size() : bytes;
 
 	// A lone probe is due instead: it goes out only as the oldest packet,
 	// with nothing else in flight. In a full window that stays small, each
@@ -396,13 +395,13 @@ bool UTPSocket::is_full(size_t bytes, const bool resend)
 	// A held packet waits for its window. After the MTU shrinks, a full packet may fit a window
 	// that the held one does not.
 	const bool held = window_holds_oldest();
-	const bool full = held || lone_probe_waits || cur_window + bytes + reserve > max_send;
+	const bool full = held || lone_probe_waits || cur_window + needed > max_send;
 
 	UTP_DEBUG_LOG(log, "is_full:%s. cur_window:%u pkt:%u max:%u cur_window_packets:%u max_window:%u"
 		" reserve:%u lone_probe_waits:%d held:%d"
 		, full ? "true" : "false"
 		, (uint)cur_window, (uint)bytes, (uint)max_send, cur_window_packets
-		, (uint)max_window, (uint)reserve, lone_probe_waits, held);
+		, (uint)max_window, (uint)(needed - bytes), lone_probe_waits, held);
 
 	if (full) {
 		last_maxed_out_window = ctx->current_ms;
@@ -513,10 +512,9 @@ bool UTPSocket::flush_packets()
 bool UTPSocket::sends_each_new_packet()
 {
 	if (mtu_reset_due()) return false;
-	size_t const length = get_packet_size() + get_header_size();
 	// a probe only the oldest packet may carry counts too
 	bool lone;
-	if (mtu_probe_size_wanted(length, lone) != 0) return false;
+	if (mtu_probe_size_wanted(lone) != 0) return false;
 	if (flush_from == seq_nr) return true;
 	if (flush_from != uint16(seq_nr - 1)) return false;
 	const OutgoingPacket *last = outbuf.get(seq_nr - 1);

@@ -645,7 +645,7 @@ struct UTPSocket {
 	bool mtu_no_common_size_above(uint32 floor) const;
 	uint32 mtu_common_size(uint32 lo, uint32 hi, bool median) const;
 	uint32 mtu_grid_size(uint32 lo, uint32 hi) const;
-	size_t mtu_probe_size_wanted(size_t length, bool &lone) const;
+	size_t mtu_probe_size_wanted(bool &lone) const;
 	size_t mtu_probe_size_for(const OutgoingPacket *pkt) const;
 
 	// Give the application the payload of the packet after ack_nr
