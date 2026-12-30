@@ -91,10 +91,44 @@ static void wrong_state(void)
 	utp_destroy(ctx);
 }
 
+// A rejected utp_connect() leaves the socket as it was: the caller still owns it, and an open
+// connection goes on.
+static void rejected_connect(void)
+{
+	const struct sockaddr *addr = (const struct sockaddr *)&test_ipv4.ss;
+	utp_context *ctx = test_context(1452);
+	utp_socket *s = utp_create_socket(ctx);
+	EXPECT(utp_connect(s, NULL, 0) == -1);
+	EXPECT(test_sent_count == 0);
+	EXPECT(utp_connect(s, addr, test_ipv4.len) == 0);
+	utp_destroy(ctx);
+
+	struct test_conn c = test_syn_sent(&test_ipv4, 1452, 1000);
+	EXPECT(utp_connect(c.s, addr, test_ipv4.len) == -1);
+	utp_check_timeouts(c.ctx);
+	EXPECT(test_on_destroying == 0);
+	if (test_on_destroying != 0) {
+		utp_destroy(c.ctx);
+		return; // c.s is freed
+	}
+
+	test_conn_ack(&c, 1000);
+	EXPECT(test_on_connect == 1);
+	EXPECT(utp_connect(c.s, addr, test_ipv4.len) == -1);
+	EXPECT(utp_write(c.s, test_data, 100) == 100);
+	EXPECT(test_type_of(test_sent) == TEST_ST_DATA);
+	test_conn_ack(&c, 1001); // Nagle holds the FIN while DATA is in flight
+	utp_close(c.s);
+	EXPECT(test_type_of(test_sent) == TEST_ST_FIN);
+	EXPECT(test_error == -1);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	no_context();
 	no_socket();
 	wrong_state();
+	rejected_connect();
 	return test_result();
 }

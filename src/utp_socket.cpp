@@ -249,11 +249,9 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 {
 	if (!conn) return -1;
 
-	assert(conn->state == CS_UNINITIALIZED);
-	if (conn->state != CS_UNINITIALIZED) {
-		conn->state = CS_DESTROY;
-		return -1;
-	}
+	if (!to) return -1;
+
+	if (conn->state != CS_UNINITIALIZED) return -1;
 
 	const auto psaddr = PackedSockAddr((const sockaddr_storage*)to, tolen);
 	uint16_t conn_seed = uint16_t(utp_call_get_random(conn->ctx, conn));
