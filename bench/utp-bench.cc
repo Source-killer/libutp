@@ -41,8 +41,11 @@
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <linux/errqueue.h>
 #include <linux/futex.h>
+#include <netinet/icmp6.h>
 #include <netinet/in.h>
+#include <netinet/ip_icmp.h>
 #include <netinet/udp.h> // UDP_GRO, UDP_SEGMENT
 #include <poll.h>
 #include <pthread.h>
@@ -71,6 +74,23 @@
 // Present in libutps that have them (perf/context-time-on-batch-clock); null otherwise.
 extern "C" int utp_context_hold_time(utp_context* ctx) __attribute__((weak));
 extern "C" void utp_context_clear_time(utp_context* ctx) __attribute__((weak));
+
+// utp_icmp_report and UTP_ICMP_V6 of utp.h, which a libutp from before utp_process_icmp() lacks.
+struct IcmpReport
+{
+    uint8_t const* buffer;
+    size_t len;
+    sockaddr const* to;
+    socklen_t tolen;
+    sockaddr const* offender;
+    socklen_t offenderlen;
+    uint32_t flags;
+    uint8_t type, code;
+    uint32_t next_hop_mtu;
+};
+constexpr uint32_t IcmpV6 = 1;
+extern "C" int bench_process_icmp(utp_context* ctx, IcmpReport const* report)
+    __asm__("utp_process_icmp") __attribute__((weak));
 
 namespace
 {
@@ -147,7 +167,7 @@ struct Options
     std::chrono::nanoseconds queue_limit{ std::chrono::milliseconds(100) };
     size_t queue_packets = 0;
     size_t path_mtu = 0; // 0: no limit
-    bool icmp = false;
+    bool icmp = false; // --icmp, which --udp takes too
     // UDP link
     bool udp = false;
     bool mmsg = false;
@@ -296,8 +316,10 @@ OptionSpec const options[] = {
           o.path_mtu = number(a, v) ? static_cast<size_t>(v) : 0;
           return o.path_mtu > IpUdpHeaders;
       } },
-    { "--icmp", nullptr, Scope::Memory, "--path-mtu",
-      "report each such drop to the sender, as ICMP \"fragmentation needed\" with next-hop MTU N would",
+    { "--icmp", nullptr, Scope::Any, "--path-mtu|--udp",
+      "with --path-mtu, report each such drop to the sender, as ICMP \"fragmentation needed\" "
+      "with next-hop MTU N would; with --udp, hand libutp the \"too big\" errors the kernel "
+      "reports (adds icmp)",
       FLAG(o.icmp = true) },
     { "--udp", nullptr, Scope::Any, nullptr, "two UDP sockets instead of the in-memory link", FLAG(o.udp = true) },
     { "--mmsg", nullptr, Scope::Udp, nullptr, "send and read up to 64 datagrams per sendmmsg()/recvmmsg()",
@@ -550,6 +572,8 @@ struct UtpApi
 #define UTP_BENCH_FIELD(n) decltype(&utp_##n) n = &utp_##n;
     UTP_BENCH_API(UTP_BENCH_FIELD)
 #undef UTP_BENCH_FIELD
+    // null where the libutp lacks it
+    int (*process_icmp)(utp_context*, IcmpReport const*) = &bench_process_icmp;
     int (*hold_time)(utp_context*) = &utp_context_hold_time; // null where the libutp lacks it
     void (*clear_time)(utp_context*) = &utp_context_clear_time;
 };
@@ -576,6 +600,7 @@ UtpApi load_api(char const* path)
 #define UTP_BENCH_LOAD(n) api.n = reinterpret_cast<decltype(api.n)>(sym("utp_" #n));
     UTP_BENCH_API(UTP_BENCH_LOAD)
 #undef UTP_BENCH_LOAD
+    api.process_icmp = reinterpret_cast<decltype(api.process_icmp)>(dlsym(lib, "utp_process_icmp"));
     api.hold_time = reinterpret_cast<decltype(api.hold_time)>(dlsym(lib, "utp_context_hold_time"));
     api.clear_time = reinterpret_cast<decltype(api.clear_time)>(dlsym(lib, "utp_context_clear_time"));
     return api;
@@ -653,11 +678,32 @@ struct Peer
         after_call();
     }
 
-    void process_icmp(unsigned char const* buf, size_t len, uint16_t next_hop_mtu)
+    // An ICMP "too big" error. `to`: where our datagram went, which behind NAT is not other->addr
+    void process_icmp(unsigned char const* buf, size_t len, sockaddr_storage const& to,
+                      uint32_t next_hop_mtu)
     {
+        auto const* const addr = reinterpret_cast<sockaddr const*>(&to);
+        bool const v6 = to.ss_family == AF_INET6;
         before_free();
-        api.process_icmp_fragmentation(ctx, buf, len, reinterpret_cast<sockaddr const*>(&other->addr),
-                                       addr_len(other->addr), next_hop_mtu);
+        if (api.process_icmp != nullptr)
+        {
+            IcmpReport r{};
+            r.buffer = buf;
+            r.len = len;
+            r.to = addr;
+            r.tolen = addr_len(to);
+            r.flags = v6 ? IcmpV6 : 0;
+            r.type = v6 ? ICMP6_PACKET_TOO_BIG : ICMP_DEST_UNREACH;
+            r.code = v6 ? 0 : ICMP_FRAG_NEEDED;
+            r.next_hop_mtu = next_hop_mtu;
+            api.process_icmp(ctx, &r);
+        }
+        else
+        {
+            api.process_icmp_fragmentation(
+                ctx, buf, len, addr, addr_len(to),
+                static_cast<uint16_t>(std::min<uint32_t>(next_hop_mtu, UINT16_MAX)));
+        }
         after_call();
     }
 
@@ -1085,7 +1131,8 @@ public:
         Direction& back = dir_[peer.other->side]; // the ICMP for what this peer sent
         for (Packet const& q : back.icmp)
         {
-            peer.process_icmp(q.buf.data(), q.len, static_cast<uint16_t>(opt.path_mtu));
+            peer.process_icmp(q.buf.data(), q.len, peer.other->addr,
+                              static_cast<uint32_t>(opt.path_mtu));
             ++back.icmp_count;
         }
         back.icmp.clear();
@@ -1407,6 +1454,12 @@ public:
             std::exit(1);
         }
         int on = 1;
+        int const recverr = e.level == IPPROTO_IPV6 ? IPV6_RECVERR : IP_RECVERR;
+        if (opt.icmp && setsockopt(e.fd, e.level, recverr, &on, sizeof(on)) != 0)
+        {
+            std::perror("IP_RECVERR");
+            std::exit(1);
+        }
         if (opt.gro && setsockopt(e.fd, IPPROTO_UDP, UDP_GRO, &on, sizeof(on)) != 0)
         {
             std::perror("UDP_GRO");
@@ -1433,7 +1486,7 @@ public:
             flush(from);
             End const& p = end_[from.side];
             set_df(p, (a->flags & UTP_UDP_DONTFRAG) != 0 ? IP_PMTUDISC_PROBE : IP_PMTUDISC_DONT);
-            sendto(p.fd, a->buf, a->len, 0, a->address, a->address_len);
+            send_one(p.fd, a);
             set_df(p, p.pmtudisc);
             ++from.send_calls;
             return;
@@ -1476,7 +1529,7 @@ public:
         }
         else
         {
-            sendto(e.fd, a->buf, a->len, 0, a->address, a->address_len);
+            send_one(e.fd, a);
             ++from.send_calls;
         }
     }
@@ -1484,6 +1537,10 @@ public:
     void receive(Peer& peer) override
     {
         End& e = end_[peer.side];
+        if (opt.icmp)
+        {
+            read_errors(peer, e);
+        }
         if (!opt.mmsg)
         {
             unsigned char buf[65536];
@@ -1581,6 +1638,10 @@ public:
     void print_stats() const override
     {
         std::printf(" rcvbuf_kib %d", rcvbuf_kib_);
+        if (opt.icmp)
+        {
+            std::printf(" icmp %llu", static_cast<unsigned long long>(end_[0].icmp));
+        }
         if (opt.zerocopy)
         {
             std::printf(" zc_queued %llu zc_copied %llu",
@@ -1609,9 +1670,66 @@ private:
         std::unique_ptr<std::array<unsigned char, 2048>[]> copies; // the ones libutp does not keep
         size_t n_copies = 0;
         size_t n_kept = 0; // refs into libutp's buffers: send before libutp may free them
+        uint64_t icmp = 0; // --icmp: errors handed to libutp
         uint64_t zc_queued = 0;
         uint64_t zc_copied = 0;
     };
+
+    // Linux: with IP_RECVERR, a pending ICMP error fails the next send, which sends nothing and
+    // clears the error: send again (ucat.c)
+    static void send_one(int fd, utp_callback_arguments const* a)
+    {
+        if (sendto(fd, a->buf, a->len, 0, a->address, a->address_len) < 0)
+        {
+            sendto(fd, a->buf, a->len, 0, a->address, a->address_len);
+        }
+    }
+
+    // Hands the ICMP "too big" errors on the socket's error queue to libutp.
+    static void read_errors(Peer& peer, End& e)
+    {
+        for (;;)
+        {
+            unsigned char quoted[2048]; // the start of our datagram, as the error quotes it
+            sockaddr_storage to{};
+            alignas(cmsghdr) char ctrl[512];
+            iovec iov{ quoted, sizeof(quoted) };
+            msghdr m{};
+            m.msg_name = &to;
+            m.msg_namelen = sizeof(to);
+            m.msg_iov = &iov;
+            m.msg_iovlen = 1;
+            m.msg_control = ctrl;
+            m.msg_controllen = sizeof(ctrl);
+            ssize_t const n = recvmsg(e.fd, &m, MSG_ERRQUEUE | MSG_DONTWAIT);
+            if (n < 0)
+            {
+                if (errno != EAGAIN && errno != EWOULDBLOCK)
+                {
+                    die("recvmsg(MSG_ERRQUEUE)");
+                }
+                return;
+            }
+            for (cmsghdr* c = CMSG_FIRSTHDR(&m); c != nullptr; c = CMSG_NXTHDR(&m, c))
+            {
+                sock_extended_err err;
+                if (c->cmsg_len < CMSG_LEN(sizeof(err)) ||
+                    (!(c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_RECVERR) &&
+                     !(c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_RECVERR)))
+                {
+                    continue;
+                }
+                std::memcpy(&err, CMSG_DATA(c), sizeof(err));
+                if ((err.ee_origin == SO_EE_ORIGIN_ICMP && err.ee_type == ICMP_DEST_UNREACH &&
+                     err.ee_code == ICMP_FRAG_NEEDED) ||
+                    (err.ee_origin == SO_EE_ORIGIN_ICMP6 && err.ee_type == ICMP6_PACKET_TOO_BIG))
+                {
+                    peer.process_icmp(quoted, static_cast<size_t>(n), to, err.ee_info);
+                    ++e.icmp;
+                }
+            }
+        }
+    }
 
     static void set_df(End const& e, int mode)
     {
@@ -1682,7 +1800,11 @@ private:
             size_t sent = 0;
             while (sent < n_msgs)
             {
-                int const r = sendmmsg(e.fd, msgs + sent, n_msgs - sent, 0);
+                int r = sendmmsg(e.fd, msgs + sent, n_msgs - sent, 0);
+                if (r < 0)
+                {
+                    r = sendmmsg(e.fd, msgs + sent, n_msgs - sent, 0); // as send_one()
+                }
                 ++peer.send_calls;
                 if (r <= 0)
                 {
