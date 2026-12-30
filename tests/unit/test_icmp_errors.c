@@ -908,7 +908,7 @@ static void check_hard_after_close(const struct test_peer *peer, hard_report_fn 
 	utp_destroy(c.ctx);
 }
 
-// Closed while connecting (CS_DESTROY_DELAY), then port unreachable.
+// Closed while connecting (CS_DESTROY), then port unreachable.
 static void check_close_while_connecting(const struct test_peer *peer, hard_report_fn hard, const char *api)
 {
 	uint8_t syn[TEST_HEADER];
@@ -918,7 +918,7 @@ static void check_close_while_connecting(const struct test_peer *peer, hard_repo
 	memcpy(syn, test_sent, sizeof syn);
 	utp_close(s);
 	test_expect(hard(ctx, peer, syn) == 1, "close while connecting %s %s: recognised", peer->name, api);
-	expect_freed(ctx, UTP_ECONNRESET, "close while connecting", peer, api);
+	expect_freed(ctx, -1, "close while connecting", peer, api);
 	utp_destroy(ctx);
 }
 

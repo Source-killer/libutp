@@ -600,7 +600,22 @@ static void check_reset(const struct test_peer *peer, int ext)
 	utp_destroy(c.ctx);
 }
 
-// Closed while connecting, then a RESET: one error, and the socket is freed.
+// Closed while connecting, and the SYN is never answered: no RESET came, so no
+// error is reported, and the socket is freed.
+static void check_close_while_connecting(const struct test_peer *peer)
+{
+	utp_context *ctx = test_context(MTU);
+	test_track(ctx);
+	utp_close(test_connect(ctx, peer));
+	test_now_ms += 60 * 1000;
+	utp_check_timeouts(ctx);
+	test_expect(test_error < 0, "close while connecting %s: no error (%d)", peer->name, test_error);
+	test_expect(test_on_destroying == 1, "close while connecting %s: freed %d times, want 1", peer->name,
+		test_on_destroying);
+	utp_destroy(ctx);
+}
+
+// Closed while connecting, then a RESET: no error, and the socket is freed.
 static void check_reset_after_close(const struct test_peer *peer)
 {
 	utp_context *ctx = test_context(MTU);
@@ -609,7 +624,7 @@ static void check_reset_after_close(const struct test_peer *peer)
 	struct test_pkt const rst = test_pkt(TEST_ST_RESET, test_conn_id_of(test_sent), 300, test_seq_of(test_sent));
 	utp_close(s);
 	test_receive_pkt(ctx, peer, &rst);
-	test_expect(test_error == UTP_ECONNRESET, "reset after close %s: UTP_ECONNRESET (%d)", peer->name, test_error);
+	test_expect(test_error < 0, "reset after close %s: no error (%d)", peer->name, test_error);
 	test_now_ms += 60 * 1000;
 	utp_check_timeouts(ctx);
 	test_expect(test_on_destroying == 1, "reset after close %s: freed %d times, want 1", peer->name,
@@ -649,6 +664,7 @@ static void check_all(const struct test_peer *peer)
 	check_fin_resent(peer);
 	check_reset(peer, 0);
 	check_reset(peer, 3);
+	check_close_while_connecting(peer);
 	check_reset_after_close(peer);
 }
 

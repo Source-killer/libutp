@@ -447,13 +447,10 @@ void utp_close(UTPSocket *conn)
 		conn->write_outgoing_packet(0, ST_FIN, NULL, 0);
 		break;
 
-	case CS_SYN_SENT:
-		utp_update_clock(conn->ctx);
-		conn->rto_timeout = conn->ctx->current_ms + std::min(conn->rto * 2U, 60U);
-		// fall through
 	case CS_GOT_FIN:
 		conn->state = CS_DESTROY_DELAY;
 		break;
+	case CS_SYN_SENT:
 	case CS_SYN_RECV:
 		// fall through
 	default:
