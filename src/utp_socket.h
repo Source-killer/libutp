@@ -43,8 +43,8 @@
 // A connection is reset after 4 unanswered resends, but not before the backed-off timeout has
 // reached this many ms: about 31 s without an ACK, however low the RTO is.
 #define MIN_GIVE_UP_TIMEOUT 16000
-// An accepted connection is half open until the peer shows that it got the SYN-ACK. It ends with
-// UTP_ETIMEDOUT this many ms after the SYN, or after the last repeated SYN answered.
+// A half-open connection gets UTP_ETIMEDOUT this many ms after the SYN, or after the last
+// repeated SYN answered.
 #define SYN_RECV_TIMEOUT 30000
 // The longest wait (ms) between two window probes of a peer that answers them
 #define MAX_WINDOW_PROBE_DELAY 15000

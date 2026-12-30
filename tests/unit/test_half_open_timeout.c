@@ -1,7 +1,6 @@
 /*
- * An accepted connection is half open until the peer shows that it got the
- * SYN-ACK. libutp reports UTP_ETIMEDOUT 30 s after the SYN, or after the last
- * repeated SYN it answered. The application holds the socket since
+ * A half-open connection gets UTP_ETIMEDOUT 30 s after the SYN, or after the
+ * last repeated SYN libutp answered. The application holds the socket since
  * UTP_ON_ACCEPT: it may close it before, during or after that error.
  */
 #include "utp_test.h"
