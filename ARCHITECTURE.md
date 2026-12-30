@@ -66,11 +66,12 @@ application
 | Callbacks | The calls from libutp to the application, and their defaults |
 | Clock | The default clock, and the one clock reading per API call |
 | Platform | The route-MTU lookup and default random numbers of each OS |
-| Support | Peer addresses and their text form, hashing, big-endian integers, small templates |
+| Support | Peer addresses and their text form, hashing, big-endian integers, the delay history, small templates |
 
 An area does the job it owns, and asks the owner for every other job. For
 example, Incoming gives each ACK to the ACK area and each delay sample to
-Congestion control, and the ACK area asks Congestion control for loss cuts.
+Congestion control, the ACK area asks Congestion control for loss cuts, and
+Send asks Congestion control whether a resend goes into a still-full queue.
 
 ### Calls between areas
 
@@ -81,7 +82,7 @@ Congestion control, and the ACK area asks Congestion control for loss cuts.
 | Reorder buffer | Callbacks |
 | ACK | Congestion control, MTU search, Send |
 | Write | Send |
-| Send | MTU search, Callbacks |
+| Send | Congestion control, MTU search, Callbacks |
 | Timers | Receive demux, Reorder buffer, ACK, Congestion control, Send, MTU search, Lifecycle, Callbacks |
 | MTU search | Callbacks |
 | ICMP | Receive demux, MTU search, Send, Lifecycle |

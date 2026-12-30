@@ -118,14 +118,18 @@ delay is corrected for it.
 
 **Slow start**:
 The phase at the start and after a timeout, in which the congestion window
-grows by the bytes acked. It ends at the slow-start threshold, at a loss, or
-when the queueing delay passes a quarter of the target delay.
+grows by the bytes acked. It ends at the slow-start threshold, when a loss
+halves the window, or when the queueing delay passes three quarters of the
+target delay.
 
 **Slow-start threshold (ssthresh)**:
 The congestion window at which slow start ends.
 
 **Loss cut**:
-A decrease of the congestion window as a response to a loss.
+A decrease of the congestion window as a response to a loss: a halving, or the
+restart from one packet after a timeout. The loss of a resend that went out
+within a round trip after the last halving began is part of the same overload,
+and does not halve the window again.
 
 ## Loss and retransmission
 

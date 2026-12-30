@@ -42,13 +42,11 @@ void raise_fallback_rto(UTPSocket *conn, unsigned backed_off) noexcept;
 AckCount count_acked(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16_t pk_ack_nr,
 	const uint8_t *selack_ptr, const uint64_t time);
 int ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, uint16_t pk_ack_nr,
-	const uint8_t *selack_ptr, uint64_t time, int acks, UTPSocket::DelayCredit &credit,
-	uint16_t (&resends)[MAX_EACK]);
+	const uint8_t *selack_ptr, uint64_t time, int acks, uint16_t (&resends)[MAX_EACK]);
 void count_duplicate_ack(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16_t pk_ack_nr,
 	const uint8_t pk_flags, const uint8_t *selack_ptr, const AckCount &count, const uint64_t time);
 void resend_losses(UTPSocket *conn, uint16_t pk_ack_nr, uint8_t pk_flags,
-	const uint8_t *selack_ptr, const uint16_t *resends, int nr, uint64_t cut_send_nr,
-	UTPSocket::DelayCredit &credit);
+	const uint8_t *selack_ptr, const uint16_t *resends, int nr, uint64_t cut_send_nr);
 void resend_deferred_losses(UTPSocket *conn);
 
 #endif //__UTP_ACK_H__

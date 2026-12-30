@@ -445,38 +445,80 @@ static long ack_round(struct test_conn *c, size_t packets, uint64_t rtt_ms, uint
 {
 	(void)utp_write(c->s, test_data, packets * DATA_SIZE);
 	test_now_ms += rtt_ms;
-	c->peer_ack = test_seq_of(test_sent);
-	struct test_pkt ack = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
-	ack.reply_micro = delay_us;
-	test_receive_pkt(c->ctx, c->peer, &ack);
+	test_conn_state(c, test_seq_of(test_sent), 0, delay_us);
 	return test_max_window;
 }
 
 enum { FILL = sizeof test_data / DATA_SIZE }; // packets in one test_data write
 
-// Slow start ends once the delay passes a quarter of the target (100 ms by default). libutp's
+// Slow start ends once the delay passes three quarters of the target (100 ms by default). libutp's
 // delay is the lowest of its last three samples, and at most the round trip, so the rounds with
-// delay take 60 ms. 40 ms ends slow start, though under the 90% of the target that used to.
+// delay take 100 ms.
 static void check_delay_exit(void)
 {
-	for (int queued = 0; queued < 2; ++queued) {
-		uint32_t const delay_us = queued ? 41000 : 21000;
+	enum { BASE_DELAY_US = 1000, LONGEST_US = 75000 };
+	for (int over = 0; over < 2; ++over) {
 		struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
 		for (int round = 0; round < 2; ++round)
-			(void)ack_round(&c, FILL, 20, 1000);
+			(void)ack_round(&c, FILL, 20, BASE_DELAY_US);
 		long before = 0, after = 0;
 		for (int round = 0; round < 3; ++round) {
 			before = after;
-			after = ack_round(&c, FILL, 60, delay_us);
+			after = ack_round(&c, FILL, 100, BASE_DELAY_US + LONGEST_US + over);
 		}
-		if (queued)
-			test_expect(after - before <= 3000, "delay: 40 ms ends slow start, window %ld to %ld",
-				before, after);
+		if (over)
+			test_expect(after - before <= 3000,
+				"delay: over 75 ms ends slow start, window %ld to %ld", before, after);
 		else
-			test_expect(after > before + before / 2, "delay: 20 ms keeps slow start, window %ld to %ld",
-				before, after);
+			test_expect(after > before + before / 2,
+				"delay: 75 ms keeps slow start, window %ld to %ld", before, after);
 		utp_destroy(c.ctx);
 	}
+}
+
+// The delay ends slow start, and then the connection idles until its window is one packet. The next
+// slow start ends at the window that the first one reached.
+static void check_delay_exit_sets_ssthresh(void)
+{
+	enum { LONG_DELAY_US = 81000 };
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+	for (int round = 0; round < 3; ++round)
+		(void)ack_round(&c, FILL, 20, 1000);
+	for (int round = 0; round < 3; ++round) // the third is the first that libutp counts as long
+		(void)ack_round(&c, FILL, 100, LONG_DELAY_US);
+	long const reached = test_max_window;
+	// Each timeout takes a third off. The first that finds one packet restarts slow start.
+	for (int i = 0; i < 30; ++i) {
+		test_now_ms += 1000u << (i < 9 ? i + 1 : 9);
+		utp_check_timeouts(c.ctx);
+	}
+	long before = ack_round(&c, FILL, 20, 1000), window = before;
+	test_expect(before <= DATA_SIZE + 3000,
+		"delay exit: idle leaves one packet, %ld after its ACK", before);
+	for (int round = 0; round < 12; ++round) {
+		before = window;
+		window = ack_round(&c, FILL, 20, 1000);
+		if (window < 2 * before - DATA_SIZE) break;
+	}
+	test_expect(window >= reached && window <= reached + 3000,
+		"delay exit: slow start ends at %ld, and again at %ld", reached, window);
+	utp_destroy(c.ctx);
+}
+
+// Slow start keeps doubling the window below the longest target that an application can want.
+static void check_huge_target(void)
+{
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+	int const target_us = 1000 * 1000 * 1000;
+	test_expect(utp_setsockopt(c.s, UTP_TARGET_DELAY, target_us) == 0, "huge target: set it");
+	long window = ack_round(&c, FILL, 20, 1000);
+	for (int round = 0; round < 3; ++round) {
+		long const before = window;
+		window = ack_round(&c, FILL, 20, 1000);
+		test_expect(window >= 2 * before - DATA_SIZE,
+			"huge target: slow start doubles the window, %ld to %ld", before, window);
+	}
+	utp_destroy(c.ctx);
 }
 
 // A delay over the target ends slow start, and the ACK that ends it applies LEDBAT's cut too.
@@ -977,7 +1019,7 @@ static void check_raised_sndbuf_after_delay(void)
 
 	test_conn_grow(&c, 5); // to a window of SNDBUF packets
 	for (int round = 0; round < 3; ++round)
-		(void)test_conn_round_trip(&c, 60, 41000); // 40 ms queueing delay (> target / 4)
+		(void)test_conn_round_trip(&c, 100, 81000); // 80 ms queueing delay (> 3/4 of target)
 
 	// Idle long enough to restart slow start while keeping ssthresh.
 	for (unsigned i = 0; i < 10; ++i) {
@@ -1028,13 +1070,13 @@ static void check_small_sndbuf_delay_exit(void)
 {
 	struct test_conn c = open_with_sndbuf(DATA_SIZE);
 
-	// Fill CUR_DELAY_SIZE (3) samples above target / 4 before the first data ACK.
+	// Fill CUR_DELAY_SIZE (3) samples above 3/4 of target before the first data ACK.
 	for (int i = 0; i < 3; ++i) {
 		struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
-		p.reply_micro = 41000;
+		p.reply_micro = 81000;
 		test_receive_pkt(c.ctx, c.peer, &p);
 	}
-	long const first_win = ack_round(&c, 1, 60, 41000);
+	long const first_win = ack_round(&c, 1, 100, 81000);
 	test_expect(first_win == DATA_SIZE,
 		"small sndbuf delay: first ACK clamps window to 1 packet (window %ld)", first_win);
 
@@ -1183,6 +1225,8 @@ int main(void)
 	check_lowered_sndbuf_keeps_slow_start();
 	check_idle_at_sndbuf();
 	check_delay_exit();
+	check_delay_exit_sets_ssthresh();
+	check_huge_target();
 	check_delay_exit_cuts();
 	check_app_limited();
 	check_batched_acks(20000);

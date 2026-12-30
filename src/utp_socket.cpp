@@ -81,13 +81,13 @@ void utp_initialize_socket(	utp_socket *conn,
 
 	conn->last_got_packet		= conn->ctx->current_ms;
 	conn->last_sent_packet		= conn->ctx->current_ms;
+	conn->inflight_peak_ms		= conn->ctx->current_ms;
 	// Offset ahead of current_ms until update_delays() runs so utp_get_delays() wraps to a
 	// huge age (0x90000000) and utp_process_udp_received() can detect whether update_delays()
 	// ran during UTP_ON_ACCEPT.
 	static constexpr uint64_t UNMEASURED_DELAY_OFFSET = 0x70000000;
 	conn->last_measured_delay	= conn->ctx->current_ms + UNMEASURED_DELAY_OFFSET;
 	conn->average_sample_time	= conn->ctx->current_ms + 5000;
-	conn->last_rwin_decay		= conn->ctx->current_ms - MAX_WINDOW_DECAY;
 
 	conn->our_hist.clear(conn->ctx->current_ms);
 	conn->their_hist.clear(conn->ctx->current_ms);
@@ -129,6 +129,9 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->timeout_resent		= false;
 	conn->peer_sent_sack		= false;
 	conn->peer_sent_data		= false;
+	conn->halving_active		= false;
+	conn->last_rwin_decay		= 0;
+	conn->loss_halving_us		= 0;
 	conn->last_acked			= 0;
 	conn->latest_acked_send_time	= 0;
 	conn->reordering_seen		= false;
@@ -149,8 +152,10 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->average_delay			= 0;
 	conn->current_delay_samples	= 0;
 	conn->cur_window			= 0;
-	conn->delay_decrease_fraction = 0;
-	conn->delay_increase_fraction = 0;
+	conn->window_fraction		= 0;
+	conn->slower_path			= UTPSocket::SLOWER_PATH_NO;
+	conn->slower_path_last_us	= 0;
+	conn->slower_path_high_us	= 0;
 	conn->eof_pkt				= 0;
 	conn->last_maxed_out_window	= 0;
 	conn->current_delay_sum		= 0;

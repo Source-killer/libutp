@@ -438,7 +438,6 @@ size_t utp_process_incoming(UTPSocket *conn, const uint8_t *packet, size_t len, 
 	// Snapshot the transmission boundary before any resend in response to this packet increments
 	// next_send_nr, so every resend sent here sits above a cut triggered later in the same packet.
 	const uint64_t cut_send_nr = conn->next_send_nr;
-	UTPSocket::DelayCredit credit;
 	const size_t prev_peer_window = conn->max_window_user;
 
 	// Before the window is taken: a peer that has sent data is not half open (peer_half_open()).
@@ -450,7 +449,7 @@ size_t utp_process_incoming(UTPSocket *conn, const uint8_t *packet, size_t len, 
 	const bool connected = complete_connect(conn, pk_ack_nr, pk_flags);
 
 	uint16_t sack_resends[MAX_EACK];
-	const int sack_nr = ack_sent_packets(conn, pf1, pk_ack_nr, selack_ptr, time, acks, credit,
+	const int sack_nr = ack_sent_packets(conn, pf1, pk_ack_nr, selack_ptr, time, acks,
 		sack_resends);
 
 	// Release a held packet, Nagle's tail, or an unsent FIN into even a small window
@@ -467,8 +466,7 @@ size_t utp_process_incoming(UTPSocket *conn, const uint8_t *packet, size_t len, 
 		conn->zerowindow_time = conn->ctx->current_ms + conn->window_probe_delay();
 	}
 
-	resend_losses(conn, pk_ack_nr, pk_flags, selack_ptr, sack_resends, sack_nr, cut_send_nr,
-		credit);
+	resend_losses(conn, pk_ack_nr, pk_flags, selack_ptr, sack_resends, sack_nr, cut_send_nr);
 
 	if (newly_acked && conn->in_close_wait() && conn->cur_window_packets > 0)
 		conn->extend_close_wait(conn->rto);
@@ -478,10 +476,14 @@ size_t utp_process_incoming(UTPSocket *conn, const uint8_t *packet, size_t len, 
 	// no point in invoking the congestion control.
 	// An ACK of only resent packets, or a clock step back, gives no round trip:
 	// skip the update until we have one, or cap the delay at the smoothed one.
-	// After the loss checks above: an ACK that shows a loss cuts the window, not grows it.
-	if (actual_delay != 0 && acked_bytes >= 1 && conn->got_rtt)
-		delay_sample_ms = conn->apply_ccontrol(acked_bytes, credit, prev_peer_window, actual_delay,
-			min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt : int64_t(conn->rtt_us));
+	// After the loss checks above: a halving for loss ends slow start, so the ACK that shows the
+	// loss does not double the window.
+	if (actual_delay != 0 && acked_bytes >= 1 && conn->got_rtt) {
+		const int64_t rtt_cap = min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt
+			: int64_t(std::min<uint64_t>(conn->rtt_us, std::numeric_limits<int64_t>::max()));
+		delay_sample_ms = conn->apply_ccontrol(acked_bytes, prev_peer_window, actual_delay,
+			rtt_cap, time);
+	}
 
 	if (delay_sample_ms >= 0)
 		utp_call_on_delay_sample(conn->ctx, conn, delay_sample_ms);
