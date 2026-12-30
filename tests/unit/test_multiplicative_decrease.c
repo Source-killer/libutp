@@ -53,6 +53,9 @@ static utp_socket *warm_connection(utp_context *ctx, byte *syn)
 	utp_set_callback(ctx, UTP_GET_RANDOM, initial_sequence);
 	utp_socket *s = test_connect(ctx, &test_ipv4);
 	memcpy(syn, test_sent, HEADER);
+	// A 1 ms handshake: a delay above a flight's round trip is then held at what that round
+	// trip adds to 1 ms, not dropped as a step of the peer's clock.
+	++test_now_ms;
 	test_receive_ack(ctx, &test_ipv4, syn, test_seq_of(syn));
 	for (unsigned i = 0; i < 20; ++i)
 		send_and_ack(ctx, s, syn);
