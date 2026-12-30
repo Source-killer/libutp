@@ -66,8 +66,8 @@ static void check_all(const struct test_peer *peer)
 {
 	check_held_write(peer, 0, 0);
 	check_held_write(peer, 1, 0);
-	check_held_write(peer, 0, 1000);
-	check_held_write(peer, 1, 1000);
+	check_held_write(peer, 0, 2000);
+	check_held_write(peer, 1, 2000);
 }
 
 int main(void)
