@@ -66,7 +66,6 @@ endif()
 
 add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     include/libutp/utp.h
-    include/libutp/utp_types.h
     src/utp_ack.cpp
     src/utp_ack.h
     src/utp_api.cpp
@@ -111,9 +110,7 @@ target_compile_definitions(libutp
         $<$<BOOL:${WIN32}>:_CRT_RAND_S>
         $<$<BOOL:${WIN32}>:_WINSOCK_DEPRECATED_NO_WARNINGS>
     PUBLIC
-        $<$<BOOL:${LIBUTP_SHARED}>:UTP_DLL>
-        $<$<BOOL:${WIN32}>:WIN32>
-        $<$<NOT:$<BOOL:${WIN32}>>:POSIX>)
+        $<$<BOOL:${LIBUTP_SHARED}>:UTP_DLL>)
 
 target_include_directories(libutp
     PRIVATE
