@@ -549,18 +549,28 @@ static void update_average_delay(UTPSocket *conn, const uint32_t actual_delay)
 	conn->current_delay_sum += average_delay_sample;
 	++conn->current_delay_samples;
 
-	if (conn->ctx->current_ms > conn->average_sample_time) {
+	const auto elapsed_ms = clock_elapsed(conn->ctx->current_ms, conn->average_sample_time);
+	if (elapsed_ms && *elapsed_ms > AVERAGE_DELAY_SLOT_MS) {
 
-		// The base is the average of the window before, so this average is the slope between the
-		// two windows, in microseconds per 5 seconds. Each sample is in the int32 range, so their
-		// average is too.
-		const int32_t drift = int32_t(conn->current_delay_sum / conn->current_delay_samples);
-		conn->average_delay_base += uint32_t(drift); // may wrap, as the samples do
+		// The base is the average of the window before, so this average is the change between the
+		// two windows. Each sample is in the int32 range, so their average is too.
+		const int32_t change = int32_t(conn->current_delay_sum / conn->current_delay_samples);
+		conn->average_delay_base += uint32_t(change); // may wrap, as the samples do
 
-		conn->average_sample_time += AVERAGE_DELAY_SLOT_MS;
+		conn->average_sample_time = conn->ctx->current_ms;
 
 		conn->current_delay_sum = 0;
 		conn->current_delay_samples = 0;
+
+		// A window with a pause in it says nothing of the drift. Nor does the next one: its base
+		// is from before the pause.
+		const bool after_pause = conn->drift_paused;
+		conn->drift_paused = *elapsed_ms > 2 * AVERAGE_DELAY_SLOT_MS;
+		if (conn->drift_paused || after_pause) return;
+
+		// A window ends at the first sample after 5 s: scale to microseconds per 5 seconds
+		const int32_t drift = int32_t(int64_t(change) * AVERAGE_DELAY_SLOT_MS
+			/ int64_t(*elapsed_ms));
 
 		// clock_drift is a rolling average: a consistent trend shows up in it, and a single
 		// step of the delay does not

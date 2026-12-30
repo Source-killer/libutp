@@ -230,6 +230,7 @@ struct UTPSocket {
 	// maybe_decay_win(), cleared by cut_window_on_timeout() and expire_halving().
 	bool halving_active:1;
 	bool rcv_win_unconfirmed:1; // unconfirmed window on resend, probe, or older seq
+	bool drift_paused:1; // average_delay_base is from before a pause
 	// The UTP_ON_ERROR code of the last ICMP report that left the connection
 	// open, given when a timeout ends it; -1: none since the peer's last packet
 	int8_t icmp_error;
@@ -382,7 +383,7 @@ struct UTPSocket {
 	// the average raw delay sample of the last 5 s window,
 	// or the first raw sample until a window ends. It wraps.
 	uint32_t average_delay_base;
-	// the next time a 5 s window ends
+	// when the 5 s window began
 	uint64_t average_sample_time;
 	// the estimated clock drift between our computer
 	// and the endpoint computer. The unit is microseconds

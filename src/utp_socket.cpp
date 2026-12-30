@@ -89,7 +89,7 @@ void utp_initialize_socket(	utp_socket *conn,
 	// ran during UTP_ON_ACCEPT.
 	static constexpr uint64_t UNMEASURED_DELAY_OFFSET = 0x70000000;
 	conn->last_measured_delay	= conn->ctx->current_ms + UNMEASURED_DELAY_OFFSET;
-	conn->average_sample_time	= conn->ctx->current_ms + AVERAGE_DELAY_SLOT_MS;
+	conn->average_sample_time	= conn->ctx->current_ms;
 
 	conn->our_hist.clear(conn->ctx->current_ms);
 	conn->their_hist.clear(conn->ctx->current_ms);
@@ -132,6 +132,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->peer_sent_data		= false;
 	conn->halving_active		= false;
 	conn->rcv_win_unconfirmed	= false;
+	conn->drift_paused			= false;
 	conn->last_rwin_decay		= 0;
 	conn->loss_halving_us		= 0;
 	conn->last_acked			= 0;
