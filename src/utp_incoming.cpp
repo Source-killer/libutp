@@ -31,7 +31,7 @@
 #include <algorithm>
 #include <limits>
 
-#include "utp_socket.h"
+#include "utp_ack.h"
 
 // How many packets a packet's ack_nr may be behind the last one acked. A packet further behind is
 // dropped: a sender with a spoofed address has to guess ack_nr. An ACK-only packet that late has

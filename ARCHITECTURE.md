@@ -27,8 +27,9 @@ libutp/
 ```
 
 An **area** is one job of the protocol, for example ICMP or the MTU search.
-Each area has one source file in `src/`, named for the area. Two internal
-headers hold what more than one area needs: the wire format, and the socket
+Each area has one source file in `src/`, named for the area, and may have a
+private header when only one or two callers need its declarations. Two shared
+internal headers hold what many areas need: the wire format, and the socket
 state. Support is the exception: each of its helpers has its own files.
 
 ## Layers
