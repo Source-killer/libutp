@@ -209,6 +209,9 @@ struct struct_utp_context {
 	// last_time_*; see utp_clock_floor().
 	bool floor_ms;
 	bool floor_us;
+	// Incremented each time utp_set_callback() replaces UTP_GET_MICROSECONDS, so snapshots
+	// taken before a callback (such as UTP_ON_ACCEPT) detect even same-pointer clock resets.
+	uint64 us_clock_gen;
 	utp_context_stats context_stats;
 	UTPSocket *last_utp_socket;
 	std::vector<UTPSocket*> ack_sockets;

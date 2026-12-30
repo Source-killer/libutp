@@ -938,6 +938,16 @@ static const uint32 PROBE_PADDING_MIN = (2 + 8) + 2;
 		&& int32(peer_time - peer_reply_micro - uint32(send_time)) >= 0;
 }
 
+// Measures how long a packet took, for our next packet to report (BEP 29's timestamp
+// difference). Returns the difference, or 0 if the packet has no timestamp.
+static inline uint32 set_reply_micro(UTPSocket *conn, const uint32 peer_usec,
+	const uint64 time) noexcept
+{
+	// Wire timestamps are the low 32 bits of microseconds, wrapping modulo 2^32.
+	conn->reply_micro = peer_usec == 0 ? 0 : (uint32)time - peer_usec;
+	return conn->reply_micro;
+}
+
 // utp_ccontrol.cpp
 
 uint32 update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const uint64 time,

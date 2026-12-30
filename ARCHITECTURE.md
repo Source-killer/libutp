@@ -88,7 +88,8 @@ Congestion control, and the ACK area asks Congestion control for loss cuts.
 | Socket state | Callbacks |
 | Context | Lifecycle, Callbacks, Platform |
 | Callbacks | Platform |
-| Every area | Wire format, Socket state, Context, Support |
+| Clock | Callbacks |
+| Every area | Wire format, Socket state, Context, Clock, Support |
 
 A call that is not in this table is a design change. Add it to the table in
 the same change, with the reason.

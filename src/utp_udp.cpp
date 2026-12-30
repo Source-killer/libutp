@@ -22,6 +22,7 @@
 
 #include <assert.h>
 
+#include <optional>
 #include <utility>
 
 #include "utp_socket.h"
@@ -189,7 +190,10 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		if (conn->state == CS_SYN_RECV && conn->ack_nr == seq_nr && conn->retransmit_count < 4) {
 			UTP_DEBUG_LOG(ctx->log, NULL, "recv repeated SYN, resend connect ACK");
 
+			const uint32 syn_usec = pf1->tv_usec;
 			const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
+			set_reply_micro(conn, syn_usec, syn_usec == 0 ? 0
+				: (received_us ? received_us : utp_socket_microseconds(ctx, conn)));
 			report_received_overhead(conn, len - read, header_overhead);
 			++conn->retransmit_count;
 			conn->rto_timeout = ctx->current_ms + SYN_RECV_TIMEOUT;
@@ -228,12 +232,13 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 	}
 
 	// Create a new UTP socket to handle this new connection
+	const uint32 syn_usec = pf1->tv_usec;
 	UTPSocket *conn = utp_create_socket(ctx);
 	utp_initialize_socket(conn, addr, uint16(id), uint16(id + 1), uint16(id), init_seq_nr);
 	conn->ack_nr = seq_nr;
 	conn->window_seq_nr = seq_nr;
 	conn->window_ack_nr = (conn->seq_nr - 1) & ACK_NR_MASK;
-	conn->window_usec = pf1->tv_usec;
+	conn->window_usec = syn_usec;
 	conn->state = CS_SYN_RECV;
 	const bool added = ctx->utp_sockets.add(key, conn);
 	assert(added);
@@ -242,6 +247,13 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 
 	const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
 	conn->rto_timeout = ctx->current_ms + SYN_RECV_TIMEOUT;
+	// Snapshot arrival time when no custom clock callback runs before accept (so a slow
+	// UTP_ON_ACCEPT does not inflate reply_micro); custom clocks wait until after accept so
+	// UTP_ON_ACCEPT can attach socket userdata or install a clock callback first.
+	const uint64 clock_gen = ctx->us_clock_gen;
+	const std::optional<uint64> arrival_us = received_us
+		? std::optional<uint64>(received_us) : utp_cached_microseconds(ctx);
+	const uint64 init_delay_ms = conn->last_measured_delay;
 
 	// Before the SYN-ACK: the application may report an ICMP error, or hand us the peer's
 	// answer, from UTP_SENDTO. The callbacks for those need a socket it was given.
@@ -254,6 +266,13 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 
 	// stamp it with the time after the callbacks above
 	utp_update_clock(ctx);
+	// Skip if a re-entrant packet already updated reply_micro during the callbacks
+	// (update_delays() replaces last_measured_delay; a repeated SYN increments retransmit_count).
+	if (syn_usec != 0 && conn->last_measured_delay == init_delay_ms
+		&& conn->retransmit_count == 0) {
+		set_reply_micro(conn, syn_usec, arrival_us && ctx->us_clock_gen == clock_gen
+			? *arrival_us : utp_socket_microseconds(ctx, conn));
+	}
 	conn->send_ack();
 
 	return 1;
