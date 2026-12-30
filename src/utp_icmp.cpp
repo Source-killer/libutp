@@ -98,7 +98,8 @@ static int icmp_too_big(UTPSocket *conn, const uint8_t *buffer, uint32_t next_ho
 	// An IPv4 router that predates RFC 1191 leaves next_hop_mtu 0: no valid size.
 	// A jumbo one at or above the ceiling changes nothing (mtu_too_big()).
 	// next_hop_mtu is an IP datagram size; mtu.ceiling is a UDP payload size
-	uint32_t const reported = next_hop_mtu >= IPV4_MIN_DATAGRAM ? next_hop_mtu - conn->ip_overhead() : 0;
+	uint32_t const reported = next_hop_mtu >= IPV4_MIN_DATAGRAM
+		? next_hop_mtu - conn->ip_overhead() : MTU_REPORTED_NONE;
 	// parse_icmp_payload() checked that `buffer` holds a whole header
 	conn->mtu_too_big(((const PacketFormatV1*)buffer)->seq_nr, reported);
 	return 1;

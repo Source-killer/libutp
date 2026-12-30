@@ -48,19 +48,17 @@ static void check_icmp_lookup(const struct test_peer *peer)
 	utp_destroy(ctx);
 }
 
-// An IPv4 next-hop MTU below 576, the least that every host takes, halves the
-// search range instead, and the search goes on below the new ceiling.
+// An IPv4 next-hop MTU below 576, the least that every host takes, is no valid
+// size. The report quotes the SYN, which is no probe: the search stays as it is.
 static void check_icmp_bogus_mtu(const struct test_peer *peer, uint16_t next_hop)
 {
 	utp_context *ctx = test_context(1452);
 	test_connect(ctx, peer);
 	utp_process_icmp_fragmentation(ctx, test_sent, test_sent_len,
 		(const struct sockaddr *)&peer->ss, peer->len, next_hop);
-	int const floor = test_family_floor(peer);
-	int const ceiling = (floor + 1452) / 2;
 	char what[32];
 	(void)snprintf(what, sizeof what, "icmp next-hop %u", (unsigned)next_hop);
-	test_expect_mtu(what, peer, "ICMP", floor, ceiling, 978);
+	test_expect_mtu(what, peer, "ICMP", test_family_floor(peer), 1452, 1452);
 	utp_destroy(ctx);
 }
 
