@@ -455,7 +455,8 @@ void UTPSocket::mtu_too_big(uint16_t quoted_seq, uint32_t reported)
 		return;
 	}
 
-	if (about_probe) mtu_probe_mark_lost();
+	// The report rules out the probe's size, also when it quotes an older packet
+	if (mtu.probe != NULL && reported < mtu.probe->probe_size) mtu_probe_mark_lost();
 	// A report at or above the ceiling teaches nothing (RFC 8899, section
 	// 4.6.2): leave the probe, its losses, and the ceiling state alone.
 	if (reported < mtu.ceiling) {
