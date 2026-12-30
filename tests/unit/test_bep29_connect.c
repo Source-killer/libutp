@@ -1,14 +1,19 @@
 /*
  * BEP 29's handshake, from both ends. The initiator sends SYN with its
  * receive id and sends on id + 1; the acceptor answers with a STATE packet
- * (the SYN-ACK) on the SYN's id and receives on id + 1. An unanswered SYN is
- * resent, then given up; a RESET in answer to it is reported.
+ * (the SYN-ACK) on the SYN's id and receives on id + 1. Only the SYN-ACK
+ * connects the initiator. An unanswered SYN is resent, then given up; a RESET
+ * in answer to it is reported.
  */
 #include "utp_test.h"
 
 static uint64 on_firewall_allow(utp_callback_arguments *a) { (void)a; return 0; }
 static uint64 on_firewall_block(utp_callback_arguments *a) { (void)a; return 1; }
 static uint64 on_firewall_block_high(utp_callback_arguments *a) { (void)a; return (uint64)1 << 32; }
+
+// Furthest ack_nr behind the SYN that passes utp_incoming.cpp's outer ack_nr
+// window: cur_window_packets (1) + ACK_NR_ALLOWED_WINDOW (3).
+enum { SYN_ACK_WINDOW = 4 };
 
 // libutp opens the connection; the test's SYN-ACK must carry its receive id
 // and ack the SYN.
@@ -35,6 +40,17 @@ static void check_initiator(const struct test_peer *peer)
 	synack.ack_nr = 0x1005;
 	test_receive_pkt(ctx, peer, &synack);
 	test_expect(test_on_connect == 0, "initiator %s: a SYN-ACK acking a packet never sent is ignored", peer->name);
+
+	static const uint16 stale_acks[] = { 0x1001 - 1, 0x1001 - SYN_ACK_WINDOW };
+	for (size_t i = 0; i < sizeof stale_acks / sizeof stale_acks[0]; i++) {
+		struct test_pkt bogus = synack;
+		bogus.seq_nr = 9000;
+		bogus.ack_nr = stale_acks[i];
+		test_receive_pkt(ctx, peer, &bogus);
+		test_expect(test_on_connect == 0,
+			"initiator %s: STATE with ack_nr 0x%04x before SYN is ignored",
+			peer->name, stale_acks[i]);
+	}
 
 	synack.ack_nr = 0x1001;
 	test_receive_pkt(ctx, peer, &synack);
@@ -175,34 +191,121 @@ static void check_refused(const struct test_peer *peer)
 	}
 }
 
-// An unanswered SYN is resent after 3 s, again after twice that, and the
-// connection fails with UTP_ETIMEDOUT at the third timeout.
-static void check_syn_timeout(const struct test_peer *peer)
+enum { NO_PACKET = -1, SYN_SEQ = 0x1001 };
+
+// DATA or FIN that comes before the SYN-ACK, whether lost or reordered, is
+// ignored: it neither acks the SYN nor pollutes delay, RTT or ack_nr.
+static void check_before_synack(const struct test_peer *peer, int type)
 {
-	utp_context *ctx = test_context(1452);
-	test_track(ctx);
-	test_connect(ctx, peer);
-	uint16 const seq = test_seq_of(test_sent);
+	const char *const payload = type == TEST_ST_DATA ? "hello" : NULL;
+
+	// Lost SYN-ACK: the early packet is ignored, the SYN is resent with no
+	// delay echo, and the SYN-ACK that answers it connects.
+	struct test_conn c = test_syn_sent(peer, 1452, SYN_SEQ);
+	c.peer_ack = SYN_SEQ;
+	test_now_ms += 50;
+	test_send_str(&c, type, c.peer_seq, payload);
+	test_expect(test_on_connect == 0 && test_read_len == 0 && test_on_eof == 0
+		&& utp_get_rtt(c.s, NULL) == -1 && !test_flush_ack(&c),
+		"before SYN-ACK %s: type %d is ignored", peer->name, type);
+
+	size_t const sent = test_sent_count;
+	test_now_ms += 3000;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_sent_count == sent + 1 && test_type_of(test_sent) == TEST_ST_SYN
+		&& test_seq_of(test_sent) == SYN_SEQ && test_be32(test_sent + 8) == 0,
+		"before SYN-ACK %s: after type %d the SYN is resent (%zu sent)",
+		peer->name, type, test_sent_count - sent);
+
+	test_conn_ack(&c, SYN_SEQ);
+	test_expect(test_on_connect == 1,
+		"before SYN-ACK %s: the SYN-ACK connects after type %d", peer->name, type);
+	test_send_str(&c, type, c.peer_seq, payload);
+	test_expect(type == TEST_ST_DATA ? test_read_len == 5 : test_on_eof == 1,
+		"before SYN-ACK %s: type %d is taken when resent", peer->name, type);
+	utp_destroy(c.ctx);
+
+	// Reordered SYN-ACK before RTO: an out-of-order early packet leaves
+	// RTT and the peer's stream start intact.
+	c = test_syn_sent(peer, 1452, SYN_SEQ);
+	c.peer_ack = SYN_SEQ;
+	test_now_ms += 50;
+	test_send_str(&c, type, (uint16)(c.peer_seq + 1), payload);
+	test_now_ms += 20;
+	test_conn_ack(&c, SYN_SEQ);
+	uint32 rtt_us = 0;
+	int const got_rtt = utp_get_rtt(c.s, &rtt_us);
+	test_expect(test_on_connect == 1 && got_rtt == 0 && rtt_us == 70000,
+		"reordered SYN-ACK %s: type %d leaves SYN RTT intact (%u us)",
+		peer->name, type, (unsigned)rtt_us);
+	test_expect(utp_write(c.s, test_data, 10) == 10
+		&& test_ack_of(test_sent) == (uint16)(c.peer_seq - 1),
+		"reordered SYN-ACK %s: type %d leaves ack_nr intact", peer->name, type);
+	test_send_str(&c, TEST_ST_DATA, c.peer_seq, "hello");
+	test_expect(test_read_len == 5 && test_on_eof == 0,
+		"reordered SYN-ACK %s: earlier DATA after type %d is read", peer->name, type);
+	test_send_str(&c, type, (uint16)(c.peer_seq + 1), payload);
+	test_expect(type == TEST_ST_DATA ? test_read_len == 10 : test_on_eof == 1,
+		"reordered SYN-ACK %s: resent type %d is taken", peer->name, type);
+	utp_destroy(c.ctx);
+}
+
+// Wraparound around 0: STATE with ack_nr behind or ahead of the SYN is
+// ignored, and the matching SYN-ACK still connects.
+static void check_syn_ack_wrap(const struct test_peer *peer)
+{
+	static const uint16 syn_seqs[] = { 0, 0xffff };
+	for (size_t i = 0; i < sizeof syn_seqs / sizeof syn_seqs[0]; i++) {
+		uint16 const seq = syn_seqs[i];
+		struct test_conn c = test_syn_sent(peer, 1452, seq);
+		test_conn_ack(&c, (uint16)(seq - 1));
+		test_conn_ack(&c, (uint16)(seq - SYN_ACK_WINDOW));
+		test_conn_ack(&c, (uint16)(seq + 1));
+		test_expect(test_on_connect == 0,
+			"syn ack wrap %s: SYN 0x%04x ignores non-matching STATE",
+			peer->name, seq);
+		test_conn_ack(&c, seq);
+		test_expect(test_on_connect == 1,
+			"syn ack wrap %s: SYN 0x%04x connects on matching SYN-ACK",
+			peer->name, seq);
+		utp_destroy(c.ctx);
+	}
+}
+
+// An unanswered SYN is resent after 3 s, again after twice that, and the
+// connection fails with UTP_ETIMEDOUT at the third timeout. `early` is the
+// type of a non-SYN-ACK packet the peer sends first, or NO_PACKET: it changes
+// nothing.
+static void check_syn_timeout(const struct test_peer *peer, int early)
+{
+	struct test_conn c = test_syn_sent(peer, 1452, SYN_SEQ);
+	if (early != NO_PACKET) {
+		c.peer_ack = early == TEST_ST_STATE ? (uint16)(SYN_SEQ - 1) : SYN_SEQ;
+		test_send_str(&c, early, c.peer_seq, early == TEST_ST_DATA ? "hello" : NULL);
+	}
 	uint64 resent_at[4] = { 0 };
 	size_t resends = 0;
 	uint64 failed_at = 0;
 	for (uint64 t = 1500; t <= 30000 && failed_at == 0; t += 500) {
 		size_t const before = test_sent_count;
 		test_now_ms = t;
-		utp_check_timeouts(ctx);
+		utp_check_timeouts(c.ctx);
 		if (test_sent_count != before && resends < 4) {
 			resent_at[resends++] = t;
-			test_expect(test_type_of(test_sent) == TEST_ST_SYN && test_seq_of(test_sent) == seq,
+			test_expect(test_type_of(test_sent) == TEST_ST_SYN
+				&& test_seq_of(test_sent) == SYN_SEQ,
 				"syn timeout %s: the same SYN is resent", peer->name);
 		}
 		if (test_error >= 0) failed_at = t;
 	}
 	test_expect(resends == 2 && resent_at[0] == 4000 && resent_at[1] == 10000,
-		"syn timeout %s: %zu resends, at %u and %u ms (want 4000 and 10000)", peer->name, resends,
+		"syn timeout %s, early type %d: %zu resends, at %u and %u ms "
+		"(want 4000 and 10000)", peer->name, early, resends,
 		(unsigned)resent_at[0], (unsigned)resent_at[1]);
-	test_expect(failed_at == 22000 && test_error == UTP_ETIMEDOUT, "syn timeout %s: UTP_ETIMEDOUT at %u ms",
-		peer->name, (unsigned)failed_at);
-	utp_destroy(ctx);
+	test_expect(failed_at == 22000 && test_error == UTP_ETIMEDOUT,
+		"syn timeout %s, early type %d: UTP_ETIMEDOUT at %u ms",
+		peer->name, early, (unsigned)failed_at);
+	utp_destroy(c.ctx);
 }
 
 // A RESET in answer to the SYN refuses the connection.
@@ -225,7 +328,13 @@ static void check_all(const struct test_peer *peer)
 	check_repeated_syn(peer);
 	check_repeated_syn_limit(peer);
 	check_refused(peer);
-	check_syn_timeout(peer);
+	check_syn_timeout(peer, NO_PACKET);
+	check_syn_timeout(peer, TEST_ST_DATA);
+	check_syn_timeout(peer, TEST_ST_FIN);
+	check_syn_timeout(peer, TEST_ST_STATE);
+	check_before_synack(peer, TEST_ST_DATA);
+	check_before_synack(peer, TEST_ST_FIN);
+	check_syn_ack_wrap(peer);
 	check_syn_reset(peer);
 }
 

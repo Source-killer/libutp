@@ -148,8 +148,8 @@ static bool complete_connect(UTPSocket *conn, const uint16 pk_ack_nr, const uint
 		conn->rto_timeout = 0;
 	}
 
-	// Outgoing connection completion
-	if (pk_flags == ST_STATE && conn->state == CS_SYN_SENT)	{
+	// Outgoing connection completion: utp_process_incoming() lets only the SYN-ACK get here
+	if (conn->state == CS_SYN_SENT) {
 		conn->state = CS_CONNECTED;
 		conn->max_window = conn->initial_window();
 		connected = true;
@@ -296,6 +296,16 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 		|| wrapping_compare_less(pk_ack_nr, conn->seq_nr - 1 - curr_window, ACK_NR_MASK))) {
 		UTP_DEBUG_LOG(conn->log, "Invalid ack_nr: %u. our seq_nr: %u last unacked: %u"
 			, pk_ack_nr, conn->seq_nr, conn->oldest_seq());
+		return 0;
+	}
+
+	// BEP 29 connects us only on the SYN-ACK: an ST_STATE that acks the SYN.
+	// An earlier DATA or FIN must not ack the SYN or connect us (its seq_nr
+	// does not say where the peer's stream starts), and an ST_STATE that
+	// does not ack the SYN would connect with the SYN still unacked.
+	if (conn->state == CS_SYN_SENT
+		&& (pk_flags != ST_STATE || pk_ack_nr != conn->oldest_seq())) {
+		UTP_DEBUG_LOG(conn->log, "Ignored %s before the SYN-ACK", flagnames[pk_flags]);
 		return 0;
 	}
 
