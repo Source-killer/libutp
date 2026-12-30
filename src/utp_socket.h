@@ -341,7 +341,8 @@ struct UTPSocket {
 	PeerSockAddr peer_sockaddr;
 	utp_context *ctx;
 
-	int ida; //for ack socket list
+	static constexpr int ACK_NOT_SCHEDULED = -1;
+	int ida; // index in ctx->ack_sockets, or ACK_NOT_SCHEDULED
 	socklen_t peer_sockaddr_len; // here rather than beside peer_sockaddr: fills the hole before cur_window
 
 	uint16 retransmit_count;
@@ -839,6 +840,7 @@ struct UTPSocket {
 	{
 		return cur_window == 0 && (int)(ctx->current_ms - zerowindow_time) >= 0;
 	}
+	[[nodiscard]] bool ack_scheduled() const noexcept { return ida != ACK_NOT_SCHEDULED; }
 	// Waiting out a close delay (CS_GOT_FIN or CS_DESTROY_DELAY); no RTO retransmits run here.
 	[[nodiscard]] bool in_close_wait() const noexcept
 	{
@@ -911,11 +913,11 @@ struct UTPSocket {
 static inline void removeSocketFromAckList(UTPSocket *conn)
 {
 	const auto ida = conn->ida;
-	if (ida < 0)
+	if (!conn->ack_scheduled())
 		return;
 
 	auto& acks = conn->ctx->ack_sockets;
-	assert(acks[ida]->ida == ida);
+	assert(ida >= 0 && acks[ida]->ida == ida);
 
 	// fast-remove `conn` from acks by swapping w/last and resizing.
 	// update `ida` index for both swapped sockets.
@@ -923,7 +925,7 @@ static inline void removeSocketFromAckList(UTPSocket *conn)
 	std::swap(acks[ida], acks.back());
 	acks[ida]->ida = ida;
 	acks.resize(acks.size() - 1U);
-	conn->ida = -1;
+	conn->ida = UTPSocket::ACK_NOT_SCHEDULED;
 }
 
 void expire_rst_info(utp_context *ctx);

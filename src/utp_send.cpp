@@ -47,7 +47,7 @@ void send_to_addr(utp_context *ctx, const byte *p, size_t len, const PackedSockA
 
 void UTPSocket::schedule_ack()
 {
-	if (ida == -1){
+	if (!ack_scheduled()) {
 		UTP_DEBUG_LOG(log, "schedule_ack");
 		ida = ctx->ack_sockets.size();
 		ctx->ack_sockets.push_back(this);
@@ -177,7 +177,7 @@ void utp_issue_deferred_acks(utp_context *ctx)
 void UTPSocket::send_keep_alive()
 {
 	// A due ACK does the job of the keepalive too, and the peer needs its ack_nr.
-	if (ida != -1) {
+	if (ack_scheduled()) {
 		send_ack();
 		return;
 	}

@@ -460,6 +460,8 @@ static void check_small_window_accepted(const struct test_peer *peer)
 		p.data = test_data;
 		p.len = 1;
 		test_receive_pkt(c.ctx, c.peer, &p);
+		// else the timers send this ACK while the probe is awaited
+		(void)test_flush_ack(&c);
 		char what[80];
 		snprintf(what, sizeof what, "accepted at %llu ms, %s", (unsigned long long)clocks[i], peer->name);
 		expect_window_probe(&c, what, INITIAL_RTO, 100);

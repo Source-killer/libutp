@@ -325,21 +325,26 @@ void utp_read_drained(utp_socket *conn)
 	// get_rcv_window() never exceeds opt_rcvbuf; also skips RCV_WIN_UNADVERTISED before first send.
 	if (!accepts_window_update(conn) || conn->opt_rcvbuf <= conn->last_rcv_win) return;
 
+	// Not get_packet_size(): it stays at the MTU floor on a socket that only receives.
+	size_t const ethernet_payload = ETHERNET_MTU - conn->ip_overhead()
+		- conn->get_header_size();
+	// Avoid re-querying the read buffer when an ACK is already due and cannot send immediately.
+	if (conn->ack_scheduled() && conn->last_rcv_win >= ethernet_payload) return;
+
 	const size_t rcvwin = conn->get_rcv_window();
 	// UTP_GET_READ_BUFFER_SIZE may have closed, aborted, or re-entered delivery on this socket.
 	if (!accepts_window_update(conn)) return;
 
 	if (rcvwin > conn->last_rcv_win) {
-		// Not get_packet_size(): it stays at the MTU floor on a socket that only receives.
-		size_t const ethernet_payload = ETHERNET_MTU - conn->ip_overhead()
-			- conn->get_header_size();
 		size_t const full = std::min(ethernet_payload, conn->opt_rcvbuf);
 		// Send now when the peer may be holding data back behind the last window.
 		if (conn->last_rcv_win == 0 || (conn->last_rcv_win < full && rcvwin >= full)) {
 			utp_update_clock(conn->ctx);
 			if (!accepts_window_update(conn) || rcvwin <= conn->last_rcv_win) return;
 			conn->send_ack();
-		} else {
+		// Schedule once the window has doubled or the buffer is empty: libtorrent counts every
+		// ACK with the same ack_nr as a duplicate and resends at the third.
+		} else if (rcvwin >= std::min(2 * conn->last_rcv_win, conn->opt_rcvbuf)) {
 			conn->schedule_ack();
 		}
 	}
