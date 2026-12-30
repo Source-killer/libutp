@@ -237,10 +237,6 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 
 	size_t sent = 0;
 
-	#if UTP_DEBUG_LOGGING
-	size_t param = bytes;
-	#endif
-
 	if (conn->state != CS_CONNECTED) {
 		UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = false (not CS_CONNECTED)", (uint)bytes);
 		return 0;
@@ -248,14 +244,19 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 
 	utp_update_clock(conn->ctx);
 
-	// don't send unless it will all fit in the window
-	size_t packet_size = conn->new_packet_size();
-	size_t num_to_send = std::min(bytes, packet_size);
-	// Behind a peer window below a full packet, count the bytes that wait too: is_write_full() does
-	// not, and the packet they are in would outgrow the window.
-	while (!conn->is_write_full(num_to_send)
-		&& (conn->max_window_user >= packet_size
-			|| conn->cur_window + conn->unsent_payload() + num_to_send <= conn->max_window_user)) {
+	while (bytes > 0) {
+		// don't send unless it will all fit in the window;
+		// sending packets may have lowered the floor (mtu_reset())
+		const size_t packet_size = conn->new_packet_size();
+		const size_t num_to_send = std::min(bytes, packet_size);
+		if (conn->is_write_full(num_to_send)) {
+			// Bytes are left, so mark the socket as not being writable: UTP_STATE_WRITABLE has
+			// to follow.
+			conn->state = CS_CONNECTED_FULL;
+			UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = false", (uint)bytes);
+			return sent;
+		}
+
 		// Send an outgoing packet.
 		// Also add it to the outgoing of packets that have been sent but not ACKed.
 
@@ -285,24 +286,9 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 		// The sendto callback may have closed or aborted the connection, or filled the window.
 		// After a close, the next packet written would take the place of the queued FIN.
 		if (conn->state != CS_CONNECTED) return sent;
-		// sending them may have lowered the floor (mtu_reset())
-		packet_size = conn->new_packet_size();
-		num_to_send = std::min(bytes, packet_size);
-
-		if (num_to_send == 0) {
-			UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = true", (uint)param);
-			return sent;
-		}
 	}
 
-	bool full = conn->is_write_full(packet_size);
-	if (full) {
-		// mark the socket as not being writable.
-		conn->state = CS_CONNECTED_FULL;
-	}
-
-	UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = %s", (uint)bytes, full ? "false" : "true");
-
+	UTP_DEBUG_LOG(conn->log, "UTP_Write %u bytes = true", (uint)sent);
 	return sent;
 }
 

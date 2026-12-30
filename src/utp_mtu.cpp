@@ -70,7 +70,7 @@ size_t UTPSocket::mtu_probe_size_for(const OutgoingPacket *pkt) const
 		return 0;
 	bool const oldest = pkt_seq_nr == oldest_seq();
 	bool lone;
-	size_t const probe_size = mtu_probe_size_wanted(pkt->length, lone);
+	size_t const probe_size = mtu_probe_size_wanted(lone);
 	if (lone && !oldest) return 0;
 	// the padding counts against the window too (pkt->padding); is_full()
 	// keeps room for it
@@ -78,16 +78,17 @@ size_t UTPSocket::mtu_probe_size_for(const OutgoingPacket *pkt) const
 	return probe_size;
 }
 
-// The size a new data packet of `length` bytes, header included, is to be
-// probed at, once the window has room for its padding; 0 if it is not to be a
-// probe. `lone`: only with no packet before it in flight.
-// mtu_probe_size_for() describes the rules.
-size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool &lone) const
+// The size a new data packet is to be probed at, once the window has room for
+// its padding; 0 if it is not to be a probe. `lone`: only with no packet before
+// it in flight. mtu_probe_size_for() describes the rules.
+size_t UTPSocket::mtu_probe_size_wanted(bool &lone) const
 {
 	lone = false;
 	if (mtu.floor >= mtu.ceiling || mtu.probe != NULL) return 0;
-	// no probe fits: see the last check below
-	if (max_send() < length + PROBE_PADDING_MIN - get_header_size()) return 0;
+	size_t const max_send = this->max_send();
+	uint32 const min_probe = mtu.floor + PROBE_PADDING_MIN;
+	// no probe fits: even the smallest padded probe exceeds max_send
+	if (max_send < min_probe - get_header_size()) return 0;
 
 	// A probe bigger than a window the peer or UTP_SNDBUF keep smaller would
 	// never go out, and the search would stop: take the next lower common
@@ -96,25 +97,26 @@ size_t UTPSocket::mtu_probe_size_wanted(size_t length, bool &lone) const
 	size_t target = mtu.last;
 	size_t const room = std::min(send_buffer(), max_window_user);
 	while (target - mtu.floor > MTU_SEARCH_DONE_GAP && room < target - get_header_size()) {
-		uint32 const common = mtu_common_size(mtu.floor + PROBE_PADDING_MIN, (uint32)target, false);
+		uint32 const common = mtu_common_size(min_probe, (uint32)target, false);
 		target = common != 0 ? common : (mtu.floor + target) / 2;
 	}
-	// a full packet near the end of the search has no room for the padding
-	// at the target: probe the smallest size that has
-	size_t const probe_size = std::max<size_t>(target, length + PROBE_PADDING_MIN);
+	// near the end of the search, target may have no room for a full packet's
+	// padding: probe the smallest size that has
+	size_t const probe_size = std::max<size_t>(target, min_probe);
 	if (probe_size > mtu.ceiling) return 0;
 
-	size_t const padding = probe_size - length;
-	// the probe, its padding, and enough packets after it to raise
+	size_t const probe_payload = probe_size - get_header_size();
+	// the probe (padded to probe_size) and enough packets after it to raise
 	// duplicate ACKs
-	size_t const probe_window = (DUPLICATE_ACKS_BEFORE_RESEND + 1) * get_packet_size() + padding;
-	bool const window_stays_small = !slow_start || room < probe_window;
-	// Before the first RTT sample, a timeout takes seconds to show a lone probe lost.
-	if (max_send() < probe_window && !(window_stays_small && got_rtt)) return 0;
-	// A lone probe must fit once the window drains: otherwise is_full()
-	// holds every new packet for a probe mtu_probe_size_for() never sends
-	if (max_send() < probe_size - get_header_size()) return 0;
-	lone = max_send() < probe_window;
+	size_t const probe_window = DUPLICATE_ACKS_BEFORE_RESEND * get_packet_size() + probe_payload;
+	if (max_send < probe_window) {
+		bool const window_stays_small = !slow_start || room < probe_window;
+		// Before the first RTT sample, a timeout takes seconds to show a lone probe lost.
+		// A lone probe must fit once the window drains: otherwise is_full() holds every
+		// new packet for a probe mtu_probe_size_for() never sends.
+		if (!window_stays_small || !got_rtt || max_send < probe_payload) return 0;
+		lone = true;
+	}
 	return probe_size;
 }
 
