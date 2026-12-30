@@ -84,7 +84,7 @@ Congestion control, and the ACK area asks Congestion control for loss cuts.
 | Timers | Receive demux, Reorder buffer, ACK, Congestion control, Send, MTU search, Lifecycle, Callbacks |
 | MTU search | Callbacks |
 | ICMP | Receive demux, MTU search, Send, Lifecycle |
-| Lifecycle | Reorder buffer, MTU search, Send, Callbacks |
+| Lifecycle | Receive demux, Reorder buffer, MTU search, Send, Callbacks |
 | Socket state | Callbacks |
 | Context | Lifecycle, Callbacks, Platform |
 | Callbacks | Platform |

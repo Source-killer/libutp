@@ -48,7 +48,7 @@ static UTPSocket* parse_icmp_payload(utp_context *ctx, const byte *buffer, size_
 
 	const PacketFormatV1 *pf = (PacketFormatV1*)buffer;
 	const byte version = UTP_Version(pf);
-	const uint32 id = uint32(pf->connid);
+	const uint16 id = pf->connid;
 
 	// ICMP quotes a packet we sent, and libutp never sends an extension type above UTP_EXT_BITS.
 	if (version != 1 || pf->ext > UTP_EXT_BITS) {
@@ -106,8 +106,9 @@ static int icmp_too_big(UTPSocket *conn, const byte *buffer, uint32 next_hop_mtu
 }
 
 // The report quotes a packet the peer has not acked, so it is about the
-// connection as it is now (RFC 5927 4.1): a SYN, DATA or FIN in the send
-// window, or an ACK that still carries the next seq_nr and a recent ack_nr.
+// connection as it is now (RFC 5927 4.1): a sent SYN, DATA or FIN still
+// unacked in the send window, or an ACK whose seq_nr has no later packet
+// acked and whose ack_nr is recent.
 // A receiving connection sends only ACKs, all with the same seq_nr.
 static bool icmp_in_flight(const UTPSocket *conn, const PacketFormatV1 *pf)
 {
@@ -115,21 +116,43 @@ static bool icmp_in_flight(const UTPSocket *conn, const PacketFormatV1 *pf)
 	switch (pf->type()) {
 		case ST_SYN:
 		case ST_DATA:
-		case ST_FIN:
-			return uint16(conn->seq_nr - 1 - seq) < conn->cur_window_packets;
-		case ST_STATE:
-			return conn->state != CS_SYN_SENT && uint16(conn->seq_nr - seq) <= conn->cur_window_packets
-				&& uint16(conn->ack_nr - pf->ack_nr) <= 1;
+		case ST_FIN: {
+			if (uint16(conn->seq_nr - 1 - seq) >= conn->cur_window_packets)
+				return false;
+			const OutgoingPacket *const pkt = conn->outbuf.get(seq);
+			if (pkt == NULL || pkt->transmissions == 0)
+				return false;
+			const PacketFormatV1 *const sent = (const PacketFormatV1*)pkt->data;
+			return sent->type() == pf->type() && sent->connid == pf->connid;
+		}
+		case ST_STATE: {
+			if (conn->state == CS_SYN_SENT || pf->connid != conn->conn_id_send
+				|| uint16(conn->ack_nr - pf->ack_nr) > 1)
+				return false;
+			uint16 const behind = uint16(conn->seq_nr - seq);
+			if (behind > conn->cur_window_packets)
+				return false;
+			// Every packet in [seq, conn->seq_nr) was written after this ST_STATE:
+			// a NULL slot means it was selectively ACKed, so this ST_STATE is stale.
+			if (conn->peer_sent_sack) {
+				for (uint16 i = 0; i < behind; ++i) {
+					const OutgoingPacket *const pkt = conn->outbuf.get(uint16(seq + i));
+					if (pkt == NULL)
+						return false;
+					if (pkt->transmissions == 0)
+						break;
+				}
+			}
+			return true;
+		}
 		default:
 			return false;
 	}
 }
 
-// A hard ICMP error on `conn` about the packet `pf` ends the connection,
-// unless the peer has acked the packet.
-static void icmp_reset(UTPSocket *conn, const PacketFormatV1 *pf)
+// A hard ICMP error on `conn` about an in-flight packet ends the connection.
+static void icmp_reset(UTPSocket *conn)
 {
-	if (!icmp_in_flight(conn, pf)) return;
 	conn->abort_connection((conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET);
 }
 
@@ -147,7 +170,8 @@ int utp_process_icmp_error(utp_context *ctx, const byte *buffer, size_t len, con
 	UTPSocket* conn = parse_icmp_payload(ctx, buffer, len, to, tolen);
 	if (!conn) return 0;
 
-	icmp_reset(conn, (const PacketFormatV1*)buffer);
+	if (icmp_in_flight(conn, (const PacketFormatV1*)buffer))
+		icmp_reset(conn);
 	return 1;
 }
 
@@ -248,6 +272,7 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 	const bool soft = !from_peer || (conn->icmp_soft && conn->state == CS_SYN_SENT);
 	// The peer may be gone, its host rate-limiting reports on later ACKs
 	const bool ask = !in_flight && kind == ICMP_HARD && !soft && pf->type() == ST_STATE
+		&& pf->connid == conn->conn_id_send
 		&& conn->state >= CS_CONNECTED && conn->state < CS_GOT_FIN;
 	const char *what = ask ? "on an older ACK, asks again"
 		: !in_flight ? "not in flight, ignored"
@@ -267,7 +292,7 @@ int utp_process_icmp(utp_context *ctx, const utp_icmp_report *r)
 	if (kind == ICMP_TOO_BIG)
 		return icmp_too_big(conn, r->buffer, r->next_hop_mtu);
 	if (kind == ICMP_HARD && !soft)
-		icmp_reset(conn, pf);
+		icmp_reset(conn);
 	else
 		conn->icmp_error = icmp_error_code((r->flags & UTP_ICMP_V6) != 0, r->type, r->code,
 			kind == ICMP_HARD && from_peer);

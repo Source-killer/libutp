@@ -915,7 +915,8 @@ static inline void removeSocketFromAckList(UTPSocket *conn)
 }
 
 void expire_rst_info(utp_context *ctx);
-UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint32 const id);
+UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint16 const id);
+bool conn_ids_in_use(utp_context *ctx, PackedSockAddr const& addr, uint16 const conn_seed);
 size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, bool syn, uint64 received_us);
 void utp_initialize_socket(utp_socket *conn, PackedSockAddr const& psaddr,
 	uint16 conn_seed, uint16 conn_id_recv, uint16 conn_id_send, uint16 seq_nr);

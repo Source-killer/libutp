@@ -141,10 +141,6 @@ public:
 		clear();
 	}
 
-	[[nodiscard]] auto contains(Key const& key) const {
-		return map_.count(key) != 0U;
-	}
-
 	[[nodiscard]] auto size() const {
 		return map_.size();
 	}
@@ -154,9 +150,11 @@ public:
 		return iter != map_.end() ? iter->second.get() : nullptr;
 	}
 
-	// Does not overwrite an existing socket; returns false on a colliding key.
-	[[nodiscard]] bool add(Key const& key, Value* value) {
-		return map_.try_emplace(key, value).second;
+	// Caller must ensure the key is not already present (conn_ids_in_use()).
+	void add(Key const& key, Value* value) {
+		const bool added = map_.try_emplace(key, value).second;
+		assert(added);
+		(void)added;
 	}
 
 	// Each deletion calls UTP_STATE_DESTROYING, which may add another socket.

@@ -32,26 +32,34 @@
 // Cap incoming connections accepted from SYNs so a SYN flood cannot exhaust memory.
 #define MAX_INCOMING_SOCKETS 3000
 
-// id is either our recv id or our send id
-// if it's our send id, and we initiated the connection, our recv id is id + 1
-// if it's our send id, and we did not initiate the connection, our recv id is id - 1
-// we have to check every case
-UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint32 const id) {
-	auto key = UTPSocketKey{ addr, id };
-	if (auto* conn = ctx->utp_sockets.lookup(key); conn != nullptr)
-		return conn;
-
-	key.recv_id = id + 1;
-	if (auto* conn = ctx->utp_sockets.lookup(key); conn != nullptr && conn->conn_id_send == id)
-		return conn;
-
-	key.recv_id = id - 1;
-	if (auto* conn = ctx->utp_sockets.lookup(key); conn != nullptr && conn->conn_id_send == id)
-		return conn;
-
-	return nullptr;
+static UTPSocket* lookup_by_send_id(utp_context *ctx, PackedSockAddr const& addr,
+	uint16 const recv_id, uint16 const send_id)
+{
+	auto* const conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, recv_id });
+	return conn != nullptr && conn->conn_id_send == send_id ? conn : nullptr;
 }
 
+// `id` is either our recv id or our send id.
+// If it is our send id and we accepted the connection, our recv id is id + 1.
+// If it is our send id and we initiated the connection, our recv id is id - 1.
+UTPSocket* LookupAdjacent(utp_context *ctx, PackedSockAddr const& addr, uint16 const id) {
+	if (auto* conn = ctx->utp_sockets.lookup(UTPSocketKey{ addr, id }); conn != nullptr)
+		return conn;
+	if (auto* conn = lookup_by_send_id(ctx, addr, uint16(id + 1), id); conn != nullptr)
+		return conn;
+	return lookup_by_send_id(ctx, addr, uint16(id - 1), id);
+}
+
+// Whether a socket to `addr` uses `conn_seed` or conn_seed + 1, the two ids of a new connection.
+// An id has one socket at most, so a RESET or an ICMP report on it is about that socket.
+bool conn_ids_in_use(utp_context *ctx, PackedSockAddr const& addr, uint16 const conn_seed)
+{
+	const uint16 next = uint16(conn_seed + 1);
+	return ctx->utp_sockets.lookup(UTPSocketKey{ addr, conn_seed }) != nullptr
+		|| ctx->utp_sockets.lookup(UTPSocketKey{ addr, next }) != nullptr
+		|| lookup_by_send_id(ctx, addr, uint16(conn_seed - 1), conn_seed) != nullptr
+		|| lookup_by_send_id(ctx, addr, uint16(conn_seed + 2), next) != nullptr;
+}
 
 // Reports a received packet's overhead: `len` bytes of uTP, and the headers below it.
 static void report_received_overhead(UTPSocket *conn, size_t len, bandwidth_type_t type)
@@ -61,7 +69,7 @@ static void report_received_overhead(UTPSocket *conn, size_t len, bandwidth_type
 		utp_call_on_overhead_statistics(conn->ctx, conn, false, len + conn->get_udp_overhead(), type);
 }
 
-static bool can_accept_incoming(utp_context *ctx)
+static bool can_accept_incoming(utp_context *ctx, PackedSockAddr const& addr, uint16 const id)
 {
 	if (!ctx->callbacks[UTP_ON_ACCEPT]) {
 		UTP_DEBUG_LOG(ctx->log, NULL,
@@ -72,6 +80,12 @@ static bool can_accept_incoming(utp_context *ctx)
 		UTP_DEBUG_LOG(ctx->log, NULL,
 			"rejected incoming connection, too many uTP sockets %zu",
 			std::size(ctx->utp_sockets));
+		return false;
+	}
+	// No RESET: the peer would end the connection that has the id
+	if (conn_ids_in_use(ctx, addr, id)) {
+		UTP_DEBUG_LOG(ctx->log, NULL,
+			"rejected incoming connection, connection id in use");
 		return false;
 	}
 	return true;
@@ -103,7 +117,7 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 
 	const PacketFormatV1 *pf1 = (PacketFormatV1*)buffer;
 	const byte version = UTP_Version(pf1);
-	const uint32 id = uint32(pf1->connid);
+	const uint16 id = pf1->connid;
 
 	if (version != 1) {
 		UTP_DEBUG_LOG(ctx->log, NULL, "recv %s len:%u version:%u unsupported version", addrfmt(addr, addrbuf), (uint)len, version);
@@ -181,7 +195,8 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		return 1;
 	}
 
-	auto const key = UTPSocketKey{ addr, id + 1 };
+	const uint16 recv_id = uint16(id + 1);
+	auto const key = UTPSocketKey{ addr, recv_id };
 	if (auto* const conn = ctx->utp_sockets.lookup(key); conn != nullptr) {
 		// The SYN we accepted, resent: our SYN-ACK was lost. The accept below
 		// set ack_nr to its seq_nr, and only the peer's DATA or FIN, which moves us
@@ -201,12 +216,12 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 			return 1;
 		}
 
-		UTP_DEBUG_LOG(ctx->log, NULL, "rejected incoming connection, connection already exists");
-
+		// No RESET: the peer would end the connection that has the id
+		UTP_DEBUG_LOG(ctx->log, NULL, "rejected incoming connection, connection id in use");
 		return 1;
 	}
 
-	if (!can_accept_incoming(ctx))
+	if (!can_accept_incoming(ctx, addr, id))
 		return 1;
 
 	UTP_DEBUG_LOG(ctx->log, NULL, "Incoming connection from %s", addrfmt(addr, addrbuf));
@@ -222,27 +237,20 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 	utp_update_clock(ctx);
 
 	// Pre-accept callbacks (UTP_ON_FIREWALL, UTP_GET_RANDOM, clock, UTP_LOG) may have
-	// changed callbacks or connected a socket that drew this id.
-	if (!can_accept_incoming(ctx))
+	// changed callbacks or connected a socket that drew either of this connection's ids.
+	if (!can_accept_incoming(ctx, addr, id))
 		return 1;
-	if (ctx->utp_sockets.contains(key)) {
-		UTP_DEBUG_LOG(ctx->log, NULL,
-			"rejected incoming connection, connection already exists");
-		return 1;
-	}
 
 	// Create a new UTP socket to handle this new connection
 	const uint32 syn_usec = pf1->tv_usec;
 	UTPSocket *conn = utp_create_socket(ctx);
-	utp_initialize_socket(conn, addr, uint16(id), uint16(id + 1), uint16(id), init_seq_nr);
+	utp_initialize_socket(conn, addr, id, recv_id, id, init_seq_nr);
 	conn->ack_nr = seq_nr;
 	conn->window_seq_nr = seq_nr;
 	conn->window_ack_nr = (conn->seq_nr - 1) & ACK_NR_MASK;
 	conn->window_usec = syn_usec;
 	conn->state = CS_SYN_RECV;
-	const bool added = ctx->utp_sockets.add(key, conn);
-	assert(added);
-	(void)added;
+	ctx->utp_sockets.add(key, conn);
 	UTP_DEBUG_LOG(conn->log, "UTP socket initialized");
 
 	const size_t read = utp_process_incoming(conn, buffer, len, true, received_us);
