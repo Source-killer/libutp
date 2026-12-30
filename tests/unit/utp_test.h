@@ -164,11 +164,13 @@ struct test_pkt {
 	uint32_t tv_usec, reply_micro, window;
 	uint16_t seq_nr, ack_nr;
 	uint64_t sack; // selective ACK bits (bit i: seq_nr ack_nr + 2 + i)
-	int sack_len; // bytes of selective ACK: 0 (none), 4 or 8
+	int sack_len; // bytes of selective ACK: 0 (none), 4 or 8; up to 255 with `mask`
+	const uint8_t *mask; // the selective ACK's bytes in place of `sack`, or NULL
 	int ext; // type of one more extension, 3 or more (unknown); 0 for none
 	const uint8_t *data;
 	size_t len;
 };
+enum { TEST_REPLY_MICRO = 1000 }; // the timestamp difference that test_pkt() reports
 struct test_pkt test_pkt(int type, uint16_t conn_id, uint16_t seq_nr, uint16_t ack_nr);
 void test_receive_pkt(utp_context *ctx, const struct test_peer *peer, const struct test_pkt *p);
 // The TEST_HEADER bytes of `p`'s header, with `ext` as the first extension's type.
@@ -224,8 +226,15 @@ void test_send_seq(struct test_conn *c, uint16_t seq, size_t len);
 // The peer sends a packet of `type` numbered `seq`, with the string `data` as
 // its payload; NULL for none.
 void test_send_str(struct test_conn *c, int type, uint16_t seq, const char *data);
-// A STATE packet from the peer that acks up to `ack_nr` and selectively
-// acks `sack` (4 bytes of bits, 0 for none).
+// A STATE packet from the peer that acks up to `ack_nr`, selectively acks
+// `sack` (4 or 8 bytes of bits, 0 for none), and reports a timestamp
+// difference of `reply_micro`, 0 for no delay sample.
+void test_conn_state(struct test_conn *c, uint16_t ack_nr, uint64_t sack, uint32_t reply_micro);
+// Fill libutp's delay history with `reply_micro`, without acking a packet or
+// changing test_peer_window. The history keeps the last three samples, and
+// libutp takes the lowest.
+void test_conn_set_delay(struct test_conn *c, uint32_t reply_micro);
+// test_conn_state() with the timestamp difference of test_pkt().
 void test_conn_sack(struct test_conn *c, uint16_t ack_nr, uint32_t sack);
 void test_conn_ack(struct test_conn *c, uint16_t ack_nr);
 // An ICMP port unreachable that quotes the header of `pkt`, a packet of `c`.
@@ -250,6 +259,10 @@ void test_conn_grow(struct test_conn *c, int rounds);
 // Fill the window, and `rtt_ms` later ack all of it with a timestamp
 // difference of `delay_us`; returns max_window after the ACK.
 long test_conn_round_trip(struct test_conn *c, uint64_t rtt_ms, uint32_t delay_us);
+// BEP 29's change of the window for an ACK of `acked` bytes at a queueing delay of `delay_us`: 3000
+// bytes per round trip, times the distance from the target. `round_trip` is what a round trip acks:
+// the window, or the flight if that is larger.
+double test_ledbat_gain(size_t acked, size_t round_trip, uint32_t delay_us, uint32_t target_us);
 // Lose `lost`: ACK up to the packet before it and selectively ACK the three
 // after it, which makes libutp resend it.
 void test_conn_sack_lost(struct test_conn *c, uint16_t lost);
@@ -297,6 +310,9 @@ struct test_mtu test_parse_mtu(const char *line);
 // Report one check; -1 means "any value".
 void test_expect_mtu(const char *what, const struct test_peer *peer, const char *tag,
 	int floor, int ceiling, int current);
+// Check that the periodic MTU search was postponed by 30 minutes from now:
+// no search starts after 12 minutes, and one starts by 31 minutes.
+void test_expect_search_delayed(struct test_conn *c, const char *what);
 // On MinGW, format(printf) can mean MSVCRT's formats, which have no %zu: use the
 // ones that its stdio.h says printf() takes.
 #if defined(__MINGW_PRINTF_FORMAT)

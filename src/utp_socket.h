@@ -32,6 +32,7 @@
 
 #include "utp_internal.h"
 #include "utp_clock.h"
+#include "utp_delay_hist.h"
 #include "utp_utils.h"
 #include "utp_packet.h"
 
@@ -51,20 +52,6 @@
 // first FIN resend after a lost ACK comes after an initial RTO of up to 3 s.
 #define MIN_CLOSE_WAIT 4000
 #define MAX_CLOSE_WAIT 60000
-#define CUR_DELAY_SIZE 3
-// Base delay is the lowest sample across DELAY_BASE_HISTORY one-minute slots; add_sample() steps
-// at most one slot per >1 minute gap when a sample arrives. A route change that adds more than
-// target_delay to our one-way delay reads as queue and holds max_window to at most two packets
-// (one after a timeout) until all slots turn over (about DELAY_BASE_HISTORY minutes of traffic,
-// or longer while idle).
-// BEP 29 keeps two minutes. Do not shorten the history alone: a queue held for as long as the
-// history raises the base delay, and the queue then grows past the target. rtt_hist
-// (shortest_rtt()) is also a DelayHist, so a standing queue would raise shortest_rtt() too.
-//
-// The history also limits error from clock drift: experiments suggest 10 ms per 325 seconds is
-// not impossible. Drift is also handled by watching the peer's base delay and shifting ours up
-// when theirs keeps falling.
-#define DELAY_BASE_HISTORY 13
 #define MAX_WINDOW_DECAY 100 // ms
 
 #define REORDER_BUFFER_MAX_SIZE 2048
@@ -100,7 +87,7 @@ static_assert(MAX_FLIGHT_PACKETS < OUTGOING_BUFFER_MAX_SIZE, "room for the FIN")
 // ACK clock lags cannot keep the search from ending.
 #define MTU_PROBE_LATE_MAX 2
 
-// How long a search result stands before the search starts again
+// Wait before restarting MTU search after a host search, ruled-out probe, or lower ICMP report
 #define MTU_SEARCH_RESTART_MS (30 * 60 * 1000)
 
 // The totals are derived from the following data:
@@ -146,188 +133,33 @@ static constexpr size_t REORDER_MAX_PACKET_PAYLOAD = POOLED_PACKET_DATA - sizeof
 // make a socket hold.
 static constexpr size_t REORDER_BUFFER_MIN_CAP = 1023 * REORDER_MAX_PACKET_PAYLOAD;
 
-struct DelayHist {
-	uint32_t delay_base;
-
-	// this is the history of delay samples,
-	// normalized by using the delay_base. These
-	// values are always greater than 0 and measures
-	// the queuing delay in microseconds
-	uint32_t cur_delay_hist[CUR_DELAY_SIZE];
-	size_t cur_delay_idx;
-
-	// this is the history of delay_base. It's
-	// a number that doesn't have an absolute meaning
-	// only relative. It doesn't make sense to initialize
-	// it to anything other than values relative to
-	// what's been seen in the real world.
-	uint32_t delay_base_hist[DELAY_BASE_HISTORY];
-	size_t delay_base_idx;
-	// the time when we last stepped the delay_base_idx
-	uint64_t delay_base_time;
-
-	bool delay_base_initialized;
-
-	void clear(uint64_t current_ms)
-	{
-		delay_base_initialized = false;
-		delay_base = 0;
-		cur_delay_idx = 0;
-		delay_base_idx = 0;
-		delay_base_time = current_ms;
-		for (size_t i = 0; i < CUR_DELAY_SIZE; i++) {
-			cur_delay_hist[i] = 0;
-		}
-		for (size_t i = 0; i < DELAY_BASE_HISTORY; i++) {
-			delay_base_hist[i] = 0;
-		}
-	}
-
-	void shift_cur_delay(const uint32_t offset)
-	{
-		for (size_t i = 0; i < CUR_DELAY_SIZE; i++) {
-			cur_delay_hist[i] = cur_delay_hist[i] > offset ? cur_delay_hist[i] - offset : 0;
-		}
-	}
-
-	void shift(const uint32_t offset)
-	{
-		// increase all of our base delays by this amount
-		// this is used to take clock skew into account
-		// by observing the other side's changes in its base delay
-		for (size_t i = 0; i < DELAY_BASE_HISTORY; i++) {
-			delay_base_hist[i] += offset;
-		}
-		delay_base += offset;
-		// Keep recent samples relative to the shifted base delay.
-		shift_cur_delay(offset);
-	}
-
-	uint32_t add_sample(const uint32_t sample, uint64_t current_ms)
-	{
-		// The two clocks (in the two peers) are assumed not to
-		// progress at the exact same rate. They are assumed to be
-		// drifting, which causes the delay samples to contain
-		// a systematic error, either they are under-
-		// estimated or over-estimated. So old samples leave the
-		// delay_base history.
-
-		// This means the values will keep drifting and eventually wrap.
-		// We can cross the wrapping boundry in two directions, either
-		// going up, crossing the highest value, or going down, crossing 0.
-
-		// if the delay_base is close to the max value and sample actually
-		// wrapped on the other end we would see something like this:
-		// delay_base = 0xffffff00, sample = 0x00000400
-		// sample - delay_base = 0x500 which is the correct difference
-
-		// if the delay_base is instead close to 0, and we got an even lower
-		// sample (that will eventually update the delay_base), we may see
-		// something like this:
-		// delay_base = 0x00000400, sample = 0xffffff00
-		// sample - delay_base = 0xfffffb00
-		// this needs to be interpreted as a negative number and the actual
-		// recorded delay should be 0.
-
-		// It is important that all arithmetic that assume wrapping
-		// is done with unsigned intergers. Signed integers are not guaranteed
-		// to wrap the way unsigned integers do. At least GCC takes advantage
-		// of this relaxed rule and won't necessarily wrap signed ints.
-
-		// remove the clock offset and propagation delay.
-		// delay base is min of the sample and the current
-		// delay base. This min-operation is subject to wrapping
-		// and care needs to be taken to correctly choose the
-		// true minimum.
-
-		// specifically the problem case is when delay_base is very small
-		// and sample is very large (because it wrapped past zero), sample
-		// needs to be considered the smaller
-
-		if (!delay_base_initialized) {
-			// delay_base being 0 suggests that we haven't initialized
-			// it or its history with any real measurements yet. Initialize
-			// everything with this sample.
-			for (size_t i = 0; i < DELAY_BASE_HISTORY; i++) {
-				// if we don't have a value, set it to the current sample
-				delay_base_hist[i] = sample;
-				continue;
-			}
-			delay_base = sample;
-			delay_base_initialized = true;
-		}
-
-		// Rotate the 1-minute bucket before recording cur_delay_hist so the stored
-		// delay matches the current delay_base.
-		if (current_ms - delay_base_time > 60 * 1000) {
-			const uint32_t old_base = delay_base;
-			delay_base_time = current_ms;
-			delay_base_idx = (delay_base_idx + 1) % DELAY_BASE_HISTORY;
-			delay_base_hist[delay_base_idx] = sample;
-			delay_base = delay_base_hist[0];
-			for (size_t i = 0; i < DELAY_BASE_HISTORY; i++) {
-				if (wrapping_compare_less(delay_base_hist[i], delay_base, TIMESTAMP_MASK))
-					delay_base = delay_base_hist[i];
-			}
-			// Keep earlier cur_delay_hist entries relative to a raised base delay.
-			if (wrapping_compare_less(old_base, delay_base, TIMESTAMP_MASK))
-				shift_cur_delay(delay_base - old_base);
-		} else {
-			if (wrapping_compare_less(sample, delay_base_hist[delay_base_idx], TIMESTAMP_MASK)) {
-				delay_base_hist[delay_base_idx] = sample;
-			}
-
-			if (wrapping_compare_less(sample, delay_base, TIMESTAMP_MASK)) {
-				delay_base = sample;
-			}
-		}
-
-		// this operation may wrap, and is supposed to
-		const uint32_t delay = sample - delay_base;
-
-		cur_delay_hist[cur_delay_idx] = delay;
-		cur_delay_idx = (cur_delay_idx + 1) % CUR_DELAY_SIZE;
-		return delay;
-	}
-
-	uint32_t get_value()
-	{
-		uint32_t value = UINT_MAX;
-		for (size_t i = 0; i < CUR_DELAY_SIZE; i++) {
-			value = std::min(cur_delay_hist[i], value);
-		}
-		// value could be UINT_MAX if we have no samples yet...
-		return value;
-	}
-};
-
 // The path MTU search of one connection
 struct MtuSearch {
-	// time when we should restart the MTU discovery
-	uint64_t discover_time = 0;
-	// ceiling and floor of binary search. floor is the largest size known
-	// to get through, and the size of every new packet. last is the size
-	// of the next probe
+	// Origin of ceiling; governs mtu_probe_lost() and mtu_reset() for probes at or below it
+	enum CeilingSource : uint8_t {
+		CEILING_SEARCH,   // probe loss, DONE, sizeless ICMP, or late probe ACK
+		CEILING_HOST,     // adopted from UTP_GET_UDP_MTU and not narrowed below it
+		CEILING_REPORTED, // next-hop MTU from an ICMP Packet Too Big report
+	};
+
+	uint64_t discover_time = 0; // when to restart MTU discovery, or 0 before first search
+	// ceiling and floor of binary search: floor is confirmed and sizes new packets;
+	// last is the next probe size
 	uint32_t ceiling = 0, floor = 0, last = 0;
-	// we only ever have a single probe in flight at any given time: this
-	// packet, or NULL. mtu_probe_acked() clears it before ack_packet() frees
-	// the packet, and utp_write_ref_copy() moves it to the copy that replaces it
+	// single probe in flight, or NULL; cleared in mtu_probe_acked() before ack_packet()
+	// frees it, and moved by utp_write_ref_copy() to the replacement copy
 	OutgoingPacket *probe = NULL;
 	// probes lost in a row at probe_losses_size or less
 	uint32_t probe_losses = 0, probe_losses_size = 0;
 	// late probes that started probe_losses again since mtu_search_update()
 	uint32_t probe_late = 0;
-	// the last probe counted lost: an ACK of its padded copy after the
-	// resend shows that size (its probe_size) gets through
+	// last probe counted lost: ACK of its padded copy after resend confirms probe_size
 	uint32_t lost_seq = 0;
 	// the ceiling needs no probe before the search ends (mtu_probe_lost())
 	bool ceiling_probed = false;
-	// with no common size left between floor and ceiling, probe the grid
-	// (MTU_GRID) and bisect, instead of ending the search
+	// with no common size in (floor, ceiling), probe MTU_GRID and bisect instead of ending
 	bool grid_search = false;
-	// the ceiling is the next-hop MTU of an ICMP report: lost, it goes below
-	// its probe's size, not kept as at the first try (mtu_probe_lost())
-	bool ceiling_reported = false;
+	CeilingSource ceiling_source = CEILING_SEARCH;
 };
 
 struct UTPSocket {
@@ -359,11 +191,11 @@ struct UTPSocket {
 	// maximum window size, in bytes
 	size_t max_window;
 
-	// The part of a byte left over from window decreases above the delay target, in [0, 1).
-	double delay_decrease_fraction;
-	// The part of a byte left over from window increases below the delay target, in [0, 1).
+	// The part of a byte that apply_ccontrol() has yet to add to max_window, in [0, 1).
 	// Never reset: a stale remainder is worth less than a byte.
-	double delay_increase_fraction;
+	double window_fraction;
+	// Timestamp of the last high-delay ACK while slower_path == SLOWER_PATH_MAYBE, in us.
+	uint64_t slower_path_last_us;
 	// UTP_SNDBUF setting, in bytes
 	size_t opt_sndbuf;
 	// UTP_RCVBUF setting, in bytes
@@ -393,9 +225,22 @@ struct UTPSocket {
 	// A count-rule resend was proved spurious on this connection: selective ACKs outside close
 	// wait use only time.
 	bool reordering_seen:1;
+	// A loss halving's cooldown (MAX_WINDOW_DECAY and one round trip) is still active: set by
+	// maybe_decay_win(), cleared by cut_window_on_timeout() and expire_halving().
+	bool halving_active:1;
 	// The UTP_ON_ERROR code of the last ICMP report that left the connection
 	// open, given when a timeout ends it; -1: none since the peer's last packet
 	int8_t icmp_error;
+	// Whether the path got slower, which a delay over SLOWER_PATH_TARGETS shows.
+	// Here rather than beside slower_path_last_us: fills the padding before max_window_user.
+	enum SlowerPath : uint8_t {
+		SLOWER_PATH_NO,
+		SLOWER_PATH_MAYBE, // over it for slower_path_high_us so far (last at slower_path_last_us)
+		SLOWER_PATH_ANSWERED // the window was cut for it; until the delay is under the target
+	};
+	SlowerPath slower_path;
+	// Continuous high-delay duration accumulated in SLOWER_PATH_MAYBE, in us.
+	uint32_t slower_path_high_us;
 
 	// max receive window for other end, in bytes
 	size_t max_window_user;
@@ -405,8 +250,10 @@ struct UTPSocket {
 	// the peer's timestamp of the packet max_window_user came from
 	uint32_t window_usec;
 	CONN_STATE state;
-	// TickCount when the last halving for loss began (wraps)
-	int64_t last_rwin_decay;
+	// When the last halving for loss began, in ms (for MAX_WINDOW_DECAY) and us (for the
+	// one-RTT full-queue exemption). Valid while halving_active is true.
+	uint64_t last_rwin_decay;
+	uint64_t loss_halving_us;
 	// The send_nr of the last packet sent, 0 before the first. send_packet() increments it.
 	uint64_t next_send_nr;
 	// next_send_nr when the window was last cut for loss, or restarted from one packet by a
@@ -419,11 +266,12 @@ struct UTPSocket {
 	uint64_t loss_cut_send_nr;
 	// next_send_nr when the last halving for loss began, and the least fraction of the window that
 	// losses sharing that halving may leave: 0.5 at its start, 1 once all of it is taken. Losses of
-	// copies sent up to then share it, and so do all losses for MAX_WINDOW_DECAY.
+	// copies sent up to then share it; while halving_active is true, losses within MAX_WINDOW_DECAY
+	// share it too.
 	uint64_t loss_halving_send_nr;
 	double loss_keep_ratio;
 	// The send_nr of the copy a tail loss probe replaced, while no later resend or ACK of the
-	// oldest packet has settled it; 0 otherwise.
+	// oldest packet has settled it; 0 otherwise or when that copy was exempt (loss_cut_exempt()).
 	uint64_t probe_lost_send_nr;
 	// That copy's sent_window.
 	uint32_t probe_lost_window;
@@ -566,17 +414,18 @@ struct UTPSocket {
 	// is_full() and is_write_full() set it each time they decide.
 	enum SendLimit : uint8_t { SEND_LIMIT_NONE, SEND_LIMIT_APP, SEND_LIMIT_CWND, SEND_LIMIT_RWND };
 	SendLimit send_limit;
+	// true if we're in slow-start (exponential growth) phase; here beside send_limit to fill
+	// padding before send_limit_ms and keep sizeof(UTPSocket) within 1024 bytes.
+	bool slow_start;
 	uint64_t send_limit_ms;
 	// Add the time since send_limit_ms to the stat of send_limit, then switch to `limit`.
 	void set_send_limit(SendLimit limit);
 
-	// true if we're in slow-start (exponential growth) phase
-	bool slow_start;
-
 	// the slow-start threshold, in bytes
 	size_t ssthresh;
 	// The most bytes in flight since inflight_peak_ms, about one round trip, as RFC 7661's
-	// pipeACK: slow start grows the window only while this is half of it or more.
+	// pipeACK: slow start grows the window only while this is half of it or more. If it is more
+	// than the window, it is what a round trip acks, for the change of the window by delay.
 	size_t inflight_peak;
 	uint64_t inflight_peak_ms;
 
@@ -591,6 +440,7 @@ struct UTPSocket {
 		uint64_t first_resend = 0;
 		uint32_t loss_cuts = 0;
 		bool slow_start = false;
+		bool halving_active = false;
 		bool pending = false; // waiting for the first ACK to judge the timeout
 	};
 	UndoState undo;
@@ -636,9 +486,10 @@ struct UTPSocket {
 	bool mtu_timeout();
 	void packets_after(uint16_t seq, bool &acked, bool &unacked) const;
 	void mtu_too_big(uint16_t quoted_seq, uint32_t reported);
-	void mtu_reset(uint32_t max_ceiling = UINT32_MAX, uint32_t first_probe = UINT32_MAX);
-	void mtu_search_from_ceiling(uint32_t grid_floor, bool reported);
+	void mtu_reset(uint32_t first_probe = UINT32_MAX);
+	void mtu_search_from_ceiling(uint32_t grid_floor, MtuSearch::CeilingSource source);
 	void mtu_log(const char *tag);
+	void mtu_postpone_reset() noexcept;
 	// Never started (0), or past the deadline: more time left than the whole wait.
 	// current_ms may be a wrapping 32-bit counter, and the last check any time ago.
 	bool mtu_reset_due() const
@@ -704,10 +555,15 @@ struct UTPSocket {
 
 	// A probe lost the first time was most likely too big: no congestion response for it (RFC
 	// 8899, section 3)
-	bool probe_lost_first_time(const OutgoingPacket *pkt) const
+	bool probe_lost_first_time(const OutgoingPacket *pkt) const noexcept
 	{
 		return pkt->transmissions == 1 && (pkt == mtu.probe || pkt->lost_for_size);
 	}
+
+	[[nodiscard]] bool halving_queue_full(uint64_t now_us) const noexcept;
+	[[nodiscard]] bool loss_cut_exempt(const OutgoingPacket *pkt) const noexcept;
+	void expire_halving() noexcept;
+	void cut_window_on_loss(const OutgoingPacket *pkt, uint64_t cut_send_nr);
 
 	// The shortest round trip seen recently, in microseconds
 	[[nodiscard]] uint64_t shortest_rtt() const noexcept
@@ -715,15 +571,8 @@ struct UTPSocket {
 		return rtt_hist.delay_base_initialized ? rtt_hist.delay_base : rtt_us;
 	}
 
-	// Whether the window already answers for a copy sent at `send_nr` under a window of
-	// `sent_window`: a loss cut or a timeout since covers it, or the window is down to half of that.
-	[[nodiscard]] bool window_answers(const uint64_t send_nr, const size_t sent_window) const noexcept
-	{
-		return send_nr <= loss_cut_send_nr || sent_window / 2 >= max_window;
-	}
-
 	void maybe_decay_win(uint64_t current_ms, uint64_t lost_send_nr, size_t lost_window,
-		uint64_t cut_send_nr) noexcept;
+		uint64_t cut_send_nr);
 
 	size_t get_header_size() const
 	{
@@ -811,19 +660,12 @@ struct UTPSocket {
 	void cut_window_on_timeout(int packet_size);
 	bool retransmit_on_timeout();
 	void check_timeouts();
-	// The payload in one ACK whose delay may shrink the window: what the window does not answer
-	// for already, less late ACKs of an earlier copy, which say nothing of the last one's window.
-	struct DelayCredit {
-		size_t bytes = 0;
-		size_t sent_window = std::numeric_limits<size_t>::max(); // the lowest of its packets
-	};
-	int ack_packet(uint16_t seq, uint64_t now, uint32_t peer_time, uint32_t peer_reply_micro, DelayCredit& credit);
-	void selective_ack(unsigned base, const uint8_t *mask, uint8_t len, bool dup_ack, uint64_t now,
-		uint32_t peer_time, uint32_t peer_reply_micro, uint64_t cut_send_nr, DelayCredit& credit);
+	int ack_packet(uint16_t seq, uint64_t now, uint32_t peer_time, uint32_t peer_reply_micro);
+	int selective_ack(unsigned base, const uint8_t *mask, uint8_t len, bool dup_ack, uint64_t now,
+		uint32_t peer_time, uint32_t peer_reply_micro, uint16_t (&resends)[MAX_EACK]);
 	void resend_lost(uint16_t v, OutgoingPacket *pkt, uint64_t cut_send_nr);
-	[[nodiscard]] size_t delay_decrease(const DelayCredit& credit, double overshoot) noexcept;
-	int apply_ccontrol(size_t bytes_acked, const DelayCredit& credit, size_t prev_peer_window,
-		uint32_t actual_delay, int64_t min_rtt);
+	int apply_ccontrol(size_t bytes_acked, size_t prev_peer_window, uint32_t actual_delay,
+		int64_t min_rtt, uint64_t now_us);
 	// returns the max number of bytes of payload the uTP
 	// connection is allowed to send
 	size_t get_packet_size() const { return mtu.floor - get_header_size(); }

@@ -163,11 +163,10 @@ struct OutgoingPacket {
 	uint64_t time_sent; // microseconds
 	uint64_t send_nr; // per-socket transmission ordinal, updated in send_packet()
 	// max_window when this copy went out, less any loss cut for the same ACK, and scaled if
-	// send_buffer() has clamped max_window since. The copy's loss and the delay its ACK
-	// reports share one halving: unless the window has grown since, they take it to half of this
-	// and no lower.
+	// send_buffer() has clamped max_window since. The copy's loss halves the window, but does not
+	// take it below half of this.
 	uint32_t sent_window;
-	unsigned transmissions:23;
+	unsigned transmissions:22;
 	// How many packets sent after this one's last send selective ACKs have newly acked since,
 	// capped at DUPLICATE_ACKS_BEFORE_RESEND. For a resend, sacked_send_nr() says which count;
 	// on a duplicate SACK, an echoed unreported resend also counts at most once for oldest.
@@ -186,6 +185,8 @@ struct OutgoingPacket {
 	// written with utp_write_ref(): data holds only the header, and the payload is the
 	// caller's stream bytes at offset
 	bool by_ref:1;
+	// resent within a round trip after a loss halving began: its loss is part of that overload
+	bool resent_after_halving:1;
 	// with by_ref: stream offset of the payload's first byte
 	uint64_t offset;
 	// the padded size it went out at as an MTU probe, or 0
@@ -193,6 +194,15 @@ struct OutgoingPacket {
 	// Bytes that data can hold.
 	size_t capacity;
 	uint8_t data[1];
+
+	// How many sends come before the first resend for congestion. An MTU probe lost for its size
+	// goes out once more, unpadded.
+	[[nodiscard]] unsigned first_sends() const noexcept { return lost_for_size ? 2U : 1U; }
+	// Whether this copy is a resend for congestion (past first_sends()).
+	[[nodiscard]] bool is_congestion_resend() const noexcept
+	{
+		return transmissions > first_sends();
+	}
 };
 
 // A pooled packet holds a header and payload up to the largest UDP payload of a 1500-byte

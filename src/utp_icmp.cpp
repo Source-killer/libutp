@@ -25,13 +25,10 @@
 // Called by the utp_process_icmp*() functions below
 static UTPSocket* parse_icmp_payload(utp_context *ctx, const uint8_t *buffer, size_t len, const struct sockaddr *to, socklen_t tolen)
 {
-	assert(ctx);
 	if (!ctx) return NULL;
 
-	assert(buffer);
 	if (!buffer) return NULL;
 
-	assert(to);
 	if (!to) return NULL;
 
 	const PackedSockAddr addr((const sockaddr_storage*)to, tolen);
@@ -90,8 +87,8 @@ static int icmp_too_big(UTPSocket *conn, const uint8_t *buffer, uint32_t next_ho
 	utp_update_clock(conn->ctx);
 	++conn->_stats.icmp_too_big;
 	// No packet of ours has started the search yet (utp_initialize_socket()),
-	// so none was too big. Acting on the report would end the search at the
-	// family's floor, for 30 minutes
+	// so none was too big. Acting on a report below the family's floor would
+	// lower the floor, and put off the first search for 30 minutes
 	if (conn->mtu.discover_time == 0) return 1;
 
 	// Constrain the next_hop_mtu to sane values.  It might not be initialized or sent properly,

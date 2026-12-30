@@ -29,6 +29,8 @@
 
 #include "utp_socket.h"
 
+#define INITIAL_RTO 1000 // ms, until the first round trip sample (BEP 29)
+
 char addrbuf[65];
 
 UTPSocket::~UTPSocket()
@@ -79,13 +81,13 @@ void utp_initialize_socket(	utp_socket *conn,
 
 	conn->last_got_packet		= conn->ctx->current_ms;
 	conn->last_sent_packet		= conn->ctx->current_ms;
+	conn->inflight_peak_ms		= conn->ctx->current_ms;
 	// Offset ahead of current_ms until update_delays() runs so utp_get_delays() wraps to a
 	// huge age (0x90000000) and utp_process_udp_received() can detect whether update_delays()
 	// ran during UTP_ON_ACCEPT.
 	static constexpr uint64_t UNMEASURED_DELAY_OFFSET = 0x70000000;
 	conn->last_measured_delay	= conn->ctx->current_ms + UNMEASURED_DELAY_OFFSET;
 	conn->average_sample_time	= conn->ctx->current_ms + 5000;
-	conn->last_rwin_decay		= conn->ctx->current_ms - MAX_WINDOW_DECAY;
 
 	conn->our_hist.clear(conn->ctx->current_ms);
 	conn->their_hist.clear(conn->ctx->current_ms);
@@ -105,7 +107,6 @@ void utp_initialize_socket(	utp_socket *conn,
 
 utp_socket*	utp_create_socket(utp_context *ctx)
 {
-	assert(ctx);
 	if (!ctx) return NULL;
 
 	UTPSocket *conn = new UTPSocket; // TODO: UTPSocket should have a constructor
@@ -127,6 +128,9 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->timeout_resent		= false;
 	conn->peer_sent_sack		= false;
 	conn->peer_sent_data		= false;
+	conn->halving_active		= false;
+	conn->last_rwin_decay		= 0;
+	conn->loss_halving_us		= 0;
 	conn->last_acked			= 0;
 	conn->latest_acked_send_time	= 0;
 	conn->reordering_seen		= false;
@@ -146,14 +150,16 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->window_probe_backoff	= 0;
 	conn->current_delay_samples	= 0;
 	conn->cur_window			= 0;
-	conn->delay_decrease_fraction = 0;
-	conn->delay_increase_fraction = 0;
+	conn->window_fraction		= 0;
+	conn->slower_path			= UTPSocket::SLOWER_PATH_NO;
+	conn->slower_path_last_us	= 0;
+	conn->slower_path_high_us	= 0;
 	conn->eof_pkt				= 0;
 	conn->last_maxed_out_window	= 0;
 	conn->current_delay_sum		= 0;
 	conn->average_delay_base	= 0;
 	conn->retransmit_count		= 0;
-	conn->rto					= 3000;
+	conn->rto					= INITIAL_RTO;
 	conn->seq_nr				= 1;
 	conn->ack_nr				= 0;
 	conn->reading				= false;
@@ -191,7 +197,6 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 
 int utp_setsockopt(UTPSocket* conn, int opt, int val)
 {
-	assert(conn);
 	if (!conn) return -1;
 
 	switch (opt) {
@@ -231,7 +236,6 @@ int utp_setsockopt(UTPSocket* conn, int opt, int val)
 
 int utp_getsockopt(UTPSocket* conn, int opt)
 {
-	assert(conn);
 	if (!conn) return -1;
 
 	switch (opt) {
@@ -249,14 +253,11 @@ int utp_getsockopt(UTPSocket* conn, int opt)
 // Try to connect to a specified host.
 int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 {
-	assert(conn);
 	if (!conn) return -1;
 
-	assert(conn->state == CS_UNINITIALIZED);
-	if (conn->state != CS_UNINITIALIZED) {
-		conn->state = CS_DESTROY;
-		return -1;
-	}
+	if (!to) return -1;
+
+	if (conn->state != CS_UNINITIALIZED) return -1;
 
 	const auto psaddr = PackedSockAddr((const sockaddr_storage*)to, tolen);
 	uint16_t conn_seed = uint16_t(utp_call_get_random(conn->ctx, conn));
@@ -308,7 +309,7 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 			CUR_DELAY_SIZE, DELAY_BASE_HISTORY);
 
 	// Setup initial timeout timer.
-	conn->retransmit_timeout = 3000;
+	conn->retransmit_timeout = conn->rto;
 	conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
 
 	// Create the connect packet.
@@ -340,16 +341,12 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 
 int utp_getpeername(utp_socket *conn, struct sockaddr *addr, socklen_t *addrlen)
 {
-	assert(addr);
 	if (!addr) return -1;
 
-	assert(addrlen);
 	if (!addrlen) return -1;
 
-	assert(conn);
 	if (!conn) return -1;
 
-	assert(conn->state != CS_UNINITIALIZED);
 	if (conn->state == CS_UNINITIALIZED) return -1;
 
 	memcpy(addr, &conn->peer_sockaddr, std::min(conn->peer_sockaddr_len, *addrlen));
@@ -359,10 +356,8 @@ int utp_getpeername(utp_socket *conn, struct sockaddr *addr, socklen_t *addrlen)
 
 int utp_get_delays(UTPSocket *conn, uint32_t *ours, uint32_t *theirs, uint32_t *age)
 {
-	assert(conn);
 	if (!conn) return -1;
 
-	assert(conn->state != CS_UNINITIALIZED);
 	if (conn->state == CS_UNINITIALIZED) {
 		if (ours)   *ours   = 0;
 		if (theirs) *theirs = 0;
@@ -378,7 +373,6 @@ int utp_get_delays(UTPSocket *conn, uint32_t *ours, uint32_t *theirs, uint32_t *
 
 int utp_get_rtt(UTPSocket *conn, uint32_t *rtt_us)
 {
-	assert(conn);
 	if (!conn || !conn->got_rtt) return -1;
 	if (rtt_us)
 		*rtt_us = (uint32_t)std::min<uint64_t>(conn->rtt_us, std::numeric_limits<uint32_t>::max());
@@ -421,7 +415,6 @@ void UTPSocket::abort_connection(int err)
 // Data will keep to try being delivered after the close.
 void utp_close(UTPSocket *conn)
 {
-	assert(conn);
 	if (!conn) return;
 
 	assert(conn->state != CS_DESTROY_DELAY
@@ -446,13 +439,10 @@ void utp_close(UTPSocket *conn)
 		conn->write_outgoing_packet(0, ST_FIN, NULL, 0);
 		break;
 
-	case CS_SYN_SENT:
-		utp_update_clock(conn->ctx);
-		conn->rto_timeout = conn->ctx->current_ms + std::min(conn->rto * 2U, 60U);
-		// fall through
 	case CS_GOT_FIN:
 		conn->state = CS_DESTROY_DELAY;
 		break;
+	case CS_SYN_SENT:
 	case CS_SYN_RECV:
 		// fall through
 	default:
@@ -462,24 +452,20 @@ void utp_close(UTPSocket *conn)
 }
 
 utp_context* utp_get_context(utp_socket *socket) {
-	assert(socket);
 	return socket ? socket->ctx : NULL;
 }
 
 void* utp_set_userdata(utp_socket *socket, void *userdata) {
-	assert(socket);
 	if (socket) socket->userdata = userdata;
 	return socket ? socket->userdata : NULL;
 }
 
 void* utp_get_userdata(utp_socket *socket) {
-	assert(socket);
 	return socket ? socket->userdata : NULL;
 }
 
 utp_socket_stats* utp_get_stats(utp_socket *socket)
 {
-	assert(socket);
 	if (!socket) return NULL;
 	socket->_stats.mtu_guess = socket->mtu.floor;
 	socket->_stats.mtu_ceiling = socket->mtu.ceiling;

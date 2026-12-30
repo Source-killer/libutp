@@ -138,7 +138,8 @@ static utp_socket *warm_in_congestion_avoidance(utp_context **ctx, uint8_t *syn,
 		test_expect_mtu("lower path MTU", &test_ipv4, "ICMP", UDP_MTU, UDP_MTU, UDP_MTU);
 	}
 
-	set_delay_us(*ctx, syn, test_seq_of(test_sent), DELAY_TARGET_US / 2);
+	// more than three quarters of the target
+	set_delay_us(*ctx, syn, test_seq_of(test_sent), DELAY_TARGET_US * 9 / 10);
 	send_and_ack_pkt(*ctx, s, syn);
 	return s;
 }
@@ -182,7 +183,8 @@ static void test_small_positive_off_target(void)
 	test_expect(win_cum == win_split, "cumulative and split start at same window (%zu vs %zu)",
 		win_cum, win_split);
 	size_t const diff = split > cum ? split - cum : cum - split;
-	test_expect(cum >= 20 && diff <= 1,
+	// 0.01 of the 3000 bytes that a round trip can add
+	test_expect(cum >= 20 && cum <= 30 && diff <= 1,
 		"small off_target: split growth %zu matches cumulative %zu within 1 byte", split, cum);
 }
 

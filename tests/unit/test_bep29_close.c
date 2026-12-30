@@ -600,7 +600,22 @@ static void check_reset(const struct test_peer *peer, int ext)
 	utp_destroy(c.ctx);
 }
 
-// Closed while connecting, then a RESET: one error, and the socket is freed.
+// Closed while connecting, and the SYN is never answered: no RESET came, so no
+// error is reported, and the socket is freed.
+static void check_close_while_connecting(const struct test_peer *peer)
+{
+	utp_context *ctx = test_context(MTU);
+	test_track(ctx);
+	utp_close(test_connect(ctx, peer));
+	test_now_ms += 60 * 1000;
+	utp_check_timeouts(ctx);
+	test_expect(test_error < 0, "close while connecting %s: no error (%d)", peer->name, test_error);
+	test_expect(test_on_destroying == 1, "close while connecting %s: freed %d times, want 1", peer->name,
+		test_on_destroying);
+	utp_destroy(ctx);
+}
+
+// Closed while connecting, then a RESET: no error, and the socket is freed.
 static void check_reset_after_close(const struct test_peer *peer)
 {
 	utp_context *ctx = test_context(MTU);
@@ -609,12 +624,39 @@ static void check_reset_after_close(const struct test_peer *peer)
 	struct test_pkt const rst = test_pkt(TEST_ST_RESET, test_conn_id_of(test_sent), 300, test_seq_of(test_sent));
 	utp_close(s);
 	test_receive_pkt(ctx, peer, &rst);
-	test_expect(test_error == UTP_ECONNRESET, "reset after close %s: UTP_ECONNRESET (%d)", peer->name, test_error);
+	test_expect(test_error < 0, "reset after close %s: no error (%d)", peer->name, test_error);
 	test_now_ms += 60 * 1000;
 	utp_check_timeouts(ctx);
 	test_expect(test_on_destroying == 1, "reset after close %s: freed %d times, want 1", peer->name,
 		test_on_destroying);
 	utp_destroy(ctx);
+}
+
+// A receive-only connection with no RTT sample whose handshake timed out raises
+// its fallback RTO: close wait scales to 3 * fallback_rto so a peer's resent
+// FIN is still acked instead of answered with ST_RESET.
+static void check_close_wait_fallback_rto(const struct test_peer *peer)
+{
+	struct test_conn c = test_syn_sent(peer, MTU, SYN_SEQ);
+	// 2 SYN resends (at +1 s and +3 s) back retransmit_timeout to 4 s.
+	step_timeouts(c.ctx, 3500);
+	test_conn_ack(&c, SYN_SEQ);
+	test_expect(test_on_connect == 1 && utp_get_rtt(c.s, NULL) == -1,
+		"close wait fallback %s: connected without an RTT sample", peer->name);
+	uint16_t const fin = c.peer_seq++;
+	test_send_str(&c, TEST_ST_FIN, fin, NULL);
+	utp_issue_deferred_acks(c.ctx);
+	utp_close(c.s);
+	// Fallback RTO 4 s -> close wait is 3 * 4 s = 12 s, above the 4 s floor.
+	step_timeouts(c.ctx, 11000);
+	test_expect(test_on_destroying == 0,
+		"close wait fallback %s: still open at 11 s", peer->name);
+	expect_fin_acked(&c, fin, "close wait fallback");
+	test_now_ms += 1000;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_on_destroying == 1,
+		"close wait fallback %s: destroyed at 12 s", peer->name);
+	utp_destroy(c.ctx);
 }
 
 static void check_all(const struct test_peer *peer)
@@ -632,6 +674,7 @@ static void check_all(const struct test_peer *peer)
 	check_acks_extend_wait(peer, 0);
 	check_acks_extend_wait(peer, 1);
 	check_close_wait_bounds(peer);
+	check_close_wait_fallback_rto(peer);
 	check_fin_in_window_probe(peer);
 	check_flush_not_on_expiry(peer);
 	check_window_opens_late(peer);
@@ -649,6 +692,7 @@ static void check_all(const struct test_peer *peer)
 	check_fin_resent(peer);
 	check_reset(peer, 0);
 	check_reset(peer, 3);
+	check_close_while_connecting(peer);
 	check_reset_after_close(peer);
 }
 

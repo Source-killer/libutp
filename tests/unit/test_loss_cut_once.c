@@ -2,10 +2,11 @@
  * Losses in one window cut the congestion window once, as TCP's do (RFC 6675,
  * RFC 6582): a later loss of a packet sent before the cut, found more than
  * MAX_WINDOW_DECAY (100 ms) after it on a long path, answers the same congestion.
- * A copy sent after the cut, even within the same held-clock tick, cuts again
- * once MAX_WINDOW_DECAY has passed. A timeout counts as the cut, and undoing a
- * spurious timeout restores the pre-timeout cut boundary. Losses after the delay
- * shrank the window are in test_shared_flight_decrease.c.
+ * So does the loss of a resend that went out within a round trip of the cut: the
+ * queue was still full. The loss of any other packet sent after the cut cuts again.
+ * A timeout counts as the cut, and undoing a spurious timeout restores the
+ * pre-timeout cut boundary. Losses after the delay shrank the window are in
+ * test_shared_flight_decrease.c.
  */
 #include "utp_test.h"
 
@@ -125,9 +126,9 @@ static struct test_conn pre_cut_in_flight(const struct test_peer *peer, int roun
 
 // SACK every packet after `lost` through `last_sent` so only `lost`'s resend remains in flight,
 // send one new packet past RACK's reorder window, and > MAX_WINDOW_DECAY later SACK that packet
-// so RACK declares `lost`'s resend lost too.
+// so RACK declares `lost`'s resend lost too. That cuts nothing: the resend went out with the cut.
 static void lose_resend_via_rack(struct test_conn *c, const struct test_peer *peer, uint16_t lost,
-	uint16_t last_sent, uint32_t want_cuts)
+	uint16_t last_sent)
 {
 	uint16_t const before = (uint16_t)(lost - 1);
 	uint32_t rest = 0;
@@ -142,11 +143,13 @@ static void lose_resend_via_rack(struct test_conn *c, const struct test_peer *pe
 	test_now_ms += 150;
 	utp_socket_stats const *st = utp_get_stats(c->s);
 	size_t const rexmit = st->rexmit;
+	uint32_t const cuts = st->loss_cuts;
+	uint64_t const cut_bytes = st->loss_cut_bytes;
 	test_conn_sack(c, before, test_sack_bit(before, later));
 	test_expect(st->rexmit == rexmit + 1 && test_seq_of(test_sent) == lost,
 		"%s: RACK resends lost resend of %u", peer->name, lost);
-	test_expect(st->loss_cuts == want_cuts, "%s: losing the resend cuts again (%u cuts, want %u)",
-		peer->name, st->loss_cuts, want_cuts);
+	test_expect(st->loss_cuts == cuts && st->loss_cut_bytes == cut_bytes,
+		"%s: losing the resend cuts nothing (%u cuts, %u before)", peer->name, st->loss_cuts, cuts);
 }
 
 static void check(const struct test_peer *peer)
@@ -183,27 +186,36 @@ static void check(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// A resend sent after a cut and lost again cuts the window a second time once
-// MAX_WINDOW_DECAY has passed.
-static void check_resend_lost_again(const struct test_peer *peer)
+// A burst overflows the queue, which loses the first packets of a flight. It is still full when
+// they are resent, and loses the first resend too: the window is halved once.
+static void check_burst_and_resend_lost(const struct test_peer *peer)
 {
+	enum { LOST = 3 };
 	uint16_t first;
 	size_t n;
 	struct test_conn c = checked_full_window(peer, &first, &n);
-	test_conn_sack_lost(&c, first);
+	uint64_t const window = (uint64_t)test_max_window;
+	uint16_t const before = (uint16_t)(first - 1), arrived = (uint16_t)(first + LOST);
+	size_t const sent = test_sent_count;
+	test_conn_sack(&c, before, 7 * test_sack_bit(before, arrived)); // that and the next two
 	utp_socket_stats const *st = utp_get_stats(c.s);
-	test_expect(st->loss_cuts == 1 && test_seq_of(test_sent) == first,
-		"%s: first loss cuts and resends %u (%u cuts)", peer->name, first, st->loss_cuts);
+	test_expect(test_sent_count == sent + LOST && times_sent_since(sent, first) == 1
+		&& st->loss_cuts == 1,
+		"%s: a selective ACK resends the %d lost packets and cuts once (%u cuts)",
+		peer->name, (int)LOST, st->loss_cuts);
 
-	lose_resend_via_rack(&c, peer, first, (uint16_t)(first + n - 1), 2);
+	lose_resend_via_rack(&c, peer, first, (uint16_t)(first + n - 1));
+	test_expect(st->loss_cuts == 1 && st->loss_cut_bytes == window - window / 2,
+		"%s: a burst and a resend lost take half of %llu bytes (%u cuts, %llu bytes)", peer->name,
+		(unsigned long long)window, st->loss_cuts, (unsigned long long)st->loss_cut_bytes);
 	utp_destroy(c.ctx);
 }
 
-// When one incoming SACK resends pre-cut hole(s) before a post-cut hole triggers the cut — either
-// within selective_ack() (via_rack == 0) or across selective_ack()'s 4-packet cap into
-// resend_lost_packets() (via_rack == 1) — every resend sent on that SACK still sits above the new
-// cut boundary and cuts again if lost > MAX_WINDOW_DECAY later.
-static void check_mixed_sack_resends_above_cut(const struct test_peer *peer, int via_rack)
+// One incoming SACK resends pre-cut hole(s) before a post-cut hole triggers the cut, either within
+// selective_ack() (via_rack == 0) or across selective_ack()'s 4-packet cap into
+// resend_lost_packets() (via_rack == 1). It cuts once. The loss of a resend that it sent with the
+// cut takes nothing, though the resend is above the new cut boundary.
+static void check_mixed_sack_cuts_once(const struct test_peer *peer, int via_rack)
 {
 	size_t const pre_holes = via_rack ? 4 : 1;
 	uint16_t pre0;
@@ -224,7 +236,7 @@ static void check_mixed_sack_resends_above_cut(const struct test_peer *peer, int
 		peer->name, via_rack, st->loss_cuts);
 
 	// the last pre-cut hole: SACKs of three later resends would resend an earlier one at once
-	lose_resend_via_rack(&c, peer, (uint16_t)(pre0 + pre_holes - 1), (uint16_t)(post + 3), 3);
+	lose_resend_via_rack(&c, peer, (uint16_t)(pre0 + pre_holes - 1), (uint16_t)(post + 3));
 	utp_destroy(c.ctx);
 }
 
@@ -242,70 +254,73 @@ static void write_one_on_writable(utp_socket *s, int state)
 	}
 }
 
-// Held-clock batching (utp_context_hold_time()): packet #1 in the batch ACKs data and triggers a
-// send `p_new` at held timestamp T; packet #2 in the same batch (still at T) reports loss of an
-// earlier packet, cutting the window and resending it at T. Later (> MAX_WINDOW_DECAY):
-// - losing `p_new` (sent before the cut, same timestamp T) does NOT cut again;
-// - losing the resend (sent after the cut, same timestamp T) DOES cut again.
-static void check_held_clock_batch(const struct test_peer *peer, int lose_resend)
+// Held-clock batching (utp_context_hold_time()): two packets in one held batch at timestamp T —
+// one sends a new packet `p_new` (transmissions == 1) and the other reports a loss cutting the
+// window. When `after_cut == 0`, `p_new` went out before the cut and losing it > MAX_WINDOW_DECAY
+// later does not cut again; when `after_cut == 1`, `p_new` went out after the cut at the same
+// held timestamp T and losing it cuts again.
+static void check_held_clock_batch(const struct test_peer *peer, int after_cut)
 {
 	size_t const payload = peer_payload(peer);
 	uint16_t first;
 	size_t n;
 	struct test_conn c = checked_full_window(peer, &first, &n);
+	utp_socket_stats const *st = utp_get_stats(c.s);
 	test_expect(utp_context_hold_time(c.ctx) == 1, "%s: hold clock for batch", peer->name);
 
-	// Packet #1 in the held batch: ACKs `first`, opens the window, and UTP_STATE_WRITABLE writes `p_new` at T.
-	struct writable_write w = { payload, 0 };
-	size_t const before_ack = test_sent_count;
-	utp_set_userdata(c.s, &w);
-	test_on_state = write_one_on_writable;
-	test_conn_ack(&c, first);
-	test_on_state = NULL;
-	utp_set_userdata(c.s, NULL);
-	uint16_t const p_new = test_seq_of(test_sent);
-	uint32_t const p_new_tv_usec = test_be32(test_sent + 4);
-	test_expect(w.wrote && test_sent_count == before_ack + 1 && p_new == (uint16_t)(first + n),
-		"%s: held batch packet #1 sent p_new=%u", peer->name, p_new);
-
-	// Advance the underlying test clock while held to confirm libutp uses the held timestamp T.
-	test_now_ms += 5;
-
-	// Packet #2 in the same held batch (still at T): SACK reports `first + 1` lost, cutting and resending at T.
-	uint16_t const lost1 = (uint16_t)(first + 1);
-	size_t const before_cut = test_sent_count;
-	test_conn_sack_lost(&c, lost1);
-	test_expect(test_sent_count == before_cut + 1 && test_seq_of(test_sent) == lost1,
-		"%s: held batch packet #2 resent %u", peer->name, lost1);
-	uint32_t const resend_tv_usec = test_be32(test_sent + 4);
+	uint16_t p_new = 0;
+	uint32_t p_new_tv_usec = 0, resend_tv_usec = 0;
+	for (int step = 0; step < 2; ++step) {
+		if (step == 1)
+			// Advance the test clock while held to confirm libutp uses the held timestamp T.
+			test_now_ms += 5;
+		if ((step == 0) != (after_cut != 0)) {
+			struct writable_write w = { payload, 0 };
+			size_t const before_ack = test_sent_count;
+			utp_set_userdata(c.s, &w);
+			test_on_state = write_one_on_writable;
+			test_conn_ack(&c, after_cut ? (uint16_t)(first + n - 1) : first);
+			test_on_state = NULL;
+			utp_set_userdata(c.s, NULL);
+			p_new = test_seq_of(test_sent);
+			p_new_tv_usec = test_be32(test_sent + 4);
+			test_expect(w.wrote && test_sent_count == before_ack + 1
+				&& p_new == (uint16_t)(first + n),
+				"%s (after_cut=%d): held batch sent p_new=%u", peer->name, after_cut, p_new);
+		} else {
+			uint16_t const lost1 = after_cut ? first : (uint16_t)(first + 1);
+			size_t const before_cut = test_sent_count;
+			test_conn_sack_lost(&c, lost1);
+			test_expect(test_sent_count == before_cut + 1 && test_seq_of(test_sent) == lost1,
+				"%s (after_cut=%d): held batch resent %u", peer->name, after_cut, lost1);
+			resend_tv_usec = test_be32(test_sent + 4);
+		}
+	}
 	test_expect(resend_tv_usec == p_new_tv_usec,
-		"%s: p_new and resend share held timestamp (%u vs %u)",
-		peer->name, p_new_tv_usec, resend_tv_usec);
-
-	utp_socket_stats const *st = utp_get_stats(c.s);
-	test_expect(st->loss_cuts == 1, "%s: held batch cut once (%u cuts)", peer->name, st->loss_cuts);
+		"%s (after_cut=%d): p_new and resend share held timestamp (%u vs %u)",
+		peer->name, after_cut, p_new_tv_usec, resend_tv_usec);
+	test_expect(st->loss_cuts == 1, "%s (after_cut=%d): held batch cut once (%u cuts)",
+		peer->name, after_cut, st->loss_cuts);
 	utp_context_clear_time(c.ctx);
 
-	if (!lose_resend) {
-		// ACK everything before `p_new` and send a few packets after `p_new` so a SACK can report `p_new` lost.
-		test_now_ms += 10;
+	// ACK everything before `p_new` and send a few packets after it, so a SACK can report it lost.
+	test_now_ms += 10;
+	if (!after_cut)
 		test_conn_ack(&c, (uint16_t)(p_new - 1));
-		uint16_t after;
-		size_t const added = test_conn_fill(&c, &after);
-		test_expect(added >= 4 && after == (uint16_t)(p_new + 1),
-			"%s: sent %zu packets after p_new", peer->name, added);
+	uint16_t after;
+	size_t const added = test_conn_fill(&c, &after);
+	test_expect(added >= 4 && after == (uint16_t)(p_new + 1),
+		"%s (after_cut=%d): sent %zu packets after p_new", peer->name, after_cut, added);
 
-		test_now_ms += 150;
-		size_t const rexmit = st->rexmit;
-		test_conn_sack_lost(&c, p_new);
-		test_expect(st->rexmit == rexmit + 1 && test_seq_of(test_sent) == p_new,
-			"%s: p_new is resent", peer->name);
-		test_expect(st->loss_cuts == 1,
-			"%s: p_new sent before cut in same held-clock tick does not cut again (%u cuts, want 1)",
-			peer->name, st->loss_cuts);
-	} else {
-		lose_resend_via_rack(&c, peer, lost1, p_new, 2);
-	}
+	test_now_ms += 150;
+	size_t const rexmit = st->rexmit;
+	test_conn_sack_lost(&c, p_new);
+	test_expect(st->rexmit == rexmit + 1 && test_seq_of(test_sent) == p_new,
+		"%s (after_cut=%d): p_new is resent", peer->name, after_cut);
+	uint32_t const want = after_cut ? 2u : 1u;
+	test_expect(st->loss_cuts == want,
+		"%s (after_cut=%d): p_new in same held-clock tick gives %u cuts (want %u)",
+		peer->name, after_cut, st->loss_cuts, want);
 	utp_destroy(c.ctx);
 }
 
@@ -345,8 +360,8 @@ static void check_after_timeout(const struct test_peer *peer)
 	test_log_hook = count_lost;
 	uint16_t const acked = (uint16_t)(first + 2);
 	// On IPv4 first + 3..6 were already flushed after the timeout (send_nr > loss_cut_send_nr) while
-	// first + 10..12 are still unresent from before the timeout (send_nr <= loss_cut_send_nr): pre-timeout
-	// SACK bits must neither accuse first + 3..6 nor cut when selective_ack() resends first + 10..12.
+	// first + 10..12 still wait for their resend (need_resend): pre-timeout SACK bits must neither
+	// accuse first + 3..6 nor cut when selective_ack() resends first + 10..12.
 	test_conn_sack(&c, acked, test_sack_bit(acked, (uint16_t)(first + 7))
 		| test_sack_bit(acked, (uint16_t)(first + 8)) | test_sack_bit(acked, (uint16_t)(first + 9))
 		| test_sack_bit(acked, (uint16_t)(first + 13)) | test_sack_bit(acked, (uint16_t)(first + 14))
@@ -501,7 +516,8 @@ static void check_rack_flushed_resend_ignores_pre_cut_sack(const struct test_pee
 
 // When the oldest packet is resent after 3 empty 4-byte SACKs (packets past the 30-bit mask) and
 // that resend is also lost, 3 new packets sent after the resend producing 3 more empty SACKs
-// > MAX_WINDOW_DECAY later resend oldest again and cut a second time (while a 4th does not repeat).
+// > MAX_WINDOW_DECAY later resend oldest again, without a second cut, as the lost resend went out
+// with the first (while a 4th does not repeat).
 static void check_empty_sack_resends_lost_oldest_resend(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, (uint64_t)test_family_floor(peer), 10, SYN_SEQ);
@@ -527,8 +543,9 @@ static void check_empty_sack_resends_lost_oldest_resend(const struct test_peer *
 	test_now_ms += 150;
 	sent = test_sent_count;
 	receive_empty_sacks(&c, before, 4);
-	test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == first && st->loss_cuts == 2,
-		"%s: post-resend empty SACKs resend lost resend of %u once and cut again (%u cuts)",
+	test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == first
+		&& st->loss_cuts == 1,
+		"%s: post-resend empty SACKs resend lost resend of %u once and cut nothing (%u cuts)",
 		peer->name, first, st->loss_cuts);
 	utp_destroy(c.ctx);
 }
@@ -615,6 +632,172 @@ static void check_probe_repair(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// The last packet of a flight is lost, and so is the tail loss probe that resends it.
+// The probe left the window alone, so its loss is the first that the window answers.
+static void check_lost_tail_and_probe(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, (uint64_t)test_family_floor(peer), 20, SYN_SEQ);
+	test_conn_grow(&c, 3);
+	uint16_t const tail = send_full(&c, 1);
+	uint64_t const window = (uint64_t)test_max_window;
+	expect_timer_resend(&c, 100, tail, "TLP");
+	(void)send_full(&c, 3);
+	test_now_ms += 20;
+	test_conn_sack_lost(&c, tail);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(test_seq_of(test_sent) == tail && st->loss_cuts == 1
+		&& st->loss_cut_bytes == window - window / 2,
+		"%s: a tail and its probe lost halve %llu bytes once (%u cuts, %llu bytes)", peer->name,
+		(unsigned long long)window, st->loss_cuts, (unsigned long long)st->loss_cut_bytes);
+	utp_destroy(c.ctx);
+}
+
+// A loss halves the window. A packet sent just after that is lost, and resent `age_ms` after the
+// halving, too soon for another cut. The resend is lost too: later packets show it, or a tail loss
+// probe repairs it. That cuts the window again only if the resend went out more than a smoothed
+// round trip after the halving: until then, the queue that dropped the packets is still full.
+static void check_age_of_lost_resend(const struct test_peer *peer, uint64_t age_ms, int by_probe)
+{
+	// The connect alone takes the shortest round trip.
+	enum { SHORTEST_MS = 20, SMOOTHED_MS = 40 };
+	uint64_t const mtu = (uint64_t)test_family_floor(peer);
+	struct test_conn c = test_connected(peer, mtu, SHORTEST_MS, SYN_SEQ);
+	test_now_extra_us = (uint64_t)1 << 32; // the zeros of an application's two clocks can differ
+	for (int i = 0; i < 8; ++i)
+		(void)test_conn_round_trip(&c, SMOOTHED_MS, 1000);
+	uint16_t const first = send_full(&c, 4);
+	test_now_ms += SMOOTHED_MS;
+	test_conn_sack_lost(&c, first);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(st->loss_cuts == 1 && test_seq_of(test_sent) == first,
+		"%s: the first loss halves the window (%u cuts)", peer->name, st->loss_cuts);
+
+	test_now_ms += age_ms - SMOOTHED_MS;
+	uint16_t const second = send_full(&c, 4);
+	test_now_ms += SMOOTHED_MS;
+	size_t sent = test_sent_count;
+	test_conn_sack_lost(&c, second);
+	uint32_t rtt_us = 0;
+	(void)utp_get_rtt(c.s, &rtt_us);
+	test_expect(st->loss_cuts == 1 && times_sent_since(sent, second) == 1
+		&& rtt_us == SMOOTHED_MS * 1000,
+		"%s: %u is resent %u ms after the halving, with a smoothed round trip of %u us",
+		peer->name, second, (unsigned)age_ms, rtt_us);
+
+	if (by_probe) {
+		expect_timer_resend(&c, 100, second, "TLP");
+		test_now_ms += SMOOTHED_MS;
+		test_conn_ack(&c, (uint16_t)(second + 3));
+	} else {
+		test_now_ms += 100;
+		uint16_t const later = send_full(&c, 3), before = (uint16_t)(second - 1);
+		test_now_ms += SMOOTHED_MS;
+		sent = test_sent_count;
+		test_conn_sack(&c, before, 7 * test_sack_bit(before, later));
+		test_expect(times_sent_since(sent, second) == 1, "%s: %u is resent again",
+			peer->name, second);
+	}
+	uint32_t const want = age_ms > SMOOTHED_MS ? 2 : 1;
+	test_expect(st->loss_cuts == want,
+		"%s: a resend %u ms after the halving is lost, which %s: %u cuts (want %u)", peer->name,
+		(unsigned)age_ms, by_probe ? "a probe repairs" : "later packets show", st->loss_cuts, want);
+	utp_destroy(c.ctx);
+}
+
+// The same on a round trip longer than MAX_WINDOW_DECAY: a resend that went out later than that
+// after the halving, but within a round trip of it, is lost and cuts nothing.
+static void check_age_of_lost_resend_on_long_path(const struct test_peer *peer)
+{
+	enum { LONG_RTT_MS = 160, AGE_MS = 130 };
+	uint64_t const mtu = (uint64_t)test_family_floor(peer);
+	struct test_conn c = test_connected(peer, mtu, LONG_RTT_MS, SYN_SEQ);
+	for (int i = 0; i < 3; ++i)
+		(void)test_conn_round_trip(&c, LONG_RTT_MS, 1000);
+	uint16_t const first = send_full(&c, 4);
+	test_now_ms += AGE_MS;
+	uint16_t const second = send_full(&c, 4);
+	test_now_ms += LONG_RTT_MS - AGE_MS;
+	test_conn_sack_lost(&c, first);
+	test_now_ms += AGE_MS;
+	test_conn_sack_lost(&c, second);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(st->loss_cuts == 1 && test_seq_of(test_sent) == second,
+		"%s: %u is resent %d ms after the halving", peer->name, second, (int)AGE_MS);
+
+	uint16_t const later = send_full(&c, 3), before = (uint16_t)(second - 1);
+	test_now_ms += LONG_RTT_MS;
+	size_t const sent = test_sent_count;
+	test_conn_sack(&c, before, 7 * test_sack_bit(before, later));
+	test_expect(times_sent_since(sent, second) == 1 && st->loss_cuts == 1,
+		"%s: its resend is lost too, which cuts nothing (%u cuts)", peer->name, st->loss_cuts);
+	utp_destroy(c.ctx);
+}
+
+// The resend of a packet is lost along with a packet sent long after the halving. That halves the
+// window again, and both go out with it. The third copy is lost too, and cuts nothing.
+static void check_third_copy_lost(const struct test_peer *peer)
+{
+	enum { ROUND_TRIP_MS = 20 };
+	uint64_t const mtu = (uint64_t)test_family_floor(peer);
+	struct test_conn c = test_connected(peer, mtu, ROUND_TRIP_MS, SYN_SEQ);
+	test_conn_grow(&c, 5);
+	uint16_t const first = send_full(&c, 4), before = (uint16_t)(first - 1);
+	test_now_ms += ROUND_TRIP_MS;
+	test_conn_sack_lost(&c, first);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	uint32_t const cuts = st->loss_cuts;
+
+	for (uint32_t copy = 2; copy <= 3; ++copy) {
+		test_now_ms += 150;
+		uint16_t const next = send_full(&c, 4); // the first of these is lost with the copy
+		test_now_ms += ROUND_TRIP_MS;
+		size_t const sent = test_sent_count;
+		test_conn_sack(&c, before, 7 * test_sack_bit(before, (uint16_t)(next + (copy == 2))));
+		test_expect(times_sent_since(sent, first) == 1
+			&& times_sent_since(sent, next) == (copy == 2 ? 1u : 0u),
+			"%s: copy %u is lost", peer->name, copy);
+	}
+	test_expect(cuts == 1 && st->loss_cuts == 2,
+		"%s: three copies and a later packet lost cut twice (%u cuts)", peer->name, st->loss_cuts);
+	utp_destroy(c.ctx);
+}
+
+// On a new connection a tail loss probe resends a lost packet, and the probe is lost too. The round
+// trip is by then longer than the connection's age at the probe. No loss has cut the window yet, so
+// this one does.
+static void check_lost_probe_on_new_connection(const struct test_peer *peer)
+{
+	enum { LONG_RTT_MS = 400 };
+	struct test_conn c = test_connected(peer, (uint64_t)test_family_floor(peer), 1, SYN_SEQ);
+	uint16_t lost, next;
+	size_t const n = test_conn_fill(&c, &lost);
+	uint16_t const before = (uint16_t)(lost - 1);
+	expect_timer_resend(&c, 12, lost, "TLP");
+
+	// the rest of the flight arrives, and lets out more packets
+	test_now_ms += 1;
+	uint32_t sack = 0;
+	for (size_t i = 1; i < n; ++i)
+		sack |= test_sack_bit(before, (uint16_t)(lost + i));
+	test_conn_sack(&c, before, sack);
+	size_t const more = test_conn_fill(&c, &next);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(more >= 3 && st->loss_cuts == 0, "%s: %zu packets go out after the probe (%u cuts)",
+		peer->name, more, st->loss_cuts);
+
+	test_now_ms += LONG_RTT_MS;
+	size_t const sent = test_sent_count;
+	for (size_t i = 0; i < more; ++i)
+		sack |= test_sack_bit(before, (uint16_t)(next + i));
+	test_conn_sack(&c, before, sack);
+	uint32_t rtt_us = 0;
+	(void)utp_get_rtt(c.s, &rtt_us);
+	test_expect(times_sent_since(sent, lost) == 1 && st->loss_cuts == 1,
+		"%s: the first loss of a connection cuts (%u cuts, round trip %u us)", peer->name,
+		st->loss_cuts, rtt_us);
+	utp_destroy(c.ctx);
+}
+
 // If a tail loss probe is itself lost and RACK supersedes it by resending the oldest packet
 // (< MAX_WINDOW_DECAY after an earlier cut), ACKing RACK's resend >= MAX_WINDOW_DECAY later is
 // not a TLP repair and does not trigger a delayed cut.
@@ -687,8 +870,9 @@ static void check_undo_restores_cut_boundary(const struct test_peer *peer)
 	test_expect(st->loss_cuts == 1, "%s: spurious timeout undo restores cuts (%u cuts, want 1)",
 		peer->name, st->loss_cuts);
 
-	// Pre-cut c5 (send_nr <= K) must NOT cut again, whereas post-cut post3 (send_nr > K) MUST cut.
-	test_now_ms += 150;
+	// Pre-cut c5 (send_nr <= K) must NOT cut again, whereas post-cut post3 (send_nr > K) MUST cut,
+	// though less than MAX_WINDOW_DECAY after the undo.
+	test_now_ms += 50;
 	size_t const sent = test_sent_count;
 	test_conn_sack_lost(&c, c5);
 	test_expect(times_sent_since(sent, c5) == 1 && st->loss_cuts == 1,
@@ -702,8 +886,8 @@ static void check_undo_restores_cut_boundary(const struct test_peer *peer)
 }
 
 // Undoing a spurious timeout preserves last_send_reported_missing on packets already resent once
-// before the timeout, so SACKing three of those resends > MAX_WINDOW_DECAY later still fast-retransmits
-// an earlier lost resend of the same batch and cuts the window again.
+// before the timeout, so SACKing three of those resends > MAX_WINDOW_DECAY later still resends
+// an earlier lost resend of the same batch, without another cut.
 static void check_undo_preserves_resend_missing_provenance(const struct test_peer *peer)
 {
 	struct test_conn c = test_connected(peer, (uint64_t)test_family_floor(peer), 20, SYN_SEQ);
@@ -740,59 +924,47 @@ static void check_undo_preserves_resend_missing_provenance(const struct test_pee
 	test_receive_pkt(c.ctx, c.peer, &ack);
 	test_expect(st->loss_cuts == 1, "%s: undo restores cuts (%u cuts)", peer->name, st->loss_cuts);
 
-	// p1's resend was lost while p2..p4's resends arrived: SACK {p2, p3, p4} must fast-retransmit p1 and cut again.
+	// p1's resend was lost while p2..p4's arrived: SACK {p2, p3, p4} must resend p1.
 	test_now_ms += 150;
 	sent = test_sent_count;
 	test_conn_sack_lost(&c, (uint16_t)(p0 + 1));
-	test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == (uint16_t)(p0 + 1) && st->loss_cuts == 2,
-		"%s: SACK of preserved resends fast-retransmits %u and cuts again (%u cuts, want 2)",
+	test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == (uint16_t)(p0 + 1)
+		&& st->loss_cuts == 1,
+		"%s: SACK of preserved resends resends %u and cuts nothing (%u cuts, want 1)",
 		peer->name, (uint16_t)(p0 + 1), st->loss_cuts);
 	utp_destroy(c.ctx);
 }
 
-// RACK finds a resend lost within MAX_WINDOW_DECAY of the cut, which cuts nothing, and the packet
-// waits for room in the window. A selective ACK that later shows the same copy lost resends the
-// packet without a cut: its loss was judged already.
+// RACK finds three packets lost within MAX_WINDOW_DECAY of a cut, which cuts nothing, and two of
+// them wait for room in the window. A selective ACK that later shows the same copies lost resends
+// them without a cut: their loss was judged already.
 static void check_queued_loss_judged_once(const struct test_peer *peer)
 {
-	struct test_conn c = test_connected(peer, (uint64_t)test_family_floor(peer), 20, SYN_SEQ);
-	test_conn_grow(&c, 4);
-	uint16_t first;
-	size_t const n = test_conn_fill(&c, &first);
-	test_expect(n >= 13, "%s: %zu packets in flight (want 13 or more)", peer->name, n);
-	uint16_t const before = (uint16_t)(first - 1);
+	uint16_t pre;
+	struct test_conn c = pre_cut_in_flight(peer, 4, 1, &pre, NULL);
+	test_conn_ack(&c, pre);
 	utp_socket_stats const *st = utp_get_stats(c.s);
 
-	// first + 0..3 and first + 7..9 are lost, resent 15 ms apart, and the first cuts the window.
-	test_now_ms += 20;
-	uint32_t sack = test_sack_bit(before, (uint16_t)(first + 4)) | test_sack_bit(before, (uint16_t)(first + 5))
-		| test_sack_bit(before, (uint16_t)(first + 6));
-	test_conn_sack(&c, before, sack);
-	test_now_ms += 15;
-	sack |= test_sack_bit(before, (uint16_t)(first + 10))
-		| test_sack_bit(before, (uint16_t)(first + 11))
-		| test_sack_bit(before, (uint16_t)(first + 12));
-	test_conn_sack(&c, before, sack);
-	test_expect(st->rexmit == 7 && st->loss_cuts == 1, "%s: 7 packets are resent, with one cut (%u resent, %u cuts)",
-		peer->name, st->rexmit, st->loss_cuts);
+	uint16_t const lost = send_full(&c, 3), before = (uint16_t)(lost - 1);
+	test_now_ms += 10; // past RACK's reordering window
+	uint16_t const later = send_full(&c, 3);
 
-	// 60 ms after the cut: a later resend arrives, so the resends of first + 0..3 are lost. The
-	// peer's window has no room, so only the first goes out.
-	test_now_ms += 45;
+	// 50 ms after the cut: a later packet arrives. The peer's window has no room, so only the
+	// first resend goes out.
+	test_now_ms += 20;
 	test_peer_window = (uint32_t)peer_payload(peer);
 	size_t sent = test_sent_count;
-	sack |= test_sack_bit(before, (uint16_t)(first + 7));
-	test_conn_sack(&c, before, sack);
-	test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == first && st->loss_cuts == 1,
-		"%s: RACK resends %u and queues the rest without a cut (%u cuts)", peer->name, first, st->loss_cuts);
+	test_conn_sack(&c, before, test_sack_bit(before, later));
+	test_expect(test_sent_count == sent + 1 && test_seq_of(test_sent) == lost && st->loss_cuts == 1,
+		"%s: RACK resends %u and queues the rest without a cut (%u cuts)",
+		peer->name, lost, st->loss_cuts);
 
-	// 105 ms after the cut: two more later resends arrive, three in all.
-	test_now_ms += 45;
+	// 120 ms after the cut: two more later packets arrive, three in all.
+	test_now_ms += 70;
 	sent = test_sent_count;
-	sack |= test_sack_bit(before, (uint16_t)(first + 8))
-		| test_sack_bit(before, (uint16_t)(first + 9));
-	test_conn_sack(&c, before, sack);
-	test_expect(times_sent_since(sent, (uint16_t)(first + 1)) == 1 && st->loss_cuts == 1,
+	test_conn_sack(&c, before, 7 * test_sack_bit(before, later));
+	test_expect(times_sent_since(sent, (uint16_t)(lost + 1)) == 1
+		&& times_sent_since(sent, (uint16_t)(lost + 2)) == 1 && st->loss_cuts == 1,
 		"%s: the queued packets are resent without a cut (%u cuts)", peer->name, st->loss_cuts);
 	utp_destroy(c.ctx);
 }
@@ -838,12 +1010,380 @@ static void check_empty_and_set_sacks_count_together(const struct test_peer *pee
 	utp_destroy(c.ctx);
 }
 
+// On a sub-0.5 ms path (rtt_ms() == 0), a resend sent within 1 RTT of a halving — whether in the
+// same ms tick or across a 1 ms tick boundary — stays exempt when lost later.
+static void check_sub_ms_resend_lost(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, (uint64_t)test_family_floor(peer), 0, SYN_SEQ);
+	test_now_ms += 1;
+	test_now_extra_us = 0;
+	uint16_t const s0 = send_full(&c, 1);
+	test_now_extra_us = 400;
+	test_conn_ack(&c, s0);
+	for (int i = 0; i < 4; ++i) {
+		test_now_ms += 1;
+		test_now_extra_us = 0;
+		uint16_t first;
+		(void)test_conn_fill(&c, &first);
+		test_now_extra_us = 400;
+		test_conn_ack(&c, test_seq_of(test_sent));
+	}
+	uint32_t rtt_us = 0;
+	(void)utp_get_rtt(c.s, &rtt_us);
+	test_expect(rtt_us >= 350 && rtt_us < 500, "%s: sub-ms rtt (%u us)", peer->name, rtt_us);
+
+	test_now_ms += 1;
+	test_now_extra_us = 500;
+	uint16_t const lost1 = send_full(&c, 4); // lost1, s1, s2, s3
+	uint16_t const lost2 = send_full(&c, 4); // lost2, s4, s5, s6
+	uint16_t const before = (uint16_t)(lost1 - 1);
+	test_now_extra_us = 900; // halving and first resend at .900 ms
+	uint32_t const sack1 = test_sack_bit(before, (uint16_t)(lost1 + 1))
+		| test_sack_bit(before, (uint16_t)(lost1 + 2)) | test_sack_bit(before, (uint16_t)(lost1 + 3));
+	test_conn_sack(&c, before, sack1);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(st->loss_cuts == 1 && test_seq_of(test_sent) == lost1,
+		"%s: sub-ms first cut (%u cuts)", peer->name, st->loss_cuts);
+
+	// 200 us (0.5 RTT) later, across a 1 ms tick boundary: pre-cut hole `lost2` resends while
+	// the queue is still full from the halving.
+	test_now_ms += 1;
+	test_now_extra_us = 100;
+	uint32_t const sack2 = sack1 | test_sack_bit(before, (uint16_t)(lost2 + 1))
+		| test_sack_bit(before, (uint16_t)(lost2 + 2)) | test_sack_bit(before, (uint16_t)(lost2 + 3));
+	size_t const sent2 = test_sent_count;
+	test_conn_sack(&c, before, sack2);
+	test_expect(times_sent_since(sent2, lost2) == 1 && st->loss_cuts == 1,
+		"%s: cross-tick resend of pre-cut hole (%u cuts)", peer->name, st->loss_cuts);
+
+	// Both resends (same-tick `lost1` and cross-tick `lost2`) are lost > MAX_WINDOW_DECAY later.
+	uint16_t const later = send_full(&c, 3);
+	test_now_ms += 101;
+	test_now_extra_us = 300;
+	size_t const sent = test_sent_count;
+	test_conn_sack(&c, before, test_sack_bit(before, later)
+		| test_sack_bit(before, (uint16_t)(later + 1)) | test_sack_bit(before, (uint16_t)(later + 2)));
+	test_expect(times_sent_since(sent, lost1) == 1 && times_sent_since(sent, lost2) == 1
+		&& st->loss_cuts == 1,
+		"%s: sub-ms lost resends cut nothing (%u cuts)", peer->name, st->loss_cuts);
+	utp_destroy(c.ctx);
+}
+
+// A packet resent *before* a partial halving (e.g. via TLP after delay shrank max_window) must
+// still complete that partial halving when its resend is lost, not be suppressed as post-halving.
+static void check_pre_halving_resend_completes_partial_halving(const struct test_peer *peer)
+{
+	enum { TARGET_US = 20000, HIGH_DELAY_US = 1000 + 2 * TARGET_US };
+	struct test_conn c = test_connected(peer, (uint64_t)test_family_floor(peer), 50, SYN_SEQ);
+	(void)utp_setsockopt(c.s, UTP_TARGET_DELAY, TARGET_US);
+	test_conn_grow(&c, 4);
+	// Exit slow start and grow a steady window of 16 packets.
+	test_conn_set_delay(&c, HIGH_DELAY_US);
+	uint16_t const p_exit = send_full(&c, 1);
+	test_now_ms += 100;
+	test_conn_state(&c, p_exit, 0, HIGH_DELAY_US);
+
+	size_t const full = (size_t)test_max_window;
+	uint16_t const oldest = send_full(&c, 1);
+	uint16_t const a = send_full(&c, 4); // a lost, a+1..a+3 will SACK it
+	uint16_t const before = (uint16_t)(oldest - 1);
+
+	// Shrink max_window via delay so `a`'s loss will be a partial halving (`before < full`).
+	test_now_ms += 100;
+	test_conn_state(&c, before, test_sack_bit(before, (uint16_t)(a + 1)), HIGH_DELAY_US);
+	size_t const shrunk = (size_t)test_max_window;
+	test_expect(shrunk < full, "%s: delay shrank window from %zu to %zu", peer->name, full, shrunk);
+
+	// TLP resends `oldest` BEFORE the halving under `sent_window == shrunk`.
+	expect_timer_resend(&c, 250, oldest, "TLP before partial halving");
+	uint64_t const tlp_ms = test_now_ms;
+
+	// SACK {a+1..a+3} (echoing pre-TLP timestamp so `oldest` is not accused yet; delay at target
+	// for zero delay change) triggers a partial halving on `a` (full / 2 > shrunk / 2).
+	test_conn_set_delay(&c, 1000 + TARGET_US);
+	test_now_ms += 5;
+	struct test_pkt sack = sack_pkt(&c, before, test_sack_bit(before, (uint16_t)(a + 1))
+		| test_sack_bit(before, (uint16_t)(a + 2)) | test_sack_bit(before, (uint16_t)(a + 3)));
+	sack.reply_micro = 1000 + TARGET_US;
+	sack.tv_usec = (uint32_t)((tlp_ms - 50) * 1000) + sack.reply_micro;
+	test_receive_pkt(c.ctx, c.peer, &sack);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(st->loss_cuts == 1 && st->loss_cut_bytes == shrunk - full / 2,
+		"%s: partial halving cuts %llu bytes (want %zu)",
+		peer->name, (unsigned long long)st->loss_cut_bytes, shrunk - full / 2);
+
+	// Now post-TLP packets show `oldest`'s pre-halving resend lost (reply_micro = 0): must
+	// complete the partial halving to shrunk / 2.
+	uint16_t const later = send_full(&c, 3);
+	test_now_ms += 10;
+	test_conn_state(&c, before, test_sack_bit(before, later)
+		| test_sack_bit(before, (uint16_t)(later + 1)) | test_sack_bit(before, (uint16_t)(later + 2)),
+		0);
+	test_expect(st->loss_cuts == 1 && st->loss_cut_bytes == shrunk - shrunk / 2,
+		"%s: pre-halving resend completes partial halving (%llu cut bytes, want %zu)",
+		peer->name, (unsigned long long)st->loss_cut_bytes, shrunk - shrunk / 2);
+	utp_destroy(c.ctx);
+}
+
+// Connect with a 32+ packet window and steady zero-variance RTT so rto == rtt_ms.
+static struct test_conn steady_rto_conn(const struct test_peer *peer, uint64_t rtt_ms)
+{
+	uint64_t const mtu = (uint64_t)test_family_floor(peer);
+	struct test_conn c = test_connected(peer, mtu, rtt_ms, SYN_SEQ);
+	for (int i = 0; i < 4; ++i)
+		(void)test_conn_round_trip(&c, rtt_ms, 1000);
+	// Send 16 exact full packets in one RTT to drive rtt_var_us to 0 so rto == rtt_ms.
+	(void)send_full(&c, 16);
+	test_now_ms += rtt_ms;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	return c;
+}
+
+// An RTO ends any active halving: post-timeout slow-start resends lost even within the pre-timeout
+// RTT of an earlier halving must still cut and exit slow start.
+static void check_post_timeout_resend_cuts(const struct test_peer *peer)
+{
+	enum { LONG_RTT_MS = 300 };
+	struct test_conn c = steady_rto_conn(peer, LONG_RTT_MS);
+
+	// Cut #1 on cut0 with 4 pre-cut holes (p1..p4) and oldest p0 already in flight.
+	uint16_t const cut0 = send_full(&c, 4);
+	test_now_ms += 250;
+	uint16_t const p0 = send_full(&c, 1);
+	uint16_t const p1 = send_full(&c, 4); // pre-cut holes
+	test_now_ms += 50;
+	test_conn_sack_lost(&c, cut0);
+	test_now_ms += LONG_RTT_MS;
+	test_conn_ack(&c, (uint16_t)(cut0 + 3));
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(st->loss_cuts == 1, "%s: initial cut (%u cuts)", peer->name, st->loss_cuts);
+
+	// Wait 400 ms before sending post-cut hole `p5` and `p6..p8` together so p5 is within RACK's
+	// reorder window on the first SACK and p6..p8's RTT sample stays at LONG_RTT_MS.
+	test_now_ms += 400;
+	(void)send_full(&c, 1); // post-cut hole `p5`
+	uint16_t const p6 = send_full(&c, 3);
+	(void)send_full(&c, 6);
+	uint16_t const before = (uint16_t)(p0 - 1);
+
+	// TLP on p0 sets probe_sent = true and rto_timeout = now + LONG_RTT_MS.
+	expect_timer_resend(&c, 290, p0, "TLP");
+	uint64_t const tlp_ms = test_now_ms;
+
+	// First SACK {p6..p8} (echoing pre-TLP timestamp so p0 is untouched): acks p6..p8 (moving
+	// rto_timeout to tlp_ms + 10 + LONG_RTT_MS) and resends pre-cut p1..p4 (hitting selective_ack's
+	// 4-packet cap without cutting yet, leaving p5 with sacked_after == 3).
+	test_now_ms += 10;
+	struct test_pkt sack = sack_pkt(&c, before, test_sack_bit(before, p6)
+		| test_sack_bit(before, (uint16_t)(p6 + 1)) | test_sack_bit(before, (uint16_t)(p6 + 2)));
+	sack.tv_usec = (uint32_t)((tlp_ms - 50) * 1000);
+	test_receive_pkt(c.ctx, c.peer, &sack);
+	test_expect(st->loss_cuts == 1, "%s: first SACK resends pre-cut p1..p4 only (%u cuts)",
+		peer->name, st->loss_cuts);
+
+	// 200 ms later (100 ms before rto_timeout), re-deliver the same non-acking SACK: ack_packet()
+	// does not run (rto_timeout stays tlp_ms + 310), while selective_ack() resends p5 -> Cut #2.
+	test_now_ms += 200;
+	test_receive_pkt(c.ctx, c.peer, &sack);
+	test_expect(st->loss_cuts == 2, "%s: non-acking SACK triggers pre-RTO halving (%u cuts)",
+		peer->name, st->loss_cuts);
+
+	// RTO fires 100 ms (< LONG_RTT_MS) after Cut #2.
+	expect_timer_resend(&c, 100, p0, "RTO");
+	test_expect(st->loss_cuts == 3, "%s: RTO cuts (%u cuts)", peer->name, st->loss_cuts);
+
+	// Fast ACKs of timeout resends grow slow start within LONG_RTT_MS of Cut #2 (Karn's rule keeps
+	// smoothed rtt_ms() at LONG_RTT_MS). Losing a timeout resend (past already-SACKed p6..p8)
+	// must still cut.
+	test_now_ms += 10;
+	test_conn_ack(&c, p0);
+	test_now_ms += 10;
+	test_conn_ack(&c, p1);
+	test_now_ms += 10;
+	test_conn_ack(&c, (uint16_t)(p6 + 2));
+	uint16_t const lost_resend = (uint16_t)(p6 + 3);
+	test_expect((uint16_t)(test_seq_of(test_sent) - lost_resend) >= 3,
+		"%s: post-timeout slow start flushed 4+ resends", peer->name);
+
+	test_now_ms += 10;
+	test_conn_sack_lost(&c, lost_resend);
+	test_expect(st->loss_cuts == 4,
+		"%s: losing post-timeout resend within pre-RTO RTT cuts (%u cuts, want 4)",
+		peer->name, st->loss_cuts);
+	utp_destroy(c.ctx);
+}
+
+// An MTU probe lost for its size is resent unpadded (transmissions == 2 == first_sends()). If that
+// unpadded copy is then lost to congestion and repaired by a tail loss probe (transmissions == 3),
+// ack_packet() must still halve the window.
+static void check_tlp_repairs_unpadded_probe(const struct test_peer *peer)
+{
+	struct test_conn c = test_probe_out(peer, (uint64_t)test_family_floor(peer) + 200, SYN_SEQ);
+	uint16_t const probe = c.probe;
+	uint16_t const before = (uint16_t)(probe - 1);
+	uint16_t const last = test_seq_of(test_sent);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+
+	// Lose the padded probe for size via SACK of every packet after it: unpadded resend, no cut.
+	test_now_ms += 20;
+	uint8_t mask[32] = {0};
+	uint16_t const count = (uint16_t)(last - probe);
+	test_expect(count >= 3 && count <= sizeof mask * 8,
+		"%s: flight past probe fits in SACK mask (%u)", peer->name, count);
+	for (uint16_t i = 0; i < count; ++i)
+		mask[i / 8] |= (uint8_t)(1u << (i % 8));
+	c.peer_ack = before;
+	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+	p.mask = mask;
+	p.sack_len = (int)(((count + 31) / 32) * 4);
+	test_receive_pkt(c.ctx, c.peer, &p);
+	test_expect(test_seq_of(test_sent) == probe && st->loss_cuts == 0,
+		"%s: padded probe resent unpadded without cut (%u cuts)", peer->name, st->loss_cuts);
+
+	// Now the unpadded copy is lost as the only unacked packet and repaired by TLP.
+	expect_timer_resend(&c, 100, probe, "TLP on unpadded probe");
+	test_now_ms += 20;
+	size_t const repairs = test_tlp_repairs;
+	test_conn_ack(&c, last);
+	test_expect(test_tlp_repairs == repairs + 1 && st->loss_cuts == 1,
+		"%s: TLP repair of unpadded probe cuts once (%u cuts, %zu repairs)",
+		peer->name, st->loss_cuts, test_tlp_repairs - repairs);
+	utp_destroy(c.ctx);
+}
+
+// When a tail loss probe resends a non-exempt post-halving packet while halving_queue_full() is
+// still true (rto == rtt_ms()) and the TLP copy is also lost, cut_window_on_loss() must still
+// judge the deferred original copy instead of dropping the cut.
+static void check_tlp_lost_after_halving_cuts_original(const struct test_peer *peer)
+{
+	enum { LONG_RTT_MS = 300 };
+	struct test_conn c = steady_rto_conn(peer, LONG_RTT_MS);
+
+	// Cut #1 at T0, then ACK the entire pre-cut flight.
+	uint16_t const cut0 = send_full(&c, 4);
+	test_now_ms += LONG_RTT_MS;
+	test_conn_sack_lost(&c, cut0);
+	test_conn_ack(&c, (uint16_t)(cut0 + 3));
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(st->loss_cuts == 1, "%s: initial cut (%u cuts)", peer->name, st->loss_cuts);
+
+	// Brand-new post-halving packet `p` sent at T0; TLP fires at T0 + LONG_RTT_MS (<= 1 RTT).
+	uint16_t const p = send_full(&c, 1);
+	expect_timer_resend(&c, LONG_RTT_MS, p, "TLP at halving RTT boundary");
+
+	// `p`'s TLP copy is also lost and detected via SACK of later packets: must cut for `p`.
+	uint16_t const later = send_full(&c, 3);
+	uint16_t const before = (uint16_t)(p - 1);
+	test_now_ms += LONG_RTT_MS;
+	test_conn_sack(&c, before, test_sack_bit(before, later)
+		| test_sack_bit(before, (uint16_t)(later + 1)) | test_sack_bit(before, (uint16_t)(later + 2)));
+	test_expect(st->loss_cuts == 2,
+		"%s: lost TLP copy still cuts for non-exempt original (%u cuts, want 2)",
+		peer->name, st->loss_cuts);
+	utp_destroy(c.ctx);
+}
+
+static struct test_conn *reentrant_tlp_conn;
+static uint16_t reentrant_tlp_seq;
+
+static void ack_tlp_in_sendto(utp_callback_arguments *a)
+{
+	if (test_data_seq(a) == reentrant_tlp_seq) {
+		test_sendto_hook = NULL;
+		test_conn_ack(reentrant_tlp_conn, reentrant_tlp_seq);
+	}
+}
+
+// A re-entrant UTP_SENDTO that delivers the peer's ACK for a tail loss probe must trigger the
+// probe's loss cut and leave no stale probe_lost_* state when send_tail_loss_probe() returns.
+static void check_reentrant_tlp_ack(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, (uint64_t)test_family_floor(peer), 40, SYN_SEQ);
+	test_conn_grow(&c, 3);
+	uint16_t const lost = send_full(&c, 1);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+
+	reentrant_tlp_conn = &c;
+	reentrant_tlp_seq = lost;
+	test_sendto_hook = ack_tlp_in_sendto;
+	test_now_ms += 100;
+	utp_check_timeouts(c.ctx);
+	int const acked = test_sendto_hook == NULL;
+	test_sendto_hook = NULL;
+	reentrant_tlp_conn = NULL;
+	test_expect(acked && st->loss_cuts == 1,
+		"%s: re-entrant TLP ACK cuts once (acked=%d, %u cuts)", peer->name, acked, st->loss_cuts);
+
+	// Subsequent timeout check verifies check_invariant() sees clean probe state.
+	test_now_ms += 100;
+	utp_check_timeouts(c.ctx);
+	utp_destroy(c.ctx);
+}
+
+static uint64_t ticking_us_offset;
+
+static uint64_t on_ticking_us(utp_callback_arguments *a)
+{
+	(void)a;
+	return test_now_ms * 1000 + ticking_us_offset++;
+}
+
+// On a 0-us-RTT path with an uncached custom microsecond clock that ticks between maybe_decay_win()
+// and send_packet(), the halving's own fast resend stays exempt when lost later.
+static void check_zero_rtt_live_clock_resend_exempt(const struct test_peer *peer)
+{
+	struct test_conn c = test_connected(peer, (uint64_t)test_family_floor(peer), 0, SYN_SEQ);
+	for (int i = 0; i < 4; ++i)
+		(void)test_conn_round_trip(&c, 0, 1000);
+	uint32_t rtt_us = 1;
+	(void)utp_get_rtt(c.s, &rtt_us);
+	test_expect(rtt_us == 0, "%s: zero rtt (%u us)", peer->name, rtt_us);
+
+	ticking_us_offset = 0;
+	utp_set_callback(c.ctx, UTP_GET_MICROSECONDS, on_ticking_us);
+	uint16_t const lost = send_full(&c, 4);
+	uint16_t const before = (uint16_t)(lost - 1);
+	test_conn_sack_lost(&c, lost);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_expect(st->loss_cuts == 1, "%s: zero-rtt first cut (%u cuts)", peer->name, st->loss_cuts);
+
+	uint16_t const later = send_full(&c, 3);
+	test_now_ms += 101;
+	size_t const sent = test_sent_count;
+	test_conn_sack(&c, before, test_sack_bit(before, later)
+		| test_sack_bit(before, (uint16_t)(later + 1)) | test_sack_bit(before, (uint16_t)(later + 2)));
+	test_expect(times_sent_since(sent, lost) == 1 && st->loss_cuts == 1,
+		"%s: zero-rtt live-clock lost resend cuts nothing (%u cuts)", peer->name, st->loss_cuts);
+	utp_destroy(c.ctx);
+}
+
+// On a 64-bit monotonic clock, a loss more than 24.85 days (> INT32_MAX ms) after an earlier
+// halving must still cut even if utp_check_timeouts() did not run in between.
+static void check_loss_after_25_days(const struct test_peer *peer)
+{
+	uint16_t first;
+	size_t n;
+	struct test_conn c = checked_full_window(peer, &first, &n);
+	utp_socket_stats const *st = utp_get_stats(c.s);
+	test_conn_sack_lost(&c, first);
+	test_conn_ack(&c, (uint16_t)(first + n - 1));
+	test_expect(st->loss_cuts == 1, "%s: initial cut (%u cuts)", peer->name, st->loss_cuts);
+
+	test_now_ms += 25ULL * 86400ULL * 1000ULL;
+	uint16_t const lost = send_full(&c, 4);
+	test_now_ms += 40;
+	test_conn_sack_lost(&c, lost);
+	test_expect(st->loss_cuts == 2,
+		"%s: loss 25 days later cuts again (%u cuts, want 2)", peer->name, st->loss_cuts);
+	utp_destroy(c.ctx);
+}
+
 static void check_family(const struct test_peer *peer)
 {
 	check(peer);
-	check_resend_lost_again(peer);
-	check_mixed_sack_resends_above_cut(peer, 0);
-	check_mixed_sack_resends_above_cut(peer, 1);
+	check_burst_and_resend_lost(peer);
+	check_mixed_sack_cuts_once(peer, 0);
+	check_mixed_sack_cuts_once(peer, 1);
 	check_held_clock_batch(peer, 0);
 	check_held_clock_batch(peer, 1);
 	check_after_timeout(peer);
@@ -857,7 +1397,23 @@ static void check_family(const struct test_peer *peer)
 	check_empty_sacks_need_packets_past_mask(peer);
 	check_old_duplicate_acks_after_probe(peer);
 	check_probe_repair(peer);
+	check_lost_tail_and_probe(peer);
+	for (uint64_t age_ms = 40; age_ms <= 41; ++age_ms) {
+		check_age_of_lost_resend(peer, age_ms, 0);
+		check_age_of_lost_resend(peer, age_ms, 1);
+	}
+	check_age_of_lost_resend_on_long_path(peer);
+	check_third_copy_lost(peer);
+	check_lost_probe_on_new_connection(peer);
 	check_lost_probe_superseded_by_rack(peer);
+	check_sub_ms_resend_lost(peer);
+	check_pre_halving_resend_completes_partial_halving(peer);
+	check_post_timeout_resend_cuts(peer);
+	check_tlp_repairs_unpadded_probe(peer);
+	check_tlp_lost_after_halving_cuts_original(peer);
+	check_reentrant_tlp_ack(peer);
+	check_zero_rtt_live_clock_resend_exempt(peer);
+	check_loss_after_25_days(peer);
 	check_undo_restores_cut_boundary(peer);
 	check_undo_preserves_resend_missing_provenance(peer);
 	check_queued_loss_judged_once(peer);

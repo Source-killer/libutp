@@ -103,6 +103,73 @@ static void check_old_packets(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
+// A report of `next_hop_mtu` 20 minutes after the connect, with old packets
+// drained afterward.
+static struct test_conn report_after_20m(const struct test_peer *peer,
+	uint16_t next_hop_mtu)
+{
+	struct test_conn c = test_done_at_ceiling(peer);
+	test_now_ms += 20 * 60 * 1000;
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	utp_process_icmp_fragmentation(c.ctx, test_sent, test_sent_len,
+		(const struct sockaddr *)&peer->ss, peer->len, next_hop_mtu);
+	(void)test_ack_old_packets(&c);
+	return c;
+}
+
+// A report that lowers the ceiling puts off the periodic search: the next
+// one comes 30 minutes after the report.
+static void check_report_delays_search(const struct test_peer *peer)
+{
+	struct test_conn c = report_after_20m(peer, 1300);
+	test_expect_search_delayed(&c, "search after a report");
+	utp_destroy(c.ctx);
+}
+
+// A report with no valid size, once the search has ended, lowers nothing and
+// does not put off the periodic search.
+static void check_empty_report_keeps_search(const struct test_peer *peer)
+{
+	struct test_conn c = report_after_20m(peer, 0);
+	size_t const before = test_udp_mtu_calls;
+	test_now_ms += 12 * 60 * 1000;
+	(void)utp_write(c.s, test_data, sizeof test_data);
+	test_expect(test_udp_mtu_calls == before + 1,
+		"search after empty report %s: %zu starts", peer->name,
+		test_udp_mtu_calls - before);
+	utp_destroy(c.ctx);
+}
+
+// A report quoting the probe with a size >= the probe counts the probe lost;
+// on MTU_PROBE_TRIES losses it lowers the ceiling and puts off the periodic
+// search.
+static void check_wide_report_delays_search(const struct test_peer *peer)
+{
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	int const size = test_first_probe(test_family_floor(peer));
+	int const overhead = test_ip_overhead(peer);
+	test_now_ms += 20 * 60 * 1000;
+	for (int i = 0; i < TEST_MTU_PROBE_TRIES; i++) {
+		utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
+			(const struct sockaddr *)&peer->ss, peer->len,
+			(uint16_t)(size + overhead));
+		test_now_ms += 10;
+		test_conn_ack(&c, test_seq_of(test_sent));
+		if (i + 1 < TEST_MTU_PROBE_TRIES)
+			(void)test_write_until_probe(&c, sizeof test_data, 1);
+	}
+	test_expect_search_delayed(&c, "wide report on probe");
+	utp_destroy(c.ctx);
+}
+
+static void check_family(const struct test_peer *peer)
+{
+	check_old_packets(peer);
+	check_report_delays_search(peer);
+	check_empty_report_keeps_search(peer);
+	check_wide_report_delays_search(peer);
+}
+
 int main(void)
 {
 	check(&test_ipv4, 1420, 1420 - 20 - 8);
@@ -130,8 +197,5 @@ int main(void)
 	check_one_above_close_common(&test_ipv4, 1421, 1420 - 20 - 8);
 	check_one_above_close_common(&test_ipv6, 1421, 1420 - 40 - 8);
 
-	check_old_packets(&test_ipv4);
-	check_old_packets(&test_ipv6);
-	check_old_packets(&test_v4_mapped);
-	return test_result();
+	return test_each_family(check_family);
 }

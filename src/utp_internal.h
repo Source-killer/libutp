@@ -242,44 +242,59 @@ inline bool struct_utp_context::would_log(int level)
 	return true;
 }
 
+template <typename Fill>
+static inline uint64_t utp_call_callback(utp_context *ctx, utp_socket *socket, int type, Fill fill)
+{
+	utp_callback_t *const cb = ctx->callbacks[type];
+	if (!cb) return 0;
+	utp_callback_arguments args;
+	args.callback_type = type;
+	args.context = ctx;
+	args.socket = socket;
+	fill(args);
+	return cb(&args);
+}
+
+static inline uint64_t utp_call_callback(utp_context *ctx, utp_socket *socket, int type)
+{
+	return utp_call_callback(ctx, socket, type, [](utp_callback_arguments &) {});
+}
+
 // Called for every packet sent or received: defined here, after struct_utp_context, so that
 // their callers can inline them.
-inline size_t utp_call_get_read_buffer_size(utp_context *ctx, utp_socket *socket)
+static inline size_t utp_call_get_read_buffer_size(utp_context *ctx, utp_socket *socket)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_GET_READ_BUFFER_SIZE]) return 0;
-	args.callback_type = UTP_GET_READ_BUFFER_SIZE;
-	args.context = ctx;
-	args.socket = socket;
-	return (size_t)ctx->callbacks[UTP_GET_READ_BUFFER_SIZE](&args);
+	return (size_t)utp_call_callback(ctx, socket, UTP_GET_READ_BUFFER_SIZE);
 }
 
-inline void utp_call_sendto_impl(utp_context *ctx, utp_socket *socket, const uint8_t *buf, size_t len, uint64_t ref_offset, size_t ref_len, const struct sockaddr *address, socklen_t address_len, uint32_t flags)
+static inline void utp_call_sendto_impl(utp_context *ctx, utp_socket *socket, const uint8_t *buf,
+	size_t len, uint64_t ref_offset, size_t ref_len, const struct sockaddr *address,
+	socklen_t address_len, uint32_t flags)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_SENDTO]) return;
-	args.callback_type = UTP_SENDTO;
-	args.context = ctx;
-	args.socket = socket;
-	args.buf = buf;
-	args.len = len;
-	args.address = address;
-	args.address_len = address_len;
-	args.flags = flags;
-	args.ref_offset = ref_offset;
-	args.ref_len = ref_len;
-	ctx->callbacks[UTP_SENDTO](&args);
+	utp_call_callback(ctx, socket, UTP_SENDTO, [&](utp_callback_arguments &args) {
+		args.buf = buf;
+		args.len = len;
+		args.address = address;
+		args.address_len = address_len;
+		args.flags = flags;
+		args.ref_offset = ref_offset;
+		args.ref_len = ref_len;
+	});
 }
 
-inline void utp_call_sendto(utp_context *ctx, utp_socket *socket, const uint8_t *buf, size_t len, const struct sockaddr *address, socklen_t address_len, uint32_t flags)
+static inline void utp_call_sendto(utp_context *ctx, utp_socket *socket, const uint8_t *buf,
+	size_t len, const struct sockaddr *address, socklen_t address_len, uint32_t flags)
 {
 	utp_call_sendto_impl(ctx, socket, buf, len, 0, 0, address, address_len, flags);
 }
 
 // UTP_SENDTO for a packet written with utp_write_ref(): buf is only the header
-inline void utp_call_sendto_ref(utp_context *ctx, utp_socket *socket, const uint8_t *buf, size_t len, uint64_t ref_offset, size_t ref_len, const struct sockaddr *address, socklen_t address_len, uint32_t flags)
+static inline void utp_call_sendto_ref(utp_context *ctx, utp_socket *socket, const uint8_t *buf,
+	size_t len, uint64_t ref_offset, size_t ref_len, const struct sockaddr *address,
+	socklen_t address_len, uint32_t flags)
 {
-	utp_call_sendto_impl(ctx, socket, buf, len, ref_offset, ref_len, address, address_len, flags | UTP_UDP_BY_REFERENCE);
+	utp_call_sendto_impl(ctx, socket, buf, len, ref_offset, ref_len, address, address_len,
+		flags | UTP_UDP_BY_REFERENCE);
 }
 
 #endif //__UTP_INTERNAL_H__

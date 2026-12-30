@@ -31,6 +31,10 @@
 // 29 seconds determined from measuring many home NAT devices
 #define KEEPALIVE_INTERVAL 29000
 
+// A SYN fails after 3 unanswered resends, 15 s after the connect. An application that falls back
+// to TCP on this error needs it within its own handshake timeout: 30 s in Transmission.
+#define MAX_SYN_RESENDS 3
+
 // No data fits a window of 0, and a queued packet may not fit a small one: while a write
 // or that packet waits for the window to open, ask the peer for it. Without an answer,
 // ask again, and give up, when the timeouts below would for a packet. A closed socket
@@ -90,14 +94,23 @@ void UTPSocket::send_tail_loss_probe()
 		OutgoingPacket *pkt = outbuf.get(oldest);
 		if (pkt != NULL && pkt->transmissions > 0 && !pkt->need_resend
 			&& (rto_due || utp_socket_microseconds(ctx, this) - pkt->time_sent >= uint64_t(probe_timeout) * 1000U)) {
-			const uint64_t lost_send_nr = pkt->send_nr;
-			const uint32_t lost_window = pkt->sent_window;
-			probe_sent = true;
+			const uint64_t prev_send_nr = pkt->send_nr;
 			log(UTP_LOG_NORMAL, "Tail loss probe. Resend seq_nr:%u", oldest);
-			send_packet(pkt);
-			probe_lost_send_nr = lost_send_nr;
-			probe_lost_window = lost_window;
+			// UTP_LOG_NORMAL may re-enter and close, ACK, or resend the oldest packet.
+			if (state >= CS_RESET || in_close_wait() || state == CS_FIN_SENT
+				|| probe_sent || timeout_resent || max_window_user == 0)
+				return;
+			pkt = outbuf.get(oldest);
+			if (pkt == NULL || pkt->transmissions == 0 || pkt->need_resend
+				|| oldest != oldest_seq() || pkt->send_nr != prev_send_nr)
+				return;
+			// Arm probe state before send_packet() so a re-entrant UTP_SENDTO ACK sees the probe
+			// and leaves no stale state when send_packet() returns.
+			probe_sent = true;
+			probe_lost_send_nr = loss_cut_exempt(pkt) ? 0 : pkt->send_nr;
+			probe_lost_window = pkt->sent_window;
 			skip_fast_resend_past(oldest);
+			send_packet(pkt);
 		}
 	}
 }
@@ -120,9 +133,8 @@ bool UTPSocket::retransmit_on_timeout()
 	// Increase RTO
 	const unsigned new_timeout = ignore_loss ? retransmit_timeout : retransmit_timeout * 2;
 
-	// A SYN gets only 2 resends.
 	if (gives_up(retransmit_count, retransmit_timeout)
-		|| (state == CS_SYN_SENT && retransmit_count >= 2)) {
+		|| (state == CS_SYN_SENT && retransmit_count >= MAX_SYN_RESENDS)) {
 		abort_connection(icmp_error >= 0 ? icmp_error : (int)UTP_ETIMEDOUT);
 		return false;
 	}
@@ -138,14 +150,6 @@ bool UTPSocket::retransmit_on_timeout()
 		OutgoingPacket *pkt = outbuf.get(seq_nr - i - 1);
 		if (pkt == 0 || pkt->transmissions == 0 || pkt->need_resend) continue;
 		mark_lost(pkt);
-	}
-
-	// the RTO resends the oldest packet below: a later timeout of it is a repeat. Not when
-	// it sends it for the first time: no copy of it was in flight, so the RTO set no ssthresh.
-	if (!ignore_loss && cur_window_packets > 0) {
-		OutgoingPacket *const resent = oldest_packet();
-		if (resent->transmissions > 0)
-			resent->timed_out = true;
 	}
 
 	if (cur_window_packets > 0) {
@@ -183,6 +187,8 @@ void UTPSocket::check_timeouts()
 		"state:%s cur_window_packets:%u",
 		(int)(rto_timeout - ctx->current_ms), (unsigned)max_window, (unsigned)cur_window,
 		statenames[state], cur_window_packets);
+
+	expire_halving();
 
 	if (!in_close_wait()) flush_packets();
 
@@ -249,7 +255,6 @@ void UTPSocket::check_timeouts()
 // Should be called every 100ms
 void utp_check_timeouts(utp_context *ctx)
 {
-	assert(ctx);
 	if (!ctx) return;
 
 	utp_update_clock(ctx);
@@ -271,7 +276,6 @@ void utp_check_timeouts(utp_context *ctx)
 
 int utp_context_hold_time(utp_context *ctx)
 {
-	assert(ctx);
 	if (!ctx || ctx->time_held) return 0;
 	utp_update_clock(ctx);
 	return utp_context_set_time(ctx, ctx->current_ms, utp_socket_microseconds(ctx, NULL));

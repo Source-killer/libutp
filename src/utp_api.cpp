@@ -22,7 +22,6 @@
  * THE SOFTWARE.
  */
 
-#include <assert.h>
 #include <stdio.h>
 #include "utp_internal.h"
 #include "utp_clock.h"
@@ -112,7 +111,6 @@ struct_utp_context::~struct_utp_context()
 
 utp_context* utp_init (int version)
 {
-	assert(version == 2);
 	if (version != 2)
 		return NULL;
 	utp_context *ctx = new utp_context;
@@ -120,12 +118,10 @@ utp_context* utp_init (int version)
 }
 
 void utp_destroy(utp_context *ctx) {
-	assert(ctx);
 	if (ctx) delete ctx;
 }
 
 void utp_set_callback(utp_context *ctx, int callback_name, utp_callback_t *proc) {
-	assert(ctx);
 	if (!ctx) return;
 	ctx->callbacks[callback_name] = proc;
 	// A new clock counts from its own point: held and handed-out times of the old one do not apply.
@@ -143,18 +139,15 @@ void utp_set_callback(utp_context *ctx, int callback_name, utp_callback_t *proc)
 }
 
 void* utp_context_set_userdata(utp_context *ctx, void *userdata) {
-	assert(ctx);
 	if (ctx) ctx->userdata = userdata;
 	return ctx ? ctx->userdata : NULL;
 }
 
 void* utp_context_get_userdata(utp_context *ctx) {
-	assert(ctx);
 	return ctx ? ctx->userdata : NULL;
 }
 
 int utp_context_set_time(utp_context *ctx, uint64_t now_ms, uint64_t now_us) {
-	assert(ctx);
 	if (!ctx || ctx->time_held) return 0;
 	bool floor = true;
 	// The rest of a libutp call in progress uses the new time too.
@@ -167,12 +160,10 @@ int utp_context_set_time(utp_context *ctx, uint64_t now_ms, uint64_t now_us) {
 }
 
 void utp_context_clear_time(utp_context *ctx) {
-	assert(ctx);
 	if (ctx) ctx->time_held = false;
 }
 
 utp_context_stats* utp_get_context_stats(utp_context *ctx) {
-	assert(ctx);
 	return ctx ? &ctx->context_stats : NULL;
 }
 
@@ -185,7 +176,6 @@ ssize_t utp_write(utp_socket *socket, void *buf, size_t len) {
 
 int utp_context_set_option(utp_context *ctx, int opt, int val)
 {
-	assert(ctx);
 	if (!ctx) return -1;
 
 	switch (opt) {
@@ -221,7 +211,6 @@ int utp_context_set_option(utp_context *ctx, int opt, int val)
 
 int utp_context_get_option(utp_context *ctx, int opt)
 {
-	assert(ctx);
 	if (!ctx) return -1;
 
 	switch (opt) {

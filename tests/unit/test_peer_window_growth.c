@@ -7,8 +7,8 @@
 
 enum {
 	MTU = 576, SYN_SEQ = 0x1001, RTT_MS = 10, PEER_WINDOW = 20000,
-	EXIT_DELAY_US = 41000, // 40 ms over the base delay, more than a quarter of the target
-	EXIT_RTT_MS = 50, // libutp takes no delay longer than the round trip
+	EXIT_DELAY_US = 81000, // 80 ms over the base delay, more than three quarters of the target
+	EXIT_RTT_MS = 90, // libutp takes no delay longer than the round trip
 	EXIT_ROUNDS = 3 // CUR_DELAY_SIZE in utp_socket.h: libutp takes the lowest of so many delays
 };
 
@@ -20,6 +20,11 @@ static void check_growth(const struct test_peer *peer, int slow_start)
 	if (!slow_start) {
 		for (int i = 0; i < EXIT_ROUNDS; ++i)
 			(void)test_conn_round_trip(&c, EXIT_RTT_MS, EXIT_DELAY_US);
+		long const before = test_max_window;
+		test_conn_grow(&c, 1);
+		test_expect(before > 3000 && test_max_window <= before + 3000,
+			"%s %s: max_window no longer doubles, %ld to %ld",
+			what, peer->name, before, test_max_window);
 	}
 
 	test_conn_grow(&c, 100);
@@ -80,8 +85,8 @@ static void check_shrink(const struct test_peer *peer)
 	test_peer_window = PEER_WINDOW;
 	for (uint16_t seq = first; seq != end; ++seq)
 		test_conn_ack(&c, seq);
-	test_expect(test_max_window <= before + MTU, "shrink %s: max_window stays near %ld, now %ld",
-		peer->name, before, test_max_window);
+	test_expect(test_max_window >= before && test_max_window <= before + MTU,
+		"shrink %s: max_window stays near %ld, now %ld", peer->name, before, test_max_window);
 	utp_destroy(c.ctx);
 }
 
