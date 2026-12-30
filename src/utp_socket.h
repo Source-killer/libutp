@@ -493,7 +493,10 @@ struct UTPSocket {
 	uint16 conn_id_recv;
 	// Connection ID for packets I send
 	uint16 conn_id_send;
-	// Last rcv window we advertised, in bytes
+	// Sentinel for last_rcv_win until the first packet advertises a receive window; exceeds any
+	// opt_rcvbuf (int), so utp_read_drained() skips the socket until then.
+	static constexpr size_t RCV_WIN_UNADVERTISED = std::numeric_limits<size_t>::max();
+	// Last rcv window we advertised, in bytes, or RCV_WIN_UNADVERTISED before the first packet
 	size_t last_rcv_win;
 
 	DelayHist our_hist;

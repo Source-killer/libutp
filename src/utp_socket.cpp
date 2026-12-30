@@ -33,6 +33,9 @@ char addrbuf[65];
 
 UTPSocket::~UTPSocket()
 {
+	if (state != CS_UNINITIALIZED)
+		state = CS_DESTROY;
+
 	if (ctx->last_utp_socket == this) {
 		ctx->last_utp_socket = NULL;
 	}
@@ -41,12 +44,10 @@ UTPSocket::~UTPSocket()
 	removeSocketFromAckList(this);
 
 	UTP_DEBUG_LOG(log, "Killing socket");
-	// UTP_LOG may have called utp_read_drained(this)
-	removeSocketFromAckList(this);
 
 	utp_call_on_state_change(ctx, this, UTP_STATE_DESTROYING);
-	// UTP_STATE_DESTROYING may have called utp_read_drained(this)
-	removeSocketFromAckList(this);
+	// state is CS_DESTROY or CS_UNINITIALIZED and this is detached, so no callback can enqueue it.
+	assert(ida == -1);
 
 	// Free all memory occupied by the socket object.
 	drop_reorder_payload();
@@ -117,8 +118,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->reorder_count			= 0;
 	conn->reorder_bytes			= 0;
 	conn->duplicate_ack			= 0;
-	// Not 0: utp_read_drained() takes that for a closed window, and sends an ACK at once.
-	conn->last_rcv_win			= ctx->opt_rcvbuf;
+	conn->last_rcv_win			= UTPSocket::RCV_WIN_UNADVERTISED;
 	conn->got_fin				= false;
 	conn->icmp_soft				= false;
 	conn->nodelay				= false;
@@ -311,7 +311,6 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	// Setup initial timeout timer.
 	conn->retransmit_timeout = 3000;
 	conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
-	conn->last_rcv_win = conn->get_rcv_window();
 
 	// Create the connect packet.
 	const size_t header_size = sizeof(PacketFormatV1);
@@ -325,7 +324,6 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	p1->set_version_and_type(1, ST_SYN);
 	p1->ext = 0;
 	p1->connid = conn->conn_id_recv;
-	p1->windowsize = (uint32)conn->last_rcv_win;
 	p1->seq_nr = conn->seq_nr;
 	pkt->length = header_size;
 
