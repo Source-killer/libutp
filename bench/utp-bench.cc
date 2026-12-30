@@ -149,6 +149,7 @@ struct Options
     // run
     uint64_t bytes_to_send = 1024ULL << 20;
     double seconds = 0;
+    double grace = 0; // --grace-ms, in seconds
     int window = 0;
     bool verify = false;
     size_t source_size = 0; // --source-mib; 0: write from one 64 KiB buffer
@@ -240,7 +241,12 @@ struct OptionSpec
 OptionSpec const options[] = {
     { "--size-mib", "N", Scope::Any, nullptr, "send N MiB and stop (default 1024)",
       INT(1, 1 << 30, o.bytes_to_send = static_cast<uint64_t>(v) << 20) }, // 1 EiB: << 20 stays within uint64_t
-    { "--seconds", "S", Scope::Any, nullptr, "stream for S seconds instead", NUM(o.seconds = v) },
+    { "--seconds", "S>0", Scope::Any, nullptr, "stream for S seconds instead",
+      [](Options& o, char const* a) { return number(a, o.seconds) && o.seconds > 0; } },
+    { "--grace-ms", "MS", Scope::Any, "--seconds",
+      "after S seconds, write no more and run until every written byte has arrived, at most MS ms "
+      "(adds received_bytes missing_bytes)",
+      NUM(o.grace = v / 1000) },
     { "--window-kib", "K", Scope::Any, nullptr, "UTP_SNDBUF and UTP_RCVBUF of both contexts (default: libutp's)",
       NUM(o.window = static_cast<int>(v) * 1024) },
     { "--verify", nullptr, Scope::Any, nullptr,
@@ -1868,6 +1874,10 @@ void fill_send_window(Clock::time_point start)
             limit = static_cast<uint64_t>(due) / opt.write_chunk * opt.write_chunk;
         }
     }
+    if (opt.grace > 0 && since(start) >= opt.seconds)
+    {
+        limit = bytes_sent;
+    }
     while (writable && bytes_sent < limit)
     {
         unsigned char* from = payload;
@@ -1982,10 +1992,17 @@ struct Series
 
 Series series;
 
+// On the sender's thread when --seconds is given: bytes_sent is its own.
 bool finished()
 {
-    return opt.seconds > 0 ? since(series.start) >= opt.seconds :
-                             bytes_received.load(std::memory_order_relaxed) >= opt.bytes_to_send;
+    if (opt.seconds <= 0)
+    {
+        return bytes_received.load(std::memory_order_relaxed) >= opt.bytes_to_send;
+    }
+    double const t = since(series.start);
+    return t >= opt.seconds &&
+        (t >= opt.seconds + opt.grace ||
+         bytes_received.load(std::memory_order_relaxed) >= bytes_sent);
 }
 
 void set_done()
@@ -2114,6 +2131,11 @@ void print_result(double cpu_start)
     if (opt.lib[0] != nullptr || opt.lib[1] != nullptr)
     {
         std::printf(" sender_lib %s receiver_lib %s", opt.lib[0] ? opt.lib[0] : "linked", opt.lib[1] ? opt.lib[1] : "linked");
+    }
+    if (opt.grace > 0)
+    {
+        std::printf(" received_bytes %llu missing_bytes %llu", static_cast<unsigned long long>(got),
+                    static_cast<unsigned long long>(bytes_sent - got));
     }
     if (opt.verify)
     {
