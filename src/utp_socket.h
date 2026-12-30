@@ -372,24 +372,17 @@ struct UTPSocket {
 
 	MtuSearch mtu;
 
-	// this is the average delay samples, as compared to the initial
-	// sample. It's averaged over 5 seconds
-	int32_t average_delay;
 	// this is the sum of all the delay samples
-	// we've made recently. The important distinction
-	// of these samples is that they are all made compared
-	// to the initial sample, this is to deal with
+	// we've made in this 5 s window, each compared
+	// to average_delay_base, this is to deal with
 	// wrapping in a simple way.
 	int64_t current_delay_sum;
 	// number of sample ins current_delay_sum
 	int current_delay_samples;
-	// initialized to 0, set to the first raw delay sample
-	// each sample that's added to current_delay_sum
-	// is subtracted from the value first, to make it
-	// a delay relative to this sample
+	// the average raw delay sample of the last 5 s window,
+	// or the first raw sample until a window ends. It wraps.
 	uint32_t average_delay_base;
-	// the next time we should add an average delay
-	// sample into average_delay_hist
+	// the next time a 5 s window ends
 	uint64_t average_sample_time;
 	// the estimated clock drift between our computer
 	// and the endpoint computer. The unit is microseconds

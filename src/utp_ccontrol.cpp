@@ -43,6 +43,11 @@
 #define MIN_IDLE_DECAY 1000
 // this is the minimum max_window value. It can never drop below this
 #define MIN_WINDOW_SIZE 10
+// The clock_drift, in microseconds per 5 s, below which the delay gets a penalty
+#define CLOCK_DRIFT_CUTOFF 200000
+// The most that one 5 s window counts for above or below clock_drift. Each window has a weight of
+// 1/8, and one step of a clock is in two windows at most: alone, it stops at the cut-off.
+#define MAX_DRIFT_CHANGE (8 * CLOCK_DRIFT_CUTOFF / 2)
 
 // Elapsed time from `start` to `now`, or nullopt if the clock stepped backward. Exact for 64-bit
 // monotonic clocks and wrap-safe for 32-bit counters (a drop from a 32-bit value by >= 2^31 is a
@@ -93,8 +98,8 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const size_t prev_peer_w
 	// if clock_drift < -200000 start applying a penalty delay proportional
 	// to how far beoynd -200000 the clock drift is
 	int32_t penalty = 0;
-	if (clock_drift < -200000) {
-		penalty = (-clock_drift - 200000) / 7;
+	if (clock_drift < -CLOCK_DRIFT_CUTOFF) {
+		penalty = (-clock_drift - CLOCK_DRIFT_CUTOFF) / 7;
 		our_delay += penalty;
 	}
 
@@ -280,7 +285,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const size_t prev_peer_w
 			"scaled_gain:%f rtt:%u rate:%" PRIu64 " wnduser:%u rto:%u timeout:%d "
 			"get_microseconds:%" PRIu64 " "
 			"cur_window_packets:%u packet_size:%u their_delay_base:%u their_actual_delay:%u "
-			"average_delay:%d clock_drift:%d clock_drift_raw:%d delay_penalty:%d "
+			"clock_drift:%d clock_drift_raw:%d delay_penalty:%d "
 			"current_delay_sum:%" PRId64 " "
 			"current_delay_samples:%d average_delay_base:%d last_maxed_out_window:%" PRIu64 " opt_sndbuf:%d "
 			"current_ms:%" PRIu64,
@@ -293,7 +298,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const size_t prev_peer_w
 			(unsigned)max_window_user, rto, (int)(rto_timeout - ctx->current_ms),
 			utp_socket_microseconds(ctx, this), cur_window_packets, (unsigned)get_packet_size(),
 			their_hist.delay_base, their_hist.delay_base + their_hist.get_value(),
-			average_delay, clock_drift, clock_drift_raw, penalty / 1000,
+			clock_drift, clock_drift_raw, penalty / 1000,
 			current_delay_sum, current_delay_samples, average_delay_base,
 			uint64_t(last_maxed_out_window), int(opt_sndbuf), uint64_t(ctx->current_ms));
 	return delay_sample_ms;
@@ -526,7 +531,6 @@ static void update_average_delay(UTPSocket *conn, const uint32_t actual_delay)
 	// calculate the average every 5 seconds. The samples
 	// are based off of the average_delay_base to deal with
 	// wrapping counters.
-	if (conn->average_delay_base == 0) conn->average_delay_base = actual_delay;
 	int64_t average_delay_sample = 0;
 	// distance walking from lhs to rhs, downwards
 	const uint32_t dist_down = conn->average_delay_base - actual_delay;
@@ -542,57 +546,27 @@ static void update_average_delay(UTPSocket *conn, const uint32_t actual_delay)
 		// with a negative sample
 		average_delay_sample = -int64_t(dist_down);
 	}
-	// The peer chooses actual_delay. A quarter of the int32 range leaves room for the average, its
-	// rebase and the drift between two windows to stay inside int32.
-	conn->current_delay_sum += clamp<int64_t>(average_delay_sample, -INT_MAX / 4, INT_MAX / 4);
+	conn->current_delay_sum += average_delay_sample;
 	++conn->current_delay_samples;
 
 	if (conn->ctx->current_ms > conn->average_sample_time) {
 
-		int32_t prev_average_delay = conn->average_delay;
+		// The base is the average of the window before, so this average is the slope between the
+		// two windows, in microseconds per 5 seconds. Each sample is in the int32 range, so their
+		// average is too.
+		const int32_t drift = int32_t(conn->current_delay_sum / conn->current_delay_samples);
+		conn->average_delay_base += uint32_t(drift); // may wrap, as the samples do
 
-		// write the new average
-		conn->average_delay = (int32_t)(conn->current_delay_sum / conn->current_delay_samples);
 		conn->average_sample_time += AVERAGE_DELAY_SLOT_MS;
 
 		conn->current_delay_sum = 0;
 		conn->current_delay_samples = 0;
 
-		// normalize the average samples
-		// since we're only interested in the slope
-		// of the curve formed by the average delay samples,
-		// we can cancel out the actual offset to make sure
-		// we won't have problems with wrapping.
-		int min_sample = std::min<int32_t>(prev_average_delay, conn->average_delay);
-		int max_sample = std::max<int32_t>(prev_average_delay, conn->average_delay);
-
-		// normalize around zero. Try to keep the min <= 0 and max >= 0
-		int adjust = 0;
-		if (min_sample > 0) {
-			// adjust all samples (and the baseline) down by min_sample
-			adjust = -min_sample;
-		} else if (max_sample < 0) {
-			// adjust all samples (and the baseline) up by -max_sample
-			adjust = -max_sample;
-		}
-		if (adjust) {
-			conn->average_delay_base -= adjust;
-			conn->average_delay += adjust;
-			prev_average_delay += adjust;
-		}
-
-		// update the clock drift estimate
-		// the unit is microseconds per 5 seconds
-		// what we're doing is just calculating the average of the
-		// difference between each slot. Since each slot is 5 seconds
-		// and the timestamps unit are microseconds, we'll end up with
-		// the average slope across our history. If there is a consistent
-		// trend, it will show up in this value
-
-		int32_t drift = conn->average_delay - prev_average_delay;
-
-		// clock_drift is a rolling average
-		conn->clock_drift = (int64_t(conn->clock_drift) * 7 + drift) / 8;
+		// clock_drift is a rolling average: a consistent trend shows up in it, and a single
+		// step of the delay does not
+		const int64_t clock_drift = conn->clock_drift;
+		conn->clock_drift = int32_t((clock_drift * 7 + clamp<int64_t>(drift,
+			clock_drift - MAX_DRIFT_CHANGE, clock_drift + MAX_DRIFT_CHANGE)) / 8);
 		conn->clock_drift_raw = drift;
 	}
 }
@@ -630,6 +604,7 @@ uint32_t update_delays(UTPSocket *conn, const PacketFormatV1 *pf1, const uint64_
 	// know what it is. We can't update our history unless
 	// we have a true measured sample
 	if (actual_delay != 0) {
+		if (!conn->our_hist.delay_base_initialized) conn->average_delay_base = actual_delay;
 		const uint32_t sample_delay = conn->our_hist.add_sample(actual_delay, conn->ctx->current_ms);
 
 		update_average_delay(conn, actual_delay);
