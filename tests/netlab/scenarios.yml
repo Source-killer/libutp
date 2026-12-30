@@ -1,0 +1,266 @@
+# netlab scenarios: one path configuration each. lab.sh runs them in this order, each over IPv4 and
+# IPv6, and each from a new path: links of MTU 1500, no qdisc, no nft rule.
+#
+# Per scenario:
+#   about    what it is, for run.sh --list
+#   fw       shell commands run on the fw. $A and $B are the fw's net-a and net-b interfaces. Data
+#            goes sender -> net-a -> fw -> net-b -> receiver, so shape the data direction on $B;
+#            ACKs come back through $A. $NETLAB is this directory.
+#   nft      rules for the fw's nft table, by hook: forward, output (packets the fw itself sends,
+#            such as its ICMP errors) and postrouting (NAT)
+#   min_mib  what the receiver must get for a pass (default below). A pass also needs every byte the
+#            sender wrote (within 3 s after it stops), no wrong byte, and no libutp error
+#   seconds  how long the sender sends (default: run.sh --seconds, 3)
+#   phases   changes to the path during the run, a list of {at, fw, nft}: at that many seconds after
+#            lab.sh starts the sender, it runs the fw commands, then replaces the nft table with the
+#            phase's nft rules, if it has any. The phases run in order; a command that does not
+#            return delays the ones after it.
+#   expect   pass (default), fail or crash (an assert), or {ipv4: ..., ipv6: ...}: a case that does
+#            what is expected shows xfail, and one that passes against it XPASS. Each has a comment
+#            that says why
+#   sender_args
+#            more utp-bench options, a list
+#   hosts    shell commands run on the sender and the receiver; $IF is their interface
+#   max_dgm_le
+#            the largest datagram the sender may send, or {ipv4:, ipv6:}; more fails the case
+#   flows    how many connections run at once, each its own utp-bench (default 1); each
+#            flow is a case of its own, SCENARIO#N in the table, judged by min_mib and expect
+
+defaults:
+  min_mib: 1
+  flows: 1
+
+# shell variables for the fw commands, besides $A and $B
+vars:
+  DELAY: delay 12500us limit 10000  # netem: half of a 25 ms RTT
+
+scenarios:
+  clean:
+    about: routes, nothing else
+
+  mtu1400:
+    about: net-b link MTU 1400; the fw sends ICMP too-big for DF packets and fragments the rest
+    fw:
+      - ip link set dev $B mtu 1400
+
+  mtu1300:
+    about: net-b link MTU 1300
+    fw:
+      - ip link set dev $B mtu 1300
+
+  mtu1280:
+    about: net-b link MTU 1280, IPv6's minimum
+    fw:
+      - ip link set dev $B mtu 1280
+
+  blackhole:
+    about: MTU 1300 and the fw's ICMP too-big messages dropped, a PMTU black hole
+    fw:
+      - ip link set dev $B mtu 1300
+    nft: &no_too_big
+      output: >-
+        icmp type destination-unreachable icmp code frag-needed drop;
+        icmpv6 type packet-too-big drop;
+
+  fragdrop:
+    about: MTU 1300; IPv4 first fragments and IPv6 fragments dropped, so datagrams without DF that
+      need fragmenting never arrive
+    fw:
+      - ip link set dev $B mtu 1300
+      - tc qdisc add dev $B clsact
+      - tc filter add dev $B egress protocol ip u32 match u16 0x2000 0x2000 at 6 action drop
+    nft:
+      forward: exthdr frag exists drop;
+
+  sizedrop:
+    about: every packet over 1300 bytes dropped without ICMP, the link MTU unchanged (a tunnel, a
+      broken middlebox)
+    nft:
+      forward: meta length > 1300 drop;
+
+  droponce:
+    about: the first datagram over 1000 bytes is dropped, once, as congestion would; then a clean
+      path
+    nft:
+      # numgen counts the datagrams that reach it: the first gets 0
+      forward: meta l4proto udp meta length > 1000 numgen inc mod 1000000000 < 1 drop;
+
+  nat:
+    about: masquerade on net-b; the receiver sees the fw's address, and cannot reach the sender's
+    nft: &nat
+      # a NAT hides its inside: without this, packets sent to the sender's own address still arrive
+      forward: iifname "$B" ct state new drop;
+      postrouting: oifname "$B" masquerade;
+
+  nat-mmsg:
+    about: nat, with the datagrams sent in batches (--mmsg)
+    nft: *nat
+    sender_args: [--mmsg]
+
+  delay:
+    about: 25 ms RTT
+    fw:
+      - tc qdisc add dev $A root netem $DELAY
+      - tc qdisc add dev $B root netem $DELAY
+
+  loss:
+    about: 25 ms RTT, 1% loss on the data direction
+    fw:
+      - tc qdisc add dev $A root netem $DELAY
+      - tc qdisc add dev $B root netem $DELAY loss 1%
+    seconds: 8  # a lost SYN is resent after 3 s, which took all of a 3 s run
+
+  mtu1400loss:
+    about: net-b link MTU 1400, 25 ms RTT, 5% loss on the data direction
+    fw:
+      - ip link set dev $B mtu 1400
+      - tc qdisc add dev $A root netem $DELAY
+      - tc qdisc add dev $B root netem $DELAY loss 5%
+    seconds: 30  # at 5% loss a packet lost twice waits for the timeout, and the timeouts double
+
+  reorder:
+    about: 25 ms RTT, 5% of data packets skip the delay and overtake
+    fw:
+      - tc qdisc add dev $A root netem $DELAY
+      - tc qdisc add dev $B root netem $DELAY reorder 5% 50%
+
+  rate:
+    about: 25 ms RTT, 20 Mbit/s bottleneck with a 300-packet queue
+    fw:
+      - tc qdisc add dev $A root netem $DELAY
+      - tc qdisc add dev $B root netem $DELAY rate 20mbit limit 300
+    min_mib: 4  # 20 Mbit/s carries 7 MiB in 3 s; less than 4 is congestion collapse
+
+  shrink:
+    about: the net-b link shrinks from MTU 1500 to 1300 at 1.5 s, mid-transfer; the fw sends ICMP
+      too-big
+    seconds: 5
+    phases:
+      - at: 1.5
+        fw:
+          - ip link set dev $B mtu 1300
+
+  shrink-blackhole:
+    about: like shrink, but the fw's ICMP too-big messages are dropped
+    seconds: 5
+    # IPv6 stalls on every ref: the packets sent before the shrink are resent at their old size, and
+    # neither the routers nor the sender fragment them. IPv4 passes: the fw fragments, as DF is off.
+    expect: {ipv6: fail}
+    nft: *no_too_big
+    phases:
+      - at: 1.5
+        fw:
+          - ip link set dev $B mtu 1300
+
+  grow:
+    about: the net-b link grows from MTU 1300 to 1500 at 1.5 s
+    seconds: 5
+    fw:
+      - ip link set dev $B mtu 1300
+    phases:
+      - at: 1.5
+        fw:
+          - ip link set dev $B mtu 1500
+
+  outage:
+    about: from 1.5 s the fw drops everything, both ways, for 2 s; then the path comes back
+    seconds: 6
+    phases:
+      - at: 1.5
+        fw:
+          - tc qdisc add dev $A root netem loss 100%
+          - tc qdisc add dev $B root netem loss 100%
+      - at: 3.5
+        fw:
+          - tc qdisc del dev $A root
+          - tc qdisc del dev $B root
+
+  bigloss:
+    about: 30% of the packets over 1300 bytes dropped and none below, size-dependent loss that a
+      probe can pass by luck
+    nft:
+      forward: meta length > 1300 numgen random mod 100 < 30 drop;
+
+  icmpforge:
+    about: from 1 s, for 3 s, the fw forges ICMP too-big for the flow, quoting its packets, with
+      bogus MTUs (68, 575, 1279, 0, 65535)
+    seconds: 5
+    # libutp ignores a report on a datagram that is already acked: the delay keeps it in flight
+    fw: &forge_path
+      - tc qdisc add dev $B root netem $DELAY
+    phases: &forge
+      - at: 1
+        fw:
+          - python3 $NETLAB/icmpforge.py --iface $A --duration 3
+
+  icmpforge-dfall:
+    about: icmpforge with DF on every datagram, so the sender's kernel cannot
+      fragment to the forged MTU
+    seconds: 5
+    fw: *forge_path
+    phases: *forge
+    sender_args: [--df, all]
+    # The forged MTU 68 makes the sender's kernel clamp the route to 552 bytes (min_pmtu), so every
+    # DF datagram over 524 bytes fails with EMSGSIZE. libutp's IPv4 search goes no lower than 576.
+    # Over IPv6 the kernel ignores an MTU under 1280.
+    expect: {ipv4: fail}
+
+  flows:
+    about: 8 connections at once through a net-b link of MTU 1300
+    flows: 8
+    fw:
+      - ip link set dev $B mtu 1300
+
+  jumbo:
+    about: every link MTU 9000; libutp must still keep to Ethernet's 1500 (UDP payload 1472 or 1452)
+    fw: &all_jumbo
+      - ip link set dev $A mtu 9000
+      - ip link set dev $B mtu 9000
+    hosts: &jumbo_host
+      - ip link set dev $IF mtu 9000
+    max_dgm_le: {ipv4: 1472, ipv6: 1452}
+
+  jumbo9k:
+    about: every link MTU 9000, and UTP_GET_UDP_MTU 8952, as an uncapped default would answer
+    fw: *all_jumbo
+    hosts: *jumbo_host
+    sender_args: [--udp-mtu, 8952]
+
+  jumbo-narrow:
+    about: sender and receiver on MTU 9000, the fw's net-b link 1500 with ICMP; a jumbo LAN in front
+      of a normal path
+    fw: &jumbo_net_a
+      - ip link set dev $A mtu 9000
+    hosts: *jumbo_host
+
+  jumbo-narrow-9k:
+    about: jumbo-narrow, with UTP_GET_UDP_MTU 8952
+    fw: *jumbo_net_a
+    hosts: *jumbo_host
+    sender_args: [--udp-mtu, 8952]
+
+  jumbo-blackhole:
+    about: jumbo-narrow, with the fw's ICMP too-big dropped
+    fw: *jumbo_net_a
+    hosts: *jumbo_host
+    nft: *no_too_big
+
+  jumbo-blackhole-9k:
+    about: jumbo-blackhole, with UTP_GET_UDP_MTU 8952
+    fw: *jumbo_net_a
+    hosts: *jumbo_host
+    nft: *no_too_big
+    sender_args: [--udp-mtu, 8952]
+
+  jumbo-narrow-dfkernel:
+    about: jumbo-narrow, with DF left to the kernel (--df kernel), as a host that ignores
+      UTP_UDP_DONTFRAG
+    fw: *jumbo_net_a
+    hosts: *jumbo_host
+    sender_args: [--df, kernel]
+
+  jumbo-narrow-9k-dfkernel:
+    about: jumbo-narrow-dfkernel, with UTP_GET_UDP_MTU 8952
+    fw: *jumbo_net_a
+    hosts: *jumbo_host
+    sender_args: [--udp-mtu, 8952, --df, kernel]
