@@ -228,6 +228,7 @@ struct UTPSocket {
 	// A loss halving's cooldown (MAX_WINDOW_DECAY and one round trip) is still active: set by
 	// maybe_decay_win(), cleared by cut_window_on_timeout() and expire_halving().
 	bool halving_active:1;
+	bool rcv_win_unconfirmed:1; // unconfirmed window on resend, probe, or older seq
 	// The UTP_ON_ERROR code of the last ICMP report that left the connection
 	// open, given when a timeout ends it; -1: none since the peer's last packet
 	int8_t icmp_error;
@@ -296,6 +297,7 @@ struct UTPSocket {
 	// selective_ack() and resend_lost_packets() do not check it: they go by send_nr and
 	// time_sent, and resend a packet again when its resend is lost.
 	uint16_t fast_resend_seq_nr;
+	uint16_t window_sent_seq_nr; // highest seq_nr of a packet whose receive window we sent
 
 	uint32_t reply_micro;
 

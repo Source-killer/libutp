@@ -512,6 +512,14 @@ size_t utp_process_incoming(UTPSocket *conn, const uint8_t *packet, size_t len, 
 	// here, once ack_nr counts this packet, and carry its ACK (send_packet()). The writable
 	// callback comes after them: a write in it goes behind the resends.
 	conn->flush_packets();
+	// utp_read_drained() sends nothing before the SYN-ACK; advertise a window that opened since
+	// the SYN if no outgoing packet already carried it.
+	if (connected && conn->state < CS_GOT_FIN && !conn->ack_scheduled()
+		&& conn->last_rcv_win < conn->opt_rcvbuf) {
+		const size_t rcvwin = conn->get_rcv_window();
+		if (conn->state < CS_GOT_FIN && rcvwin > conn->last_rcv_win)
+			conn->schedule_ack();
+	}
 	conn->notify_writable();
 	return taken;
 }
