@@ -297,6 +297,9 @@ struct test_mtu test_parse_mtu(const char *line);
 // Report one check; -1 means "any value".
 void test_expect_mtu(const char *what, const struct test_peer *peer, const char *tag,
 	int floor, int ceiling, int current);
+// Check that the periodic MTU search was postponed by 30 minutes from now:
+// no search starts after 12 minutes, and one starts by 31 minutes.
+void test_expect_search_delayed(struct test_conn *c, const char *what);
 // On MinGW, format(printf) can mean MSVCRT's formats, which have no %zu: use the
 // ones that its stdio.h says printf() takes.
 #if defined(__MINGW_PRINTF_FORMAT)

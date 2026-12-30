@@ -650,6 +650,20 @@ void test_expect_mtu(const char *what, const struct test_peer *peer, const char 
 		what, peer->name, tag, m.floor, m.ceiling, m.current, floor, ceiling, current);
 }
 
+void test_expect_search_delayed(struct test_conn *c, const char *what)
+{
+	size_t const before = test_udp_mtu_calls;
+	test_now_ms += 12 * 60 * 1000;
+	(void)utp_write(c->s, test_data, sizeof test_data);
+	size_t const early = test_udp_mtu_calls - before;
+	(void)test_ack_old_packets(c);
+	test_now_ms += 19 * 60 * 1000;
+	(void)utp_write(c->s, test_data, sizeof test_data);
+	test_expect(early == 0 && test_udp_mtu_calls == before + 1,
+		"%s %s: %zu searches at 12 min, %zu by 31 min", what, c->peer->name,
+		early, test_udp_mtu_calls - before);
+}
+
 int test_result(void)
 {
 	return failures ? 1 : 0;

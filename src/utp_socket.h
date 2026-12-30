@@ -100,7 +100,7 @@ static_assert(MAX_FLIGHT_PACKETS < OUTGOING_BUFFER_MAX_SIZE, "room for the FIN")
 // ACK clock lags cannot keep the search from ending.
 #define MTU_PROBE_LATE_MAX 2
 
-// How long a search result stands before the search starts again
+// Wait before restarting MTU search after a host search, ruled-out probe, or lower ICMP report
 #define MTU_SEARCH_RESTART_MS (30 * 60 * 1000)
 
 // The totals are derived from the following data:
@@ -303,31 +303,31 @@ struct DelayHist {
 
 // The path MTU search of one connection
 struct MtuSearch {
-	// time when we should restart the MTU discovery
-	uint64_t discover_time = 0;
-	// ceiling and floor of binary search. floor is the largest size known
-	// to get through, and the size of every new packet. last is the size
-	// of the next probe
+	// Origin of ceiling; governs mtu_probe_lost() and mtu_reset() for probes at or below it
+	enum CeilingSource : uint8_t {
+		CEILING_SEARCH,   // probe loss, DONE, sizeless ICMP, or late probe ACK
+		CEILING_HOST,     // adopted from UTP_GET_UDP_MTU and not narrowed below it
+		CEILING_REPORTED, // next-hop MTU from an ICMP Packet Too Big report
+	};
+
+	uint64_t discover_time = 0; // when to restart MTU discovery, or 0 before first search
+	// ceiling and floor of binary search: floor is confirmed and sizes new packets;
+	// last is the next probe size
 	uint32_t ceiling = 0, floor = 0, last = 0;
-	// we only ever have a single probe in flight at any given time: this
-	// packet, or NULL. mtu_probe_acked() clears it before ack_packet() frees
-	// the packet, and utp_write_ref_copy() moves it to the copy that replaces it
+	// single probe in flight, or NULL; cleared in mtu_probe_acked() before ack_packet()
+	// frees it, and moved by utp_write_ref_copy() to the replacement copy
 	OutgoingPacket *probe = NULL;
 	// probes lost in a row at probe_losses_size or less
 	uint32_t probe_losses = 0, probe_losses_size = 0;
 	// late probes that started probe_losses again since mtu_search_update()
 	uint32_t probe_late = 0;
-	// the last probe counted lost: an ACK of its padded copy after the
-	// resend shows that size (its probe_size) gets through
+	// last probe counted lost: ACK of its padded copy after resend confirms probe_size
 	uint32_t lost_seq = 0;
 	// the ceiling needs no probe before the search ends (mtu_probe_lost())
 	bool ceiling_probed = false;
-	// with no common size left between floor and ceiling, probe the grid
-	// (MTU_GRID) and bisect, instead of ending the search
+	// with no common size in (floor, ceiling), probe MTU_GRID and bisect instead of ending
 	bool grid_search = false;
-	// the ceiling is the next-hop MTU of an ICMP report: lost, it goes below
-	// its probe's size, not kept as at the first try (mtu_probe_lost())
-	bool ceiling_reported = false;
+	CeilingSource ceiling_source = CEILING_SEARCH;
 };
 
 struct UTPSocket {
@@ -643,9 +643,10 @@ struct UTPSocket {
 	bool mtu_timeout();
 	void packets_after(uint16_t seq, bool &acked, bool &unacked) const;
 	void mtu_too_big(uint16_t quoted_seq, uint32_t reported);
-	void mtu_reset(uint32_t max_ceiling = UINT32_MAX, uint32_t first_probe = UINT32_MAX);
-	void mtu_search_from_ceiling(uint32_t grid_floor, bool reported);
+	void mtu_reset(uint32_t first_probe = UINT32_MAX);
+	void mtu_search_from_ceiling(uint32_t grid_floor, MtuSearch::CeilingSource source);
 	void mtu_log(const char *tag);
+	void mtu_postpone_reset() noexcept;
 	// Never started (0), or past the deadline: more time left than the whole wait.
 	// current_ms may be a wrapping 32-bit counter, and the last check any time ago.
 	bool mtu_reset_due() const
