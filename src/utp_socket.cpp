@@ -105,7 +105,6 @@ void utp_initialize_socket(	utp_socket *conn,
 
 utp_socket*	utp_create_socket(utp_context *ctx)
 {
-	assert(ctx);
 	if (!ctx) return NULL;
 
 	UTPSocket *conn = new UTPSocket; // TODO: UTPSocket should have a constructor
@@ -192,7 +191,6 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 
 int utp_setsockopt(UTPSocket* conn, int opt, int val)
 {
-	assert(conn);
 	if (!conn) return -1;
 
 	switch (opt) {
@@ -232,7 +230,6 @@ int utp_setsockopt(UTPSocket* conn, int opt, int val)
 
 int utp_getsockopt(UTPSocket* conn, int opt)
 {
-	assert(conn);
 	if (!conn) return -1;
 
 	switch (opt) {
@@ -250,7 +247,6 @@ int utp_getsockopt(UTPSocket* conn, int opt)
 // Try to connect to a specified host.
 int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 {
-	assert(conn);
 	if (!conn) return -1;
 
 	assert(conn->state == CS_UNINITIALIZED);
@@ -341,16 +337,12 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 
 int utp_getpeername(utp_socket *conn, struct sockaddr *addr, socklen_t *addrlen)
 {
-	assert(addr);
 	if (!addr) return -1;
 
-	assert(addrlen);
 	if (!addrlen) return -1;
 
-	assert(conn);
 	if (!conn) return -1;
 
-	assert(conn->state != CS_UNINITIALIZED);
 	if (conn->state == CS_UNINITIALIZED) return -1;
 
 	memcpy(addr, &conn->peer_sockaddr, std::min(conn->peer_sockaddr_len, *addrlen));
@@ -360,10 +352,8 @@ int utp_getpeername(utp_socket *conn, struct sockaddr *addr, socklen_t *addrlen)
 
 int utp_get_delays(UTPSocket *conn, uint32_t *ours, uint32_t *theirs, uint32_t *age)
 {
-	assert(conn);
 	if (!conn) return -1;
 
-	assert(conn->state != CS_UNINITIALIZED);
 	if (conn->state == CS_UNINITIALIZED) {
 		if (ours)   *ours   = 0;
 		if (theirs) *theirs = 0;
@@ -379,7 +369,6 @@ int utp_get_delays(UTPSocket *conn, uint32_t *ours, uint32_t *theirs, uint32_t *
 
 int utp_get_rtt(UTPSocket *conn, uint32_t *rtt_us)
 {
-	assert(conn);
 	if (!conn || !conn->got_rtt) return -1;
 	if (rtt_us)
 		*rtt_us = (uint32_t)std::min<uint64_t>(conn->rtt_us, std::numeric_limits<uint32_t>::max());
@@ -422,7 +411,6 @@ void UTPSocket::abort_connection(int err)
 // Data will keep to try being delivered after the close.
 void utp_close(UTPSocket *conn)
 {
-	assert(conn);
 	if (!conn) return;
 
 	assert(conn->state != CS_DESTROY_DELAY
@@ -463,24 +451,20 @@ void utp_close(UTPSocket *conn)
 }
 
 utp_context* utp_get_context(utp_socket *socket) {
-	assert(socket);
 	return socket ? socket->ctx : NULL;
 }
 
 void* utp_set_userdata(utp_socket *socket, void *userdata) {
-	assert(socket);
 	if (socket) socket->userdata = userdata;
 	return socket ? socket->userdata : NULL;
 }
 
 void* utp_get_userdata(utp_socket *socket) {
-	assert(socket);
 	return socket ? socket->userdata : NULL;
 }
 
 utp_socket_stats* utp_get_stats(utp_socket *socket)
 {
-	assert(socket);
 	if (!socket) return NULL;
 	socket->_stats.mtu_guess = socket->mtu.floor;
 	socket->_stats.mtu_ceiling = socket->mtu.ceiling;

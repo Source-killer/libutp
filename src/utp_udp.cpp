@@ -20,8 +20,6 @@
  * THE SOFTWARE.
  */
 
-#include <assert.h>
-
 #include <optional>
 #include <utility>
 
@@ -99,13 +97,10 @@ int utp_process_udp(utp_context *ctx, const uint8_t *buffer, size_t len, const s
 
 int utp_process_udp_received(utp_context *ctx, const uint8_t *buffer, size_t len, const struct sockaddr *to, socklen_t tolen, uint64_t received_us)
 {
-	assert(ctx);
 	if (!ctx) return 0;
 
-	assert(buffer);
 	if (!buffer) return 0;
 
-	assert(to);
 	if (!to) return 0;
 
 	const PackedSockAddr addr((const sockaddr_storage*)to, tolen);

@@ -249,7 +249,6 @@ void UTPSocket::check_timeouts()
 // Should be called every 100ms
 void utp_check_timeouts(utp_context *ctx)
 {
-	assert(ctx);
 	if (!ctx) return;
 
 	utp_update_clock(ctx);
@@ -271,7 +270,6 @@ void utp_check_timeouts(utp_context *ctx)
 
 int utp_context_hold_time(utp_context *ctx)
 {
-	assert(ctx);
 	if (!ctx || ctx->time_held) return 0;
 	utp_update_clock(ctx);
 	return utp_context_set_time(ctx, ctx->current_ms, utp_socket_microseconds(ctx, NULL));

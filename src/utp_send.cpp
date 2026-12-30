@@ -162,7 +162,6 @@ void UTPSocket::send_ack()
 // Should be called each time the UDP socket is drained
 void utp_issue_deferred_acks(utp_context *ctx)
 {
-	assert(ctx);
 	if (!ctx || ctx->ack_sockets.empty()) return;
 
 	utp_update_clock(ctx);
