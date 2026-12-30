@@ -266,7 +266,7 @@ static byte *write_padding(byte *p, size_t pad)
 	return p;
 }
 
-void UTPSocket::send_packet(OutgoingPacket *pkt)
+void UTPSocket::send_packet(OutgoingPacket *pkt, const bool fast_resend)
 {
 	// An ended connection keeps its packets, and ACKs, timers and a send loop still reach them.
 	if (state >= CS_RESET) return;
@@ -293,6 +293,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 	pkt->send_nr = ++next_send_nr;
 	pkt->sent_window = uint32(max_window);
 	pkt->sacked_after = 0;
+	pkt->fast_resent = fast_resend;
 	pkt->last_send_reported_missing = pkt->missing_reported;
 	pkt->missing_reported = false;
 

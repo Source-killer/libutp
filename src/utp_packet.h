@@ -167,15 +167,18 @@ struct OutgoingPacket {
 	// reports share one halving: unless the window has grown since, they take it to half of this
 	// and no lower.
 	uint32 sent_window;
-	uint transmissions:24;
+	uint transmissions:23;
 	// How many packets sent after this one's last send selective ACKs have newly acked since,
-	// capped at DUPLICATE_ACKS_BEFORE_RESEND. For a resend, sacked_send_nr() says which count.
+	// capped at DUPLICATE_ACKS_BEFORE_RESEND. For a resend, sacked_send_nr() says which count;
+	// on a duplicate SACK, an echoed unreported resend also counts at most once for oldest.
 	uint sacked_after:2;
 	// An ACK or selective ACK covered this packet and reported it missing since its last send.
 	bool missing_reported:1;
 	// missing_reported held when send_packet() last transmitted this packet.
 	bool last_send_reported_missing:1;
 	bool need_resend:1;
+	// The last send was a resend for three packets acked past it, or three duplicate ACKs.
+	bool fast_resent:1;
 	// sent as an MTU probe and counted lost for its size: resending it is
 	// not a response to congestion
 	bool lost_for_size:1;

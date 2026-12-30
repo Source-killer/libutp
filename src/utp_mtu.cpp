@@ -320,12 +320,8 @@ void UTPSocket::mtu_probe_acked(const OutgoingPacket *pkt, const uint16 seq, con
 	// A resent probe is no longer the probe (send_packet()).
 	uint32 arrived = pkt == mtu.probe ? pkt->probe_size : 0;
 	if (pkt->lost_for_size && seq == mtu.lost_seq && pkt->transmissions == 2
-		&& has_timestamps(peer_time, peer_reply_micro)
-		&& !echoes_send_since(pkt->time_sent - shortest_rtt() / 2,
-			peer_time, peer_reply_micro)) {
-		// The echo is older than the resend by half the shortest round trip: the probe
-		// may only be late, overtaken by later packets. A younger echo is likely of a
-		// packet reordered behind the resend. Forget the loss, but only
+		&& echoes_earlier_copy(this, pkt, peer_time, peer_reply_micro)) {
+		// The probe may only be late, overtaken by later packets. Forget the loss, but only
 		// MTU_PROBE_LATE_MAX times until the next mtu_search_update(): a peer whose
 		// ACK clock lags echoes so on every resend. With no loss counted, the probe
 		// was lost before the last one: that uses up none of them.
@@ -341,7 +337,7 @@ void UTPSocket::mtu_probe_acked(const OutgoingPacket *pkt, const uint16 seq, con
 		// echo an earlier copy too. A lone probe's resend comes a whole timeout after
 		// it: only an echo older than the resend by half the timeout is the padded
 		// copy's. Else the floor would rise to a size the path dropped.
-		if (!echoes_send_since(pkt->time_sent - uint64(rto) * 500U, peer_time, peer_reply_micro))
+		if (echoes_earlier_by(pkt->time_sent, uint64(rto) * 500U, peer_time, peer_reply_micro))
 			arrived = pkt->probe_size;
 	}
 	if (pkt == mtu.probe) mtu.probe = NULL;

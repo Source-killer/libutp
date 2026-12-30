@@ -385,6 +385,9 @@ struct UTPSocket {
 	bool peer_sent_sack:1;
 	// The peer has sent DATA or a FIN
 	bool peer_sent_data:1;
+	// A count-rule resend was proved spurious on this connection: selective ACKs outside close
+	// wait use only time.
+	bool reordering_seen:1;
 	// The UTP_ON_ERROR code of the last ICMP report that left the connection
 	// open, given when a timeout ends it; -1: none since the peer's last packet
 	int8 icmp_error;
@@ -760,7 +763,7 @@ struct UTPSocket {
 						 const PackedSockAddr &addr, uint32 conn_id_send,
 						 uint16 ack_nr, uint16 seq_nr);
 
-	void send_packet(OutgoingPacket *pkt);
+	void send_packet(OutgoingPacket *pkt, bool fast_resend = false);
 
 	// Whether to give up on a peer that answered neither a packet nor the `resends` copies after
 	// it, the last of which waited `timeout` ms.
@@ -813,8 +816,8 @@ struct UTPSocket {
 		size_t sent_window = std::numeric_limits<size_t>::max(); // the lowest of its packets
 	};
 	int ack_packet(uint16 seq, uint64 now, uint32 peer_time, uint32 peer_reply_micro, DelayCredit& credit);
-	[[nodiscard]] size_t selective_ack_bytes(uint base, const byte* mask, byte len, int64& min_rtt, uint64 now, uint32 peer_time, uint32 peer_reply_micro, bool& newly_acked, uint64& max_sacked_send_nr) const noexcept;
-	void selective_ack(uint base, const byte *mask, byte len, uint64 now, uint32 peer_time, uint32 peer_reply_micro, uint64 cut_send_nr, DelayCredit& credit);
+	void selective_ack(uint base, const byte *mask, byte len, bool dup_ack, uint64 now,
+		uint32 peer_time, uint32 peer_reply_micro, uint64 cut_send_nr, DelayCredit& credit);
 	void resend_lost(uint16 v, OutgoingPacket *pkt, uint64 cut_send_nr);
 	[[nodiscard]] size_t delay_decrease(const DelayCredit& credit, double overshoot) noexcept;
 	int apply_ccontrol(size_t bytes_acked, const DelayCredit& credit, size_t prev_peer_window,
@@ -930,13 +933,41 @@ static const uint32 PROBE_PADDING_MIN = (2 + 8) + 2;
 	return peer_time != 0 && peer_reply_micro != 0 && peer_reply_micro != INT_MAX;
 }
 
+// Signed difference (us) between the timestamp the ACK echoes and `send_time`.
+// Caller must check has_timestamps(peer_time, peer_reply_micro).
+[[nodiscard]] static constexpr int32 echo_delta(const uint64 send_time, const uint32 peer_time,
+	const uint32 peer_reply_micro) noexcept
+{
+	return int32(peer_time - peer_reply_micro - uint32(send_time));
+}
+
 // The peer's time minus its reply_micro is our timestamp on the packet it last received, plus how
 // long it held the ACK: at or after `send_time` means the ACK answers a copy sent then or later.
 // Without timestamps: false.
 [[nodiscard]] static constexpr bool echoes_send_since(const uint64 send_time, const uint32 peer_time, const uint32 peer_reply_micro) noexcept
 {
 	return has_timestamps(peer_time, peer_reply_micro)
-		&& int32(peer_time - peer_reply_micro - uint32(send_time)) >= 0;
+		&& echo_delta(send_time, peer_time, peer_reply_micro) >= 0;
+}
+
+// Whether the ACK's timestamps echo a packet sent more than `margin_us` before `send_time`.
+[[nodiscard]] static constexpr bool echoes_earlier_by(const uint64 send_time,
+	const uint64 margin_us, const uint32 peer_time, const uint32 peer_reply_micro) noexcept
+{
+	if (!has_timestamps(peer_time, peer_reply_micro))
+		return false;
+	const int32 delta = echo_delta(send_time, peer_time, peer_reply_micro);
+	return delta < 0 && uint64(-int64(delta)) > margin_us;
+}
+
+// Whether the ACK's timestamps echo a packet sent more than half the shortest round trip before
+// `pkt`'s last send: then an earlier copy of `pkt` arrived. A younger echo is likely of a packet
+// reordered behind that send.
+[[nodiscard]] static inline bool echoes_earlier_copy(const UTPSocket *conn,
+	const OutgoingPacket *pkt, const uint32 peer_time, const uint32 peer_reply_micro) noexcept
+{
+	return echoes_earlier_by(pkt->time_sent, (conn->shortest_rtt() + 1) / 2,
+		peer_time, peer_reply_micro);
 }
 
 // Measures how long a packet took, for our next packet to report (BEP 29's timestamp

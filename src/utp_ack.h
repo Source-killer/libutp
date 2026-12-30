@@ -23,15 +23,17 @@
 #ifndef __UTP_ACK_H__
 #define __UTP_ACK_H__
 
+#include <limits>
+
 #include "utp_socket.h"
 
 // What one ACK newly acks, cumulatively and selectively.
 struct AckCount {
-	int acks;
-	size_t acked_bytes;
-	int64 min_rtt;
-	bool oldest_acked, newly_acked, sack_empty;
-	uint64 max_sacked_send_nr;
+	int acks = 0;
+	size_t acked_bytes = 0;
+	int64 min_rtt = std::numeric_limits<int64_t>::max();
+	bool oldest_acked = false, newly_acked = false, sack_empty = false;
+	uint64 max_sacked_send_nr = 0;
 };
 
 AckCount count_acked(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
@@ -41,7 +43,8 @@ void ack_sent_packets(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 p
 void count_duplicate_ack(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
 	const uint8 pk_flags, const byte *selack_ptr, const AckCount &count, const uint64 time);
 void resend_losses(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16 pk_ack_nr,
-	const uint8 pk_flags, const byte *selack_ptr, const uint64 time, const uint64 cut_send_nr,
-	UTPSocket::DelayCredit &credit);
+	const uint8 pk_flags, const byte *selack_ptr, const bool dup_ack, const uint64 time,
+	const uint64 cut_send_nr, UTPSocket::DelayCredit &credit);
+void resend_deferred_losses(UTPSocket *conn);
 
 #endif //__UTP_ACK_H__
