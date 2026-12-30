@@ -28,120 +28,84 @@
 #include "utp_callbacks.h"
 #include "utp_internal.h"
 
-bool utp_call_on_firewall(utp_context *ctx, const struct sockaddr *address, socklen_t address_len)
+static uint64_t utp_call_address_callback(utp_context *ctx, utp_socket *socket, int type,
+	const struct sockaddr *address, socklen_t address_len)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_ON_FIREWALL]) return false;
-	args.callback_type = UTP_ON_FIREWALL;
-	args.context = ctx;
-	args.socket = NULL;
-	args.address = address;
-	args.address_len = address_len;
-	return ctx->callbacks[UTP_ON_FIREWALL](&args) != 0;
+	return utp_call_callback(ctx, socket, type, [&](utp_callback_arguments &args) {
+		args.address = address;
+		args.address_len = address_len;
+	});
 }
 
-void utp_call_on_accept(utp_context *ctx, utp_socket *socket, const struct sockaddr *address, socklen_t address_len)
+bool utp_call_on_firewall(utp_context *ctx, const struct sockaddr *address, socklen_t address_len)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_ON_ACCEPT]) return;
-	args.callback_type = UTP_ON_ACCEPT;
-	args.context = ctx;
-	args.socket = socket;
-	args.address = address;
-	args.address_len = address_len;
-	ctx->callbacks[UTP_ON_ACCEPT](&args);
+	return utp_call_address_callback(ctx, NULL, UTP_ON_FIREWALL, address, address_len) != 0;
+}
+
+void utp_call_on_accept(utp_context *ctx, utp_socket *socket, const struct sockaddr *address,
+	socklen_t address_len)
+{
+	utp_call_address_callback(ctx, socket, UTP_ON_ACCEPT, address, address_len);
 }
 
 void utp_call_on_connect(utp_context *ctx, utp_socket *socket)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_ON_CONNECT]) return;
-	args.callback_type = UTP_ON_CONNECT;
-	args.context = ctx;
-	args.socket = socket;
-	ctx->callbacks[UTP_ON_CONNECT](&args);
+	utp_call_callback(ctx, socket, UTP_ON_CONNECT);
 }
 
 void utp_call_on_error(utp_context *ctx, utp_socket *socket, int error_code)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_ON_ERROR]) return;
-	args.callback_type = UTP_ON_ERROR;
-	args.context = ctx;
-	args.socket = socket;
-	args.error_code = error_code;
-	ctx->callbacks[UTP_ON_ERROR](&args);
+	utp_call_callback(ctx, socket, UTP_ON_ERROR, [&](utp_callback_arguments &args) {
+		args.error_code = error_code;
+	});
 }
 
 void utp_call_on_read(utp_context *ctx, utp_socket *socket, const uint8_t *buf, size_t len)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_ON_READ]) return;
-	args.callback_type = UTP_ON_READ;
-	args.context = ctx;
-	args.socket = socket;
-	args.buf = buf;
-	args.len = len;
-	ctx->callbacks[UTP_ON_READ](&args);
+	utp_call_callback(ctx, socket, UTP_ON_READ, [&](utp_callback_arguments &args) {
+		args.buf = buf;
+		args.len = len;
+	});
 }
 
-void utp_call_on_overhead_statistics(utp_context *ctx, utp_socket *socket, int send, size_t len, int type)
+void utp_call_on_overhead_statistics(utp_context *ctx, utp_socket *socket, int send, size_t len,
+	int type)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_ON_OVERHEAD_STATISTICS]) return;
-	args.callback_type = UTP_ON_OVERHEAD_STATISTICS;
-	args.context = ctx;
-	args.socket = socket;
-	args.send = send;
-	args.len = len;
-	args.type = type;
-	ctx->callbacks[UTP_ON_OVERHEAD_STATISTICS](&args);
+	utp_call_callback(ctx, socket, UTP_ON_OVERHEAD_STATISTICS,
+		[&](utp_callback_arguments &args) {
+			args.send = send;
+			args.len = len;
+			args.type = type;
+		});
 }
 
 void utp_call_on_delay_sample(utp_context *ctx, utp_socket *socket, int sample_ms)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_ON_DELAY_SAMPLE]) return;
-	args.callback_type = UTP_ON_DELAY_SAMPLE;
-	args.context = ctx;
-	args.socket = socket;
-	args.sample_ms = sample_ms;
-	ctx->callbacks[UTP_ON_DELAY_SAMPLE](&args);
+	utp_call_callback(ctx, socket, UTP_ON_DELAY_SAMPLE, [&](utp_callback_arguments &args) {
+		args.sample_ms = sample_ms;
+	});
 }
 
 void utp_call_on_state_change(utp_context *ctx, utp_socket *socket, int state)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_ON_STATE_CHANGE]) return;
-	args.callback_type = UTP_ON_STATE_CHANGE;
-	args.context = ctx;
-	args.socket = socket;
-	args.state = state;
-	ctx->callbacks[UTP_ON_STATE_CHANGE](&args);
+	utp_call_callback(ctx, socket, UTP_ON_STATE_CHANGE, [&](utp_callback_arguments &args) {
+		args.state = state;
+	});
 }
 
-uint16_t utp_call_get_udp_mtu(utp_context *ctx, utp_socket *socket, const struct sockaddr *address, socklen_t address_len)
+uint16_t utp_call_get_udp_mtu(utp_context *ctx, utp_socket *socket, const struct sockaddr *address,
+	socklen_t address_len)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_GET_UDP_MTU]) return 0;
-	args.callback_type = UTP_GET_UDP_MTU;
-	args.context = ctx;
-	args.socket = socket;
-	args.address = address;
-	args.address_len = address_len;
-	return (uint16_t)std::min<uint64_t>(ctx->callbacks[UTP_GET_UDP_MTU](&args), UINT16_MAX);
+	return (uint16_t)std::min<uint64_t>(
+		utp_call_address_callback(ctx, socket, UTP_GET_UDP_MTU, address, address_len),
+		UINT16_MAX);
 }
 
-uint16_t utp_call_get_udp_overhead(utp_context *ctx, utp_socket *socket, const struct sockaddr *address, socklen_t address_len)
+uint16_t utp_call_get_udp_overhead(utp_context *ctx, utp_socket *socket,
+	const struct sockaddr *address, socklen_t address_len)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_GET_UDP_OVERHEAD]) return 0;
-	args.callback_type = UTP_GET_UDP_OVERHEAD;
-	args.context = ctx;
-	args.socket = socket;
-	args.address = address;
-	args.address_len = address_len;
-	return (uint16_t)ctx->callbacks[UTP_GET_UDP_OVERHEAD](&args);
+	return (uint16_t)utp_call_address_callback(ctx, socket, UTP_GET_UDP_OVERHEAD, address,
+		address_len);
 }
 
 // A time set by utp_context_set_time(), or a received_us, may be ahead of the clock. Until the
@@ -158,47 +122,35 @@ uint64_t utp_clock_floor(uint64_t now, uint64_t *last, bool *floor)
 }
 
 // Callers in utp_clock.h handle time_held before invoking the clock callbacks.
-uint64_t utp_call_get_milliseconds(utp_context *ctx, utp_socket *socket)
+static uint64_t utp_call_clock(utp_context *ctx, utp_socket *socket, int type,
+	uint64_t *last, bool *floor)
 {
 	assert(!ctx->time_held);
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_GET_MILLISECONDS]) return 0;
-	args.callback_type = UTP_GET_MILLISECONDS;
-	args.context = ctx;
-	args.socket = socket;
-	return utp_clock_floor(ctx->callbacks[UTP_GET_MILLISECONDS](&args), &ctx->last_time_ms, &ctx->floor_ms);
+	// without a clock, utp_clock_floor() must not take 0 for a time
+	if (!ctx->callbacks[type]) return 0;
+	return utp_clock_floor(utp_call_callback(ctx, socket, type), last, floor);
+}
+
+uint64_t utp_call_get_milliseconds(utp_context *ctx, utp_socket *socket)
+{
+	return utp_call_clock(ctx, socket, UTP_GET_MILLISECONDS, &ctx->last_time_ms, &ctx->floor_ms);
 }
 
 uint64_t utp_call_get_microseconds(utp_context *ctx, utp_socket *socket)
 {
-	assert(!ctx->time_held);
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_GET_MICROSECONDS]) return 0;
-	args.callback_type = UTP_GET_MICROSECONDS;
-	args.context = ctx;
-	args.socket = socket;
-	return utp_clock_floor(ctx->callbacks[UTP_GET_MICROSECONDS](&args), &ctx->last_time_us, &ctx->floor_us);
+	return utp_call_clock(ctx, socket, UTP_GET_MICROSECONDS, &ctx->last_time_us, &ctx->floor_us);
 }
 
 uint32_t utp_call_get_random(utp_context *ctx, utp_socket *socket)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_GET_RANDOM]) return 0;
-	args.callback_type = UTP_GET_RANDOM;
-	args.context = ctx;
-	args.socket = socket;
-	return (uint32_t)ctx->callbacks[UTP_GET_RANDOM](&args);
+	return (uint32_t)utp_call_callback(ctx, socket, UTP_GET_RANDOM);
 }
 
 void utp_call_log(utp_context *ctx, utp_socket *socket, int level, const uint8_t *buf)
 {
-	utp_callback_arguments args;
-	if (!ctx->callbacks[UTP_LOG]) return;
-	args.callback_type = UTP_LOG;
-	args.context = ctx;
-	args.socket = socket;
-	args.type = level;
-	args.buf = buf;
-	ctx->callbacks[UTP_LOG](&args);
+	utp_call_callback(ctx, socket, UTP_LOG, [&](utp_callback_arguments &args) {
+		args.type = level;
+		args.buf = buf;
+	});
 }
 
