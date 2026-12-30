@@ -129,6 +129,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->peer_sent_data		= false;
 	conn->last_acked			= 0;
 	conn->latest_acked_send_time	= 0;
+	conn->reordering_seen		= false;
 	conn->next_send_nr			= 0;
 	conn->loss_cut_send_nr		= 0;
 	conn->loss_halving_send_nr	= 0;

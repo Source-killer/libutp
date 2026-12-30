@@ -31,7 +31,7 @@
 #include <algorithm>
 #include <limits>
 
-#include "utp_socket.h"
+#include "utp_ack.h"
 
 // How many packets a packet's ack_nr may be behind the last one acked. A packet further behind is
 // dropped: a sender with a spoofed address has to guess ack_nr. An ACK-only packet that late has
@@ -200,6 +200,8 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 			if (wait != 0 && conn->in_close_wait())
 				conn->extend_close_wait(wait);
 			conn->send_ack();
+			if (wait != 0 && conn->in_close_wait())
+				resend_deferred_losses(conn);
 		}
 
 		// Quick get-out in case there is nothing to reorder
@@ -424,7 +426,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	ack_sent_packets(conn, pf1, pk_ack_nr, time, acks, credit);
 
-	resend_losses(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, time, cut_send_nr, credit);
+	resend_losses(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, acks == 0, time, cut_send_nr,
+		credit);
 
 	if (newly_acked && conn->in_close_wait() && conn->cur_window_packets > 0)
 		conn->extend_close_wait(conn->rto);
