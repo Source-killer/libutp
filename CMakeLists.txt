@@ -95,9 +95,7 @@ add_library(libutp ${LIBUTP_LIBRARY_TYPE}
     src/utp_write.cpp
     ${LIBUTP_ADD_SOURCES})
 
-if(NOT LIBUTP_STANDALONE_BUILD)
-    add_library(${PROJECT_NAME}::libutp ALIAS libutp)
-endif()
+add_library(${PROJECT_NAME}::libutp ALIAS libutp)
 
 set_target_properties(libutp
     PROPERTIES
@@ -140,9 +138,7 @@ if(LIBUTP_BUILD_PROGRAMS AND NOT MSVC)
     add_executable(ucat
         ucat.c)
 
-    if(NOT LIBB64_STANDALONE_BUILD)
-        add_executable(${PROJECT_NAME}::ucat ALIAS ucat)
-    endif()
+    add_executable(${PROJECT_NAME}::ucat ALIAS ucat)
 
     target_compile_definitions(ucat
         PRIVATE
