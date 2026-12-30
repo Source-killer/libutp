@@ -25,13 +25,10 @@
 // Called by the utp_process_icmp*() functions below
 static UTPSocket* parse_icmp_payload(utp_context *ctx, const uint8_t *buffer, size_t len, const struct sockaddr *to, socklen_t tolen)
 {
-	assert(ctx);
 	if (!ctx) return NULL;
 
-	assert(buffer);
 	if (!buffer) return NULL;
 
-	assert(to);
 	if (!to) return NULL;
 
 	const PackedSockAddr addr((const sockaddr_storage*)to, tolen);

@@ -135,13 +135,10 @@ ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_i
 	// run on different threads.
 	utp_iovec iovec[UTP_IOV_MAX];
 
-	assert(conn);
 	if (!conn) return -1;
 
-	assert(iovec_input);
 	if (!iovec_input) return -1;
 
-	assert(num_iovecs);
 	if (!num_iovecs) return -1;
 
 	if (conn->write_ref) return -1;
@@ -160,7 +157,6 @@ ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_i
 
 ssize_t utp_write_ref(utp_socket *conn, size_t count)
 {
-	assert(conn);
 	if (!conn) return -1;
 	if (!conn->write_ref) return -1;
 	return write_bytes(conn, NULL, 0, count);
@@ -168,7 +164,6 @@ ssize_t utp_write_ref(utp_socket *conn, size_t count)
 
 uint64_t utp_write_ref_acked(utp_socket *conn)
 {
-	assert(conn);
 	if (!conn) return 0;
 	if (conn->cur_window_packets == 0) return conn->write_offset;
 	// The first packet in the window carries the first unacked byte, and the ones after it later
@@ -199,7 +194,6 @@ static void copy_from_iovecs(uint8_t *dst, const struct utp_iovec *iovec, size_t
 
 int utp_write_ref_copy(utp_socket *conn, const struct utp_iovec *iovec, size_t num_iovecs)
 {
-	assert(conn);
 	if (!conn) return -1;
 	if (!conn->write_ref) return -1;
 
@@ -304,10 +298,8 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 
 void utp_read_drained(utp_socket *conn)
 {
-	assert(conn);
 	if (!conn) return;
 
-	assert(conn->state != CS_UNINITIALIZED);
 	// get_rcv_window() never exceeds opt_rcvbuf; also skips RCV_WIN_UNADVERTISED before first send.
 	if (!accepts_window_update(conn) || conn->opt_rcvbuf <= conn->last_rcv_win) return;
 
