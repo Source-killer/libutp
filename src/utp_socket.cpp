@@ -171,7 +171,9 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->opt_sndbuf			= ctx->opt_sndbuf;
 	conn->opt_rcvbuf			= ctx->opt_rcvbuf;
 	conn->slow_start			= true;
-	conn->ssthresh				= conn->opt_sndbuf;
+	// No threshold until a delay or a loss sets one (RFC 5681 3.1). send_buffer() caps the
+	// window, and UTP_SNDBUF can be raised later.
+	conn->ssthresh				= std::numeric_limits<size_t>::max();
 	conn->inflight_peak			= 0;
 	conn->inflight_peak_ms		= 0;
 	conn->clock_drift			= 0;

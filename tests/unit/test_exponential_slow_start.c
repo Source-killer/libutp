@@ -818,6 +818,209 @@ static void check_small_writes_send_no_probe(void)
 	utp_destroy(c.ctx);
 }
 
+// A connection whose context had UTP_SNDBUF set before the socket was created.
+static struct test_conn open_with_sndbuf(int sndbuf)
+{
+	struct test_conn c;
+	memset(&c, 0, sizeof c);
+	c.ctx = test_context(UDP_MTU);
+	test_set_random(c.ctx, 999);
+	test_expect(utp_context_set_option(c.ctx, UTP_SNDBUF, sndbuf) == 0,
+		"sndbuf %d: set the context's UTP_SNDBUF", sndbuf);
+	c.peer = &test_ipv4;
+	c.s = test_connect(c.ctx, c.peer);
+	c.conn_id = test_conn_id_of(test_sent);
+	c.peer_seq = 100;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	return c;
+}
+
+// A UTP_SNDBUF raised on the socket does not leave slow start to end at the old size: the
+// flight goes on doubling up to the new one, and send_buffer() caps it there.
+static void check_raised_sndbuf(void)
+{
+	enum { SNDBUF = 8, RAISED = 8 * SNDBUF }; // packets
+	struct test_conn c = open_with_sndbuf(SNDBUF * DATA_SIZE);
+
+	test_conn_grow(&c, 4); // to a window of SNDBUF packets
+	test_expect(utp_setsockopt(c.s, UTP_SNDBUF, RAISED * DATA_SIZE) == 0,
+		"raised sndbuf: raise the socket's UTP_SNDBUF");
+
+	uint16 first;
+	for (size_t want = SNDBUF; want <= RAISED; want *= 2) {
+		size_t const now = test_conn_fill(&c, &first);
+		test_expect(now == want, "raised sndbuf: a flight of %zu packets (sent %zu)", want, now);
+		test_now_ms += 10;
+		test_conn_ack(&c, test_seq_of(test_sent));
+	}
+	size_t const capped = test_conn_fill(&c, &first);
+	test_expect(capped == RAISED, "raised sndbuf: window stays capped at %d packets (sent %zu)",
+		RAISED, capped);
+	utp_destroy(c.ctx);
+}
+
+// A delay exit at the UTP_SNDBUF cap records ssthresh at the clamped window, not above it:
+// raising UTP_SNDBUF grows linearly, and after an idle restart 1-packet ACKs still end slow
+// start upon reaching the cap.
+static void check_raised_sndbuf_after_delay(void)
+{
+	enum { SNDBUF = 32, RAISED = 2 * SNDBUF }; // packets
+	struct test_conn c = open_with_sndbuf(SNDBUF * DATA_SIZE);
+
+	test_conn_grow(&c, 5); // to a window of SNDBUF packets
+	for (int round = 0; round < 3; ++round)
+		(void)test_conn_round_trip(&c, 60, 41000); // 40 ms queueing delay (> target / 4)
+
+	// Idle long enough to restart slow start while keeping ssthresh.
+	for (unsigned i = 0; i < 10; ++i) {
+		test_now_ms += 1000u << (i + 1);
+		utp_check_timeouts(c.ctx);
+	}
+	// Rebuild to 24 packets (still in slow start below SNDBUF), then ACK that flight one packet
+	// at a time so slow start crosses and exits at SNDBUF on 1-packet ACKs.
+	test_conn_grow(&c, 3);
+	uint16 first;
+	size_t const n = test_conn_fill(&c, &first);
+	test_expect(n == 24, "delay at sndbuf: rebuilt flight of 24 packets below %d (sent %zu)",
+		SNDBUF, n);
+	test_now_ms += 20;
+	for (size_t i = 0; i < n; ++i)
+		test_conn_ack(&c, (uint16)(first + i));
+
+	// One brief idle decay drops max_window to 2/3 of SNDBUF without restarting slow start;
+	// because slow start exited at SNDBUF, the next round grows linearly, not back to SNDBUF.
+	test_now_ms += 1000;
+	utp_check_timeouts(c.ctx);
+	size_t const after_idle = test_conn_fill(&c, &first);
+	test_now_ms += 20;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	size_t const recovered = test_conn_fill(&c, &first);
+	test_expect(after_idle < SNDBUF && recovered > after_idle && recovered < SNDBUF,
+		"delay at sndbuf: brief idle grows linearly (%zu to %zu packets, below %d)",
+		after_idle, recovered, SNDBUF);
+	test_now_ms += 20;
+	test_conn_ack(&c, test_seq_of(test_sent));
+
+	// Raising UTP_SNDBUF after a delay exit still grows linearly, not by doubling.
+	test_expect(utp_setsockopt(c.s, UTP_SNDBUF, RAISED * DATA_SIZE) == 0,
+		"delay at sndbuf: raise UTP_SNDBUF");
+	size_t const before_raise = test_conn_fill(&c, &first);
+	test_now_ms += 20;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	size_t const after_raise = test_conn_fill(&c, &first);
+	test_expect(after_raise > before_raise && after_raise - before_raise <= 3000 / DATA_SIZE + 1,
+		"delay at sndbuf: raising UTP_SNDBUF grows linearly (%zu to %zu packets)",
+		before_raise, after_raise);
+	utp_destroy(c.ctx);
+}
+
+// A delay exit on the first ACK when UTP_SNDBUF is below initial_window() clamps ssthresh to
+// send_buffer() instead of recording the unclamped initial window.
+static void check_small_sndbuf_delay_exit(void)
+{
+	struct test_conn c = open_with_sndbuf(DATA_SIZE);
+
+	// Fill CUR_DELAY_SIZE (3) samples above target / 4 before the first data ACK.
+	for (int i = 0; i < 3; ++i) {
+		struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
+		p.reply_micro = 41000;
+		test_receive_pkt(c.ctx, c.peer, &p);
+	}
+	long const first_win = ack_round(&c, 1, 60, 41000);
+	test_expect(first_win == DATA_SIZE,
+		"small sndbuf delay: first ACK clamps window to 1 packet (window %ld)", first_win);
+
+	// One timeout at max_window == packet_size restarts slow start with
+	// ssthresh = max(ssthresh, 2 pkts) and ages last_maxed_out_window past 1 s.
+	test_now_ms += 2000;
+	utp_check_timeouts(c.ctx);
+	test_expect(utp_setsockopt(c.s, UTP_SNDBUF, 16 * DATA_SIZE) == 0,
+		"small sndbuf delay: raise UTP_SNDBUF");
+
+	// Round 1 doubles 1 -> 2 packets (hitting ssthresh = 2 packets and ending slow start);
+	// round 2 must stay at 2 packets instead of doubling toward initial_window() (4 packets).
+	long const recovered = ack_round(&c, 1, 20, 1000);
+	test_expect(recovered == 2 * DATA_SIZE,
+		"small sndbuf delay: recovery doubles to 2 packets (window %ld)", recovered);
+
+	size_t const before = test_sent_count;
+	long const after = ack_round(&c, 2, 20, 1000);
+	test_expect(test_sent_count == before + 2 && after == 2 * DATA_SIZE,
+		"small sndbuf delay: slow start ended at 2 packets (sent %zu, window %ld)",
+		test_sent_count - before, after);
+	utp_destroy(c.ctx);
+}
+
+// Lowering UTP_SNDBUF temporarily below a finite ssthresh does not end slow start when
+// unclamped growth reaches ssthresh: raising it back still doubles up to ssthresh.
+static void check_lowered_sndbuf_keeps_slow_start(void)
+{
+	enum { FLIGHT = 64, LOWERED = 20 }; // packets; timeout sets ssthresh = 32 packets
+	struct test_conn c = open_grown(FLIGHT);
+	test_expect(utp_write(c.s, test_data, FLIGHT * DATA_SIZE) == FLIGHT * DATA_SIZE,
+		"lowered sndbuf: send %d packets", FLIGHT);
+	uint16 const last = test_seq_of(test_sent);
+	probe_then_timeout(c.ctx);
+	test_now_ms += 20;
+	test_conn_ack(&c, last);
+
+	test_expect(utp_setsockopt(c.s, UTP_SNDBUF, LOWERED * DATA_SIZE) == 0,
+		"lowered sndbuf: lower UTP_SNDBUF below ssthresh");
+	// Grow past LOWERED: at 20 packets, unclamped growth reaches ssthresh (32 packets) before
+	// send_buffer() clamps max_window back to 20.
+	test_conn_grow(&c, 4);
+	test_expect(utp_setsockopt(c.s, UTP_SNDBUF, FLIGHT * DATA_SIZE) == 0,
+		"lowered sndbuf: raise UTP_SNDBUF back");
+
+	uint16 first;
+	size_t const capped = test_conn_fill(&c, &first);
+	test_expect(capped == LOWERED, "lowered sndbuf: flight at lowered cap is %d (sent %zu)",
+		LOWERED, capped);
+	test_now_ms += 20;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	size_t const next = test_conn_fill(&c, &first);
+	test_expect(next == FLIGHT / 2,
+		"lowered sndbuf: slow start still reaches ssthresh %d (sent %zu)", FLIGHT / 2, next);
+	utp_destroy(c.ctx);
+}
+
+// After a brief idle decay at the UTP_SNDBUF cap, an app-limited burst does not grow the
+// window from the stale pre-idle peak, while full flights double back to UTP_SNDBUF.
+static void check_idle_at_sndbuf(void)
+{
+	enum { SNDBUF = 32 }; // packets
+	struct test_conn c = open_with_sndbuf(SNDBUF * DATA_SIZE);
+
+	test_conn_grow(&c, 5); // to SNDBUF packets
+	// Two idle timeouts decay max_window: 17792 -> 11861 -> 7907 (14 packets).
+	for (int i = 0; i < 2; ++i) {
+		test_now_ms += 1000;
+		utp_check_timeouts(c.ctx);
+	}
+
+	// An app-limited burst (< half the decayed window) must not grow max_window.
+	long const expected = (SNDBUF * DATA_SIZE) * 2 / 3 * 2 / 3;
+	long const after_burst = ack_round(&c, 4, 20, 1000);
+	test_expect(after_burst == expected,
+		"idle at sndbuf: app-limited burst keeps decayed window %ld (got %ld)",
+		expected, after_burst);
+
+	// Full flights double back to SNDBUF in two round trips (14 -> 28 -> 32 packets).
+	uint16 first;
+	size_t const first_full = test_conn_fill(&c, &first);
+	test_now_ms += 20;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	size_t const doubled = test_conn_fill(&c, &first);
+	test_expect(doubled == 2 * first_full,
+		"idle at sndbuf: full flight doubles %zu to %zu packets", first_full, doubled);
+	test_now_ms += 20;
+	test_conn_ack(&c, test_seq_of(test_sent));
+	size_t const capped = test_conn_fill(&c, &first);
+	test_expect(capped == SNDBUF,
+		"idle at sndbuf: second flight reaches UTP_SNDBUF %d (sent %zu)", SNDBUF, capped);
+	utp_destroy(c.ctx);
+}
+
 int main(void)
 {
 	struct test_conn c = open_connection();
@@ -861,6 +1064,11 @@ int main(void)
 	check_probe_resend_timeout_kept();
 	check_probe_resend_timeout_undone();
 	check_spurious_timeout_keeps_ssthresh();
+	check_raised_sndbuf();
+	check_raised_sndbuf_after_delay();
+	check_small_sndbuf_delay_exit();
+	check_lowered_sndbuf_keeps_slow_start();
+	check_idle_at_sndbuf();
 	check_delay_exit();
 	check_delay_exit_cuts();
 	check_app_limited();
