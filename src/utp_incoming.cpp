@@ -115,7 +115,8 @@ static void update_peer_window(UTPSocket *conn, const PacketFormatV1 *pf1, const
 		// and its RTO starts here, not at the last timeout check.
 		if (held && !holds) {
 			conn->zerowindow_time = conn->ctx->current_ms;
-			conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
+			if (!conn->in_close_wait())
+				conn->rto_timeout = conn->ctx->current_ms + conn->retransmit_timeout;
 		}
 		conn->window_seq_nr = pk_seq_nr;
 		if (!keepalive)
@@ -179,11 +180,14 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 			// that re-entered utp_process_udp() can have left an entry.
 			conn->clear_reorder_buffer();
 
+			uint wait = 0;
 			// on_read may have closed or aborted the connection: then no EOF follows
 			if (conn->state == CS_CONNECTED || conn->state == CS_CONNECTED_FULL) {
 				conn->state = CS_GOT_FIN;
-				conn->rto_timeout = conn->ctx->current_ms + std::min<uint>(conn->rto * 3, 60);
-
+				wait = (conn->got_rtt || conn->cur_window_packets > 0)
+					? (uint)clamp<uint64>(uint64(conn->rto) * 3, MIN_CLOSE_WAIT, MAX_CLOSE_WAIT)
+					: MIN_CLOSE_WAIT;
+				conn->rto_timeout = conn->ctx->current_ms + wait;
 
 				UTP_DEBUG_LOG(conn->log, "Posting EOF");
 
@@ -193,6 +197,8 @@ static void deliver_in_order(UTPSocket *conn, const byte *data, const size_t len
 			// if the other end wants to close, ack, at the time after
 			// the callbacks so far (delay sample, read, EOF)
 			utp_update_clock(conn->ctx);
+			if (wait != 0 && conn->in_close_wait())
+				conn->extend_close_wait(wait);
 			conn->send_ack();
 		}
 
@@ -418,6 +424,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	ack_sent_packets(conn, pf1, pk_ack_nr, time, acks, credit);
 
 	resend_losses(conn, pf1, pk_ack_nr, pk_flags, selack_ptr, time, cut_send_nr, credit);
+
+	if (newly_acked && conn->in_close_wait() && conn->cur_window_packets > 0)
+		conn->extend_close_wait(conn->rto);
 
 	// only apply the congestion controller on acks
 	// if we don't have a delay measurement, there's

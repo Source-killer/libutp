@@ -130,12 +130,6 @@ static bool icmp_in_flight(const UTPSocket *conn, const PacketFormatV1 *pf)
 static void icmp_reset(UTPSocket *conn, const PacketFormatV1 *pf)
 {
 	if (!icmp_in_flight(conn, pf)) return;
-	// The peer closed, and nothing of ours is in flight: the report is on
-	// our last ACK. End as at the close delay, without an error.
-	if (conn->state == CS_GOT_FIN && conn->cur_window_packets == 0) {
-		conn->state = CS_RESET;
-		return;
-	}
 	conn->abort_connection((conn->state == CS_SYN_SENT) ? UTP_ECONNREFUSED : UTP_ECONNRESET);
 }
 
