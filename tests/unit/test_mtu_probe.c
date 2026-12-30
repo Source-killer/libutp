@@ -418,20 +418,39 @@ static void check_icmp_then_dupack(const struct test_peer *peer, int floor, uint
 	utp_destroy(c.ctx);
 }
 
-// A report quotes the probe but gives a next-hop MTU the code rejects (575,
-// or 1279 for IPv6): the probe was too big, by how much is unknown. Halve
-// between the floor and the probe, not the ceiling.
+// A report quotes the probe but gives an IPv4 next-hop MTU the code rejects,
+// 575: the probe was too big, by how much is unknown. Halve between the floor
+// and the probe, not the ceiling.
 static void check_icmp_invalid_about_probe(const struct test_peer *peer, int floor)
 {
 	struct test_conn c = test_probe_out(peer, 1452, 1000);
 	int const size = test_first_probe(floor);
-	uint16_t const next_hop = peer == &test_ipv6 ? 1279 : 575;
 	utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
-		(const struct sockaddr *)&peer->ss, peer->len, next_hop);
+		(const struct sockaddr *)&peer->ss, peer->len, 575);
 	int const ceiling = (floor + size) / 2;
 	// no common size below the guess, which is far above the floor: the 20-byte grid
-	test_expect_mtu("icmp invalid about the probe", peer, "ICMP", floor, ceiling,
-		peer == &test_ipv6 ? 1292 : 752);
+	test_expect_mtu("icmp invalid about the probe", peer, "ICMP", floor, ceiling, 752);
+	utp_destroy(c.ctx);
+}
+
+// An ICMPv6 report of less than IPv6's minimum MTU, 1280 bytes, is discarded
+// (RFC 8201, section 4), also when it quotes the probe: the probe stays in
+// flight, and its ACK raises the floor below an unchanged ceiling.
+static void check_icmp_below_ipv6_min(uint16_t next_hop)
+{
+	const struct test_peer *const peer = &test_ipv6;
+	struct test_conn c = test_probe_out(peer, 1452, 1000);
+	int const size = test_first_probe(test_family_floor(peer));
+	uint32_t const lost = utp_get_stats(c.s)->mtu_probes_lost;
+	test_expect(utp_process_icmp_fragmentation(c.ctx, test_dontfrag, test_dontfrag_len,
+		(const struct sockaddr *)&peer->ss, peer->len, next_hop) == 1,
+		"icmp next-hop %u %s: the report is recognised", (unsigned)next_hop, peer->name);
+	utp_socket_stats const *const st = utp_get_stats(c.s);
+	test_expect(!test_last_mtu("ICMP").seen && st->mtu_probes_lost == lost && st->icmp_too_big == 1,
+		"icmp next-hop %u %s: discarded, and counted (%u probes lost, %u before, %u reports)",
+		(unsigned)next_hop, peer->name, st->mtu_probes_lost, lost, st->icmp_too_big);
+	test_conn_ack(&c, c.probe);
+	test_expect_mtu("icmp below the IPv6 minimum, probe acked", peer, "ACK", size, 1452, -1);
 	utp_destroy(c.ctx);
 }
 
@@ -816,7 +835,7 @@ int main(void)
 		check_icmp_probe_lost(peer, floor);
 		check_icmp_grid(peer);
 		check_jumbo(peer);
-		check_icmp_invalid_about_probe(peer, floor);
+		if (peer != &test_ipv6) check_icmp_invalid_about_probe(peer, floor);
 		check_icmp_then_dupack(peer, floor, 1000);
 		check_icmp_then_dupack(peer, floor, 65530);
 		check_small_gap(peer, floor);
@@ -835,5 +854,8 @@ int main(void)
 		check_lone_probe_grid(peer, floor, 1);
 		check_ceiling_after_small_window(peer);
 	}
+	static const uint16_t below_ipv6_min[] = { 0, 575, 1000, 1279 };
+	for (size_t i = 0; i < sizeof below_ipv6_min / sizeof below_ipv6_min[0]; i++)
+		check_icmp_below_ipv6_min(below_ipv6_min[i]);
 	return test_result();
 }
