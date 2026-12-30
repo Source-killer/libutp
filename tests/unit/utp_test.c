@@ -132,6 +132,13 @@ static uint64 on_get_udp_mtu(utp_callback_arguments *a)
 static uint64 on_get_milliseconds(utp_callback_arguments *a) { (void)a; return test_now_ms; }
 static uint64 on_get_microseconds(utp_callback_arguments *a) { (void)a; return test_now_ms * 1000 + test_now_extra_us; }
 
+void test_advance_us(uint64 us)
+{
+	test_now_extra_us += us;
+	test_now_ms += test_now_extra_us / 1000;
+	test_now_extra_us %= 1000;
+}
+
 // Documentation addresses (RFC 5737, RFC 3849); filled in by bytes, so no
 // winsock call is needed before WSAStartup().
 static void init_peers(void)
