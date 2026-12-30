@@ -162,11 +162,9 @@ void UTPSocket::send_ack()
 void utp_issue_deferred_acks(utp_context *ctx)
 {
 	assert(ctx);
-	if (!ctx) return;
+	if (!ctx || ctx->ack_sockets.empty()) return;
 
-	// One default clock sample stamps the batch. A custom clock is read per send.
-	if (!ctx->ack_sockets.empty() && ctx->callbacks[UTP_GET_MICROSECONDS] == &utp_default_get_microseconds)
-		utp_update_clock(ctx);
+	utp_update_clock(ctx);
 	for (size_t i = 0; i < ctx->ack_sockets.size(); i++) {
 		UTPSocket *conn = ctx->ack_sockets[i];
 		conn->send_ack();

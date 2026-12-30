@@ -295,14 +295,21 @@ static void check_custom_clock_reads(void)
 	utp_destroy(ctx);
 
 	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+	struct test_conn c2 = connect_on(c.ctx, &other);
 	count_clock_reads(c.ctx);
-	struct test_pkt data = test_conn_pkt(&c, TEST_ST_DATA, c.peer_seq);
-	data.data = test_data;
-	data.len = 1;
-	test_receive_pkt(c.ctx, c.peer, &data);
-	ms_reads = 0;
+	test_send_seq(&c, c.peer_seq, 1);
+	test_send_seq(&c2, c2.peer_seq, 1);
+	size_t const acks = test_sent_count;
+	ms_reads = clock_us_reads = 0;
 	utp_issue_deferred_acks(c.ctx);
-	test_expect(ms_reads == 0, "a deferred ACK does not read the millisecond clock (%u reads)", ms_reads);
+	test_expect(test_sent_count == acks + 2 && ms_reads == 1 && clock_us_reads == 2,
+		"deferred ACK batch reads ms once and us per send (%zu ACKs, %u ms, %u us)",
+		test_sent_count - acks, ms_reads, clock_us_reads);
+
+	ms_reads = clock_us_reads = 0;
+	utp_issue_deferred_acks(c.ctx);
+	test_expect(ms_reads == 0 && clock_us_reads == 0,
+		"empty deferred ACK list reads no clock (%u ms, %u us)", ms_reads, clock_us_reads);
 
 	ms_reads = 0;
 	size_t const sent = test_sent_count;
@@ -317,6 +324,25 @@ static void check_custom_clock_reads(void)
 	utp_close(c.s);
 	test_expect(ms_reads == 0 && clock_us_reads == 0,
 		"closing after the peer's FIN reads no clock (%u ms, %u us reads)", ms_reads, clock_us_reads);
+	utp_destroy(c.ctx);
+}
+
+// The keepalive counts its 29 s from a deferred ACK, not from the call that last read the clock.
+static void check_deferred_ack_keepalive(void)
+{
+	struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+	test_send_seq(&c, c.peer_seq, 1);
+	test_now_ms += 10000;
+	test_expect(test_flush_ack(&c) && test_ack_of(test_sent) == c.peer_seq, "the DATA is acked");
+	size_t const before = test_sent_count;
+	test_now_ms += 28000;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_sent_count == before, "no keepalive 28 s after a deferred ACK");
+	test_now_ms += 1000;
+	utp_check_timeouts(c.ctx);
+	test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_STATE
+		&& test_ack_of(test_sent) == (uint16)(c.peer_seq - 1),
+		"a keepalive 29 s after a deferred ACK");
 	utp_destroy(c.ctx);
 }
 
@@ -368,6 +394,7 @@ int main(void)
 	check_connect_then_send();
 	check_socket_clock();
 	check_custom_clock_reads();
+	check_deferred_ack_keepalive();
 	check_write_in_callback_keeps_time();
 	return test_result();
 }
