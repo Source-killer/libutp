@@ -83,6 +83,33 @@ static void check_cleared_time_stays_ahead(void)
 	test_expect(test_sent_count == syns, "no SYN resend 1 s after the connect");
 	utp_destroy(ctx);
 }
+
+// A set time earlier than one already handed out is raised to it: a SYN sent then carries the
+// default read's timestamp and is not timed from the earlier time.
+static void check_earlier_set_time_is_raised(void)
+{
+	utp_context *ctx = default_clock_context();
+	struct test_peer const other = test_other_port(&test_ipv4);
+	uint64 const us = os_clock_us();
+	uint64 const ms = us / 1000;
+	uint64 const earlier_ms = ms > 10000 ? ms - 10000 : 0;
+	uint64 const earlier_us = us > 10000000 ? us - 10000000 : 0;
+	test_connect(ctx, &test_ipv4); // reads the default clocks
+	uint32 const first_stamp = test_be32(test_sent + 4);
+	test_expect(utp_context_set_time(ctx, earlier_ms, earlier_us) == 1, "set an earlier time");
+	test_connect(ctx, &other);
+	uint32 const second_stamp = test_be32(test_sent + 4);
+	test_expect(second_stamp == first_stamp,
+		"earlier microsecond time is raised to the default read (%u vs %u)",
+		(unsigned)second_stamp, (unsigned)first_stamp);
+	utp_context_clear_time(ctx);
+	// Advance past TIMEOUT_CHECK_INTERVAL even at low uptime, still before the 3 s SYN timeout.
+	test_expect(utp_context_set_time(ctx, ms + 1000, us + 1000000) == 1, "set a time 1 s later");
+	size_t const syns = test_sent_count;
+	utp_check_timeouts(ctx);
+	test_expect(test_sent_count == syns, "no SYN resend 1 s after the connects");
+	utp_destroy(ctx);
+}
 #endif
 
 int main(void)
@@ -91,6 +118,7 @@ int main(void)
 #ifndef WIN32
 	check_default_clock_is_the_os_clock();
 	check_cleared_time_stays_ahead();
+	check_earlier_set_time_is_raised();
 #endif
 	return test_result();
 }
