@@ -212,6 +212,9 @@ struct struct_utp_context {
 	struct_utp_context();
 	~struct_utp_context();
 
+	// Max formatted log line, including the NUL terminator
+	static constexpr size_t LOG_BUF_SIZE = 4096;
+
 	UTP_PRINTF_FORMAT(4, 5)
 	void log(int level, utp_socket *socket, char const *fmt, ...);
 	UTP_PRINTF_FORMAT(4, 5)

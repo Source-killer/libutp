@@ -89,7 +89,7 @@ void utp_initialize_socket(	utp_socket *conn,
 	// ran during UTP_ON_ACCEPT.
 	static constexpr uint64_t UNMEASURED_DELAY_OFFSET = 0x70000000;
 	conn->last_measured_delay	= conn->ctx->current_ms + UNMEASURED_DELAY_OFFSET;
-	conn->average_sample_time	= conn->ctx->current_ms + 5000;
+	conn->average_sample_time	= conn->ctx->current_ms + AVERAGE_DELAY_SLOT_MS;
 
 	conn->our_hist.clear(conn->ctx->current_ms);
 	conn->their_hist.clear(conn->ctx->current_ms);
@@ -168,7 +168,9 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->window_sent_seq_nr	= conn->seq_nr;
 	conn->ack_nr				= 0;
 	conn->reading				= false;
-	conn->max_window_user		= 255 * PACKET_SIZE;
+	// Peer window assumed until the peer advertises one (255 nominal 1435-byte packets)
+	static constexpr size_t INITIAL_PEER_WINDOW = 255 * 1435;
+	conn->max_window_user		= INITIAL_PEER_WINDOW;
 	conn->window_seq_nr			= 0;
 	conn->window_ack_nr			= 0;
 	conn->window_usec			= 0;

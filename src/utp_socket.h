@@ -53,6 +53,9 @@
 #define MIN_CLOSE_WAIT 4000
 #define MAX_CLOSE_WAIT 60000
 #define MAX_WINDOW_DECAY 100 // ms
+// Span of one delay average for clock_drift, in ms; apply_ccontrol() scales its drift
+// threshold for 5 s slots.
+#define AVERAGE_DELAY_SLOT_MS 5000
 
 #define REORDER_BUFFER_MAX_SIZE 2048
 #define OUTGOING_BUFFER_MAX_SIZE 2048
@@ -64,8 +67,6 @@
 // A peer that writes shorter masks, such as an older libutp, can still cause such samples.
 static constexpr int MAX_FLIGHT_PACKETS = int(SACK_MAX_BYTES) * 8 + 1;
 static_assert(MAX_FLIGHT_PACKETS < OUTGOING_BUFFER_MAX_SIZE, "room for the FIN");
-
-#define PACKET_SIZE 1435
 
 // if we receive 4 or more duplicate acks, we resend the packet
 // that hasn't been acked yet
@@ -459,23 +460,19 @@ struct UTPSocket {
 	UTP_PRINTF_FORMAT(3, 4)
 	void log(int level, char const *fmt, ...)
 	{
-		va_list va;
-		char buf[4096], buf2[4096];
-
-		// don't bother with vsnprintf() etc calls if we're not going to log.
 		if (!ctx->would_log(level)) {
 			return;
 		}
 
+		char buf[struct_utp_context::LOG_BUF_SIZE];
+		va_list va;
 		va_start(va, fmt);
-		vsnprintf(buf, 4096, fmt, va);
+		const int n = vsnprintf(buf, sizeof(buf), fmt, va);
 		va_end(va);
-		buf[4095] = '\0';
+		if (n < 0) return;
 
-		snprintf(buf2, 4096, "%p %s %06u %s", (void*)this, addrfmt(addr, addrbuf), conn_id_recv, buf);
-		buf2[4095] = '\0';
-
-		ctx->log_unchecked(level, this, "%s", buf2);
+		ctx->log_unchecked(level, this, "%p %s %06u %s",
+			(void*)this, addrfmt(addr, addrbuf), conn_id_recv, buf);
 	}
 
 	void schedule_ack();
