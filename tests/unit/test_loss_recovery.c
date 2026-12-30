@@ -705,10 +705,9 @@ static void check_probe_behind_tail_loss_probe(void)
 	(void)probe_behind_oldest(&c, &oldest, &first);
 	int const size = (int)test_dontfrag_len;
 	uint16 const last = test_seq_of(test_sent);
-	test_now_ms += 100;
-	utp_check_timeouts(c.ctx);
+	expect_resend(&c, 100, test_sent_count + 1, oldest,
+		"the tail loss probe resends the oldest packet");
 	test_expect(test_last_mtu("PROBE").current == size, "the tail loss probe leaves the MTU probe");
-	test_expect(test_seq_of(test_sent) == oldest, "the tail loss probe resends the oldest packet");
 	test_now_ms += RTT_MS;
 	test_conn_ack(&c, last);
 	struct test_mtu const m = test_last_mtu("ACK");
@@ -724,9 +723,8 @@ static void check_flight_lost_with_probe(void)
 	uint16 oldest, first;
 	uint16 const probe = probe_behind_oldest(&c, &oldest, &first);
 	unsigned const lost = utp_get_stats(c.s)->mtu_probes_lost;
-	test_now_ms += 100;
-	utp_check_timeouts(c.ctx);
-	test_expect(test_seq_of(test_sent) == oldest, "the tail loss probe resends the oldest packet");
+	expect_resend(&c, 100, test_sent_count + 1, oldest,
+		"the tail loss probe resends the oldest packet");
 	test_now_ms += RTT_MS;
 	size_t const before = test_sent_count;
 	test_conn_ack(&c, (uint16)(first - 1));
@@ -968,12 +966,16 @@ static void check_probe_repair_other_resend(int first_resend_lost)
 
 	test_now_ms += RTT_MS;
 	uint64 const resent_ms = test_now_ms;
+	size_t const before_sack = test_sent_count;
 	test_conn_sack(&c, before, later);
-	test_expect(utp_get_stats(c.s)->loss_cuts == cuts + 1, "the selective ACK resends both, one cut");
-	test_now_ms += 100;
-	utp_check_timeouts(c.ctx);
+	test_expect(test_sent_count == before_sack + 2
+		&& test_seq_of(test_sent_nth(before_sack)->head) == first
+		&& test_seq_of(test_sent) == (uint16)(first + 1)
+		&& utp_get_stats(c.s)->loss_cuts == cuts + 1,
+		"the selective ACK resends both, one cut");
+	expect_resend(&c, 100, test_sent_count + 1, first,
+		"tail loss probe resends the first packet");
 	uint64 const probe_ms = test_now_ms;
-	test_expect(test_seq_of(test_sent) == first, "tail loss probe resends the first packet");
 
 	test_now_ms += 1;
 	struct test_pkt p = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);

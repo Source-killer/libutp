@@ -401,13 +401,6 @@ static void check_app_limited(void)
 	utp_destroy(c.ctx);
 }
 
-static void advance_us(uint64 us)
-{
-	test_now_extra_us += us;
-	test_now_ms += test_now_extra_us / 1000;
-	test_now_extra_us %= 1000;
-}
-
 // The peer acks a full flight in three parts, and the application writes nothing in between, as
 // when it reads a batch of ACKs before it writes. Each part is in flight at its ACK, so the window
 // still doubles over the round trip, also on a path whose round trip rounds to 0 ms.
@@ -417,13 +410,13 @@ static void check_batched_acks(uint64 rtt_us)
 	long before = 0;
 	for (int round = 0; round < 3; ++round) {
 		(void)utp_write(c.s, test_data, FILL * DATA_SIZE);
-		advance_us(rtt_us);
+		test_advance_us(rtt_us);
 		test_conn_ack(&c, test_seq_of(test_sent));
 		before = test_max_window;
 	}
 	uint16 first;
 	size_t const n = test_conn_fill(&c, &first);
-	advance_us(rtt_us);
+	test_advance_us(rtt_us);
 	for (size_t part = 1; part <= 3; ++part)
 		test_conn_ack(&c, (uint16)(first + n * part / 3 - 1));
 	test_expect(test_max_window >= 2 * before - DATA_SIZE,

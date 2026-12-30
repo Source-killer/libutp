@@ -61,7 +61,8 @@ An empty packet that keeps a NAT mapping open on an idle connection.
 ## Windows and congestion control
 
 **Bytes in flight (cur_window)**:
-The payload bytes sent and not yet acknowledged.
+The payload bytes sent and not yet acknowledged, plus the padding of an MTU
+probe. A packet marked lost (need_resend) does not count.
 _Avoid_: outstanding bytes
 
 **Congestion window (max_window)**:

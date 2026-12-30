@@ -36,6 +36,8 @@ extern size_t test_udp_mtu_calls;
 extern uint64 test_now_ms;
 // UTP_GET_MICROSECONDS adds this to test_now_ms * 1000; test_context() sets it to 0
 extern uint64 test_now_extra_us;
+// Advance the fake clocks by `us` microseconds, keeping ms and us aligned.
+void test_advance_us(uint64 us);
 // The arrival time test_receive() passes to utp_process_udp_received(); 0: unknown.
 extern uint64 test_received_us;
 
