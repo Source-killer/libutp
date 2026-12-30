@@ -169,14 +169,22 @@ static uint32_t route_mtu(const struct sockaddr *address, socklen_t address_len)
 	if (address_len > sizeof(struct sockaddr_storage)) return 0;
 	int const fd = socket(PF_ROUTE, SOCK_RAW | ROUTE_SOCK_CLOEXEC, 0);
 	if (fd < 0) return 0;
+	// How long route_mtu() waits for the kernel's reply, in ms
+	constexpr int ROUTE_REPLY_TIMEOUT_MS = 100;
+	// Room for a routing reply with all its addresses
+	constexpr size_t ROUTE_MSG_BUF_SIZE = 2048;
+
 	// the reply arrives among every other routing message on the system: don't wait forever
-	struct timeval timeout = { 0, 100000 };
+	struct timeval timeout = {
+		ROUTE_REPLY_TIMEOUT_MS / 1000,
+		(ROUTE_REPLY_TIMEOUT_MS % 1000) * 1000
+	};
 	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
 	// The request is an rt_msghdr, the destination and an empty interface address. Asking for the
 	// interface is what makes NetBSD fill in rtm_index. sizeof(rt_msghdr) need not be a multiple of
 	// the address's alignment, so the message is built in bytes.
-	union { struct rt_msghdr hdr; unsigned char bytes[2048]; } buf;
+	union { struct rt_msghdr hdr; unsigned char bytes[ROUTE_MSG_BUF_SIZE]; } buf;
 	memset(&buf, 0, sizeof(buf));
 	struct sockaddr_dl ifp;
 	memset(&ifp, 0, sizeof(ifp));
@@ -203,7 +211,8 @@ static uint32_t route_mtu(const struct sockaddr *address, socklen_t address_len)
 	if (write(fd, buf.bytes, request.rtm_msglen) == request.rtm_msglen) {
 		// each message restarts the timeout, and a kernel short of buffers drops the reply: no read
 		// starts once the timeout has passed in all
-		std::chrono::steady_clock::time_point const give_up = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+		std::chrono::steady_clock::time_point const give_up = std::chrono::steady_clock::now()
+			+ std::chrono::milliseconds(ROUTE_REPLY_TIMEOUT_MS);
 		do {
 			ssize_t const n = read(fd, buf.bytes, sizeof(buf.bytes));
 			if (n <= 0) break;

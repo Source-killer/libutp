@@ -275,6 +275,9 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const size_t prev_peer_w
 		slow_start = false;
 	}
 
+	// Assumed RTT for the rate log field before a base RTT is measured, in us
+	constexpr uint32_t LOG_FALLBACK_RTT_US = 50000;
+
 	// used in parse_log.py. our_delay <= UINT32_MAX + penalty and their_hist <= UINT32_MAX, so
 	// both millisecond delays fit in int.
 	log(UTP_LOG_NORMAL, "actual_delay:%u our_delay:%d their_delay:%u off_target:%d max_window:%u "
@@ -290,7 +293,8 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const size_t prev_peer_w
 			int(off_target / 1000), unsigned(max_window), uint32_t(our_hist.delay_base),
 			int((our_delay + their_hist.get_value()) / 1000), int(target / 1000), unsigned(bytes_acked),
 			(unsigned)cur_window, (float)(scaled_gain), rtt_ms(),
-			uint64_t(max_window) * 1000000 / (rtt_hist.delay_base?rtt_hist.delay_base:50000),
+			uint64_t(max_window) * 1000000
+				/ (rtt_hist.delay_base ? rtt_hist.delay_base : LOG_FALLBACK_RTT_US),
 			(unsigned)max_window_user, rto, (int)(rto_timeout - ctx->current_ms),
 			utp_socket_microseconds(ctx, this), cur_window_packets, (unsigned)get_packet_size(),
 			their_hist.delay_base, their_hist.delay_base + their_hist.get_value(),
@@ -553,8 +557,7 @@ static void update_average_delay(UTPSocket *conn, const uint32_t actual_delay)
 		const int32_t drift = int32_t(conn->current_delay_sum / conn->current_delay_samples);
 		conn->average_delay_base += uint32_t(drift); // may wrap, as the samples do
 
-		// each slot represents 5 seconds
-		conn->average_sample_time += 5000;
+		conn->average_sample_time += AVERAGE_DELAY_SLOT_MS;
 
 		conn->current_delay_sum = 0;
 		conn->current_delay_samples = 0;

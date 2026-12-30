@@ -67,7 +67,10 @@ utp-bench link memory mib 13 wall_s 5.001 MiB/s 2.6 cpu_s 0.02 cpu_s/GiB 1.784 d
 - `--zerocopy-batch` and `--hold-time` measure libutp send-path experiments. `--hold-time` needs a libutp with `utp_context_hold_time()`, found at run time.
 - `--app-rate-mbit R` gives the sender only R Mbit/s of data, in whole `--write-kib` pieces. This sets the transfer rate only while the window can carry more than R. No wait ends when a piece is due: the sender writes it after the next packet or 5 ms wait, so the data goes out in bursts.
 - `--sender-lib SO` and `--receiver-lib SO` run that end on a shared libutp build (`bench/build.sh --shared`) instead of the one linked in, so one run can pair two libutp versions, e.g. a changed sender and a released receiver. Each copy is loaded with `RTLD_DEEPBIND`, which ASan does not support. Both ends use the callback and option numbers of the `utp.h` utp-bench was built with, so pair builds whose `utp.h` enums agree.
-- `--ips S,R` and `--netns S,R` (with `--udp`) put the two sockets on other addresses or in other network namespaces.
+- `--ips S,R` and `--netns S,R` (with `--udp`) put the two sockets on other addresses, IPv4 or IPv6, or in other network namespaces.
+- `--icmp` (with `--udp`) hands libutp the ICMP "too big" errors the kernel reports, as a client does.
+- `--df all|kernel` (with `--udp`) ignores libutp's DF flags, as some hosts do.
+- `--grace-ms MS` (with `--seconds`) stops writing at the end of the run and waits for the rest; `missing_bytes` is what never arrived.
 - `--source-mib N` writes the stream from an N MiB buffer, walked in order, instead of one hot 64 KiB buffer, so libutp's copy reads memory as cold as a client's output buffer. `--write-kib K` sets the bytes per write call (default 64).
 - `--udp-mtu N` sets what `UTP_GET_UDP_MTU` answers; `--log-mtu` prints libutp's MTU search.
 

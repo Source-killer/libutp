@@ -479,7 +479,7 @@ size_t utp_process_incoming(UTPSocket *conn, const uint8_t *packet, size_t len, 
 	// After the loss checks above: a halving for loss ends slow start, so the ACK that shows the
 	// loss does not double the window.
 	if (actual_delay != 0 && acked_bytes >= 1 && conn->got_rtt) {
-		const int64_t rtt_cap = min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt
+		const int64_t rtt_cap = min_rtt != AckCount::NO_RTT_SAMPLE ? min_rtt
 			: int64_t(std::min<uint64_t>(conn->rtt_us, std::numeric_limits<int64_t>::max()));
 		delay_sample_ms = conn->apply_ccontrol(acked_bytes, prev_peer_window, actual_delay,
 			rtt_cap, time);
@@ -512,6 +512,14 @@ size_t utp_process_incoming(UTPSocket *conn, const uint8_t *packet, size_t len, 
 	// here, once ack_nr counts this packet, and carry its ACK (send_packet()). The writable
 	// callback comes after them: a write in it goes behind the resends.
 	conn->flush_packets();
+	// utp_read_drained() sends nothing before the SYN-ACK; advertise a window that opened since
+	// the SYN if no outgoing packet already carried it.
+	if (connected && conn->state < CS_GOT_FIN && !conn->ack_scheduled()
+		&& conn->last_rcv_win < conn->opt_rcvbuf) {
+		const size_t rcvwin = conn->get_rcv_window();
+		if (conn->state < CS_GOT_FIN && rcvwin > conn->last_rcv_win)
+			conn->schedule_ack();
+	}
 	conn->notify_writable();
 	return taken;
 }

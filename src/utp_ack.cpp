@@ -37,6 +37,12 @@ void raise_fallback_rto(UTPSocket *conn, const unsigned backed_off) noexcept
 	conn->rto = clamp<unsigned>(std::max(conn->rto, backed_off), FALLBACK_RTO, MAX_FALLBACK_RTO);
 }
 
+// The most packets one selective ACK resends at once, past the window;
+// resend_lost_packets() resends the rest of a gap.
+#define MAX_SACK_RESENDS 4
+// Assumed round-trip sample when the clock does not advance between send and ACK, in us
+#define NON_MONOTONIC_RTT_US 50000
+
 // Whether selective ACKs use the 3-packet / 3-duplicate-ACK count rule. Once the path proves
 // reordering, RACK's time rule decides instead -- except in close wait, where no new writes,
 // tail loss probe, or RTO run and the count rule is the only recovery left for a lost tail.
@@ -407,9 +413,10 @@ int UTPSocket::selective_ack(const unsigned base, const uint8_t *const mask, con
 		const bool was_at_limit = pkt->sacked_after >= DUPLICATE_ACKS_BEFORE_RESEND;
 		pkt->sacked_after = std::min<unsigned>(DUPLICATE_ACKS_BEFORE_RESEND, pkt->sacked_after + add);
 
-		// The ACK that takes the count to the limit resends at once (up to four packets), past the
-		// window too: a fast resend. A queued packet is not in cur_window, so a resend of it for
-		// each later ACK would overfill the window: flush_packets() sends it when there is room.
+		// The ACK that takes the count to the limit resends at once (up to MAX_SACK_RESENDS
+		// packets), past the window too: a fast resend. A queued packet is not in cur_window, so
+		// a resend of it for each later ACK would overfill the window: flush_packets() sends it
+		// when there is room.
 		if (count_losses && pkt->sacked_after >= DUPLICATE_ACKS_BEFORE_RESEND
 			&& !(pkt->need_resend && was_at_limit)) {
 			// resends is a stack, and we're mostly interested in the top of it
@@ -481,7 +488,7 @@ AckCount count_acked(UTPSocket *conn, const PacketFormatV1 *pf1, const uint16_t 
 			if (pkt->time_sent < time)
 				count.min_rtt = std::min<int64_t>(count.min_rtt, time - pkt->time_sent);
 			else
-				count.min_rtt = std::min<int64_t>(count.min_rtt, 50000);
+				count.min_rtt = std::min<int64_t>(count.min_rtt, NON_MONOTONIC_RTT_US);
 		} else if (reorder == ReorderCheck::WATCH && pkt->fast_resent) {
 			if (conn->shortest_rtt() == 0 || !has_timestamps(peer_time, peer_reply_micro))
 				reorder = ReorderCheck::SKIP;
@@ -676,9 +683,9 @@ void resend_losses(UTPSocket *conn, const uint16_t pk_ack_nr, const uint8_t pk_f
 		&& conn->duplicate_ack == DUPLICATE_ACKS_BEFORE_RESEND
 		? conn->oldest_packet()->send_nr : 0;
 
-	// Resend max 4 packets that selective_ack() found lost. A re-entrant ACK inside a resend
-	// below can prove reordering or ack/resend queued holes.
-	for (int i = 0; nr > 0 && i < 4 && counts_sack_losses(conn); ) {
+	// Resend at most MAX_SACK_RESENDS packets that selective_ack() found lost. A re-entrant ACK
+	// inside a resend below can prove reordering or ack/resend queued holes.
+	for (int i = 0; nr > 0 && i < MAX_SACK_RESENDS && counts_sack_losses(conn); ) {
 		const uint16_t v = resends[--nr];
 		if (((conn->seq_nr - v - 1) & ACK_NR_MASK) >= (uint16_t)conn->cur_window_packets)
 			continue;

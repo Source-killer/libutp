@@ -35,6 +35,7 @@ char addrbuf[65];
 
 UTPSocket::~UTPSocket()
 {
+	// Keep CS_UNINITIALIZED so callbacks do not read uninitialized fields.
 	if (state != CS_UNINITIALIZED)
 		state = CS_DESTROY;
 
@@ -76,6 +77,7 @@ void utp_initialize_socket(	utp_socket *conn,
 	conn->addr					= psaddr;
 
 	conn->seq_nr				= seq_nr;
+	conn->window_sent_seq_nr	= conn->seq_nr;
 	conn->fast_resend_seq_nr	= conn->seq_nr;
 	conn->flush_from			= conn->seq_nr;
 
@@ -87,7 +89,7 @@ void utp_initialize_socket(	utp_socket *conn,
 	// ran during UTP_ON_ACCEPT.
 	static constexpr uint64_t UNMEASURED_DELAY_OFFSET = 0x70000000;
 	conn->last_measured_delay	= conn->ctx->current_ms + UNMEASURED_DELAY_OFFSET;
-	conn->average_sample_time	= conn->ctx->current_ms + 5000;
+	conn->average_sample_time	= conn->ctx->current_ms + AVERAGE_DELAY_SLOT_MS;
 
 	conn->our_hist.clear(conn->ctx->current_ms);
 	conn->their_hist.clear(conn->ctx->current_ms);
@@ -129,6 +131,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->peer_sent_sack		= false;
 	conn->peer_sent_data		= false;
 	conn->halving_active		= false;
+	conn->rcv_win_unconfirmed	= false;
 	conn->last_rwin_decay		= 0;
 	conn->loss_halving_us		= 0;
 	conn->last_acked			= 0;
@@ -161,9 +164,12 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->retransmit_count		= 0;
 	conn->rto					= INITIAL_RTO;
 	conn->seq_nr				= 1;
+	conn->window_sent_seq_nr	= conn->seq_nr;
 	conn->ack_nr				= 0;
 	conn->reading				= false;
-	conn->max_window_user		= 255 * PACKET_SIZE;
+	// Peer window assumed until the peer advertises one (255 nominal 1435-byte packets)
+	static constexpr size_t INITIAL_PEER_WINDOW = 255 * 1435;
+	conn->max_window_user		= INITIAL_PEER_WINDOW;
 	conn->window_seq_nr			= 0;
 	conn->window_ack_nr			= 0;
 	conn->window_usec			= 0;
@@ -262,8 +268,8 @@ int utp_connect(utp_socket *conn, const struct sockaddr *to, socklen_t tolen)
 	const auto psaddr = PackedSockAddr((const sockaddr_storage*)to, tolen);
 	uint16_t conn_seed = uint16_t(utp_call_get_random(conn->ctx, conn));
 	// BEP 29 starts an outgoing connection at seq_nr 1. if you need compatibility with 1.8.1,
-	// draw 1 here when connecting, so the two cursors in utp_initialize_socket() start there
-	// too. it increases attackability though.
+	// draw 1 here when connecting, so the cursors in utp_initialize_socket() start there too.
+	// it increases attackability though.
 	const uint16_t init_seq_nr = uint16_t(utp_call_get_random(conn->ctx, conn));
 	utp_update_clock(conn->ctx);
 	// Bound random retries so a dense peer or low-entropy UTP_GET_RANDOM cannot hang;

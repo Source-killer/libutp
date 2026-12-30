@@ -105,6 +105,8 @@ void UTPSocket::send_state(const uint16_t ack)
 
 	size_t len;
 	last_rcv_win = get_rcv_window();
+	window_sent_seq_nr = seq_nr;
+	rcv_win_unconfirmed = false;
 	pfa.pf.set_version_and_type(1, ST_STATE);
 	pfa.pf.ext = 0;
 	pfa.pf.connid = conn_id_send;
@@ -284,12 +286,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt, const bool fast_resend)
 	pkt->need_resend = false;
 
 	PacketFormatV1* p1 = (PacketFormatV1*)pkt->data;
-	p1->ack_nr = ack_nr;
-	// Stamp here on every send so last_rcv_win holds only what went out, and a resend advertises
-	// the current window rather than its previous send's (peers such as libtorrent take the window
-	// from every packet).
-	last_rcv_win = get_rcv_window();
-	p1->windowsize = (uint32_t)last_rcv_win;
+	uint16_t const pkt_seq_nr = p1->seq_nr;
 	pkt->time_sent = utp_socket_microseconds(ctx, this);
 	pkt->send_nr = ++next_send_nr;
 	pkt->sent_window = uint32_t(max_window);
@@ -304,7 +301,6 @@ void UTPSocket::send_packet(OutgoingPacket *pkt, const bool fast_resend)
 		mtu_reset();
 	}
 
-	uint16_t const pkt_seq_nr = p1->seq_nr;
 	if (in_close_wait())
 		extend_close_wait(retransmit_timeout);
 	// A resend of the oldest packet restarts the timeout, as in TCP (RFC 6298, 5.3): whatever
@@ -336,6 +332,28 @@ void UTPSocket::send_packet(OutgoingPacket *pkt, const bool fast_resend)
 			, mtu.floor, mtu.ceiling, pkt->probe_size);
 	}
 
+	// Stamp the current receive window on every send so a resend cannot advertise a stale
+	// larger window to peers that read every packet's window (libtorrent).
+	// Only a fresh non-probe packet at or past window_sent_seq_nr can safely raise last_rcv_win
+	// or confirm a window change: peers may drop duplicates or oversized probes, or ignore
+	// windows on lower sequence numbers than a sent ST_STATE (RFC 9293).
+	const size_t rcvwin = get_rcv_window();
+	const bool seq_current = !wrapping_compare_less(
+		pkt_seq_nr, window_sent_seq_nr, SEQ_NR_MASK);
+	if (seq_current)
+		window_sent_seq_nr = pkt_seq_nr;
+	const bool window_current = seq_current && !is_resend && probe_size == 0;
+	if (window_current) {
+		last_rcv_win = rcvwin;
+		rcv_win_unconfirmed = false;
+	} else if (rcvwin != last_rcv_win) {
+		if (rcvwin < last_rcv_win)
+			last_rcv_win = rcvwin;
+		rcv_win_unconfirmed = true;
+	}
+	p1->ack_nr = ack_nr;
+	p1->windowsize = (uint32_t)rcvwin;
+
 	if (is_resend)
 		++_stats.rexmit;
 	pkt->transmissions++;
@@ -345,10 +363,9 @@ void UTPSocket::send_packet(OutgoingPacket *pkt, const bool fast_resend)
 		: !is_resend ? payload_bandwidth
 		: retransmit_overhead;
 	if (probe_size == 0) {
-		// The packet carries ack_nr, so an ACK scheduled before it need not follow. Not while
-		// packets are held past a hole: only an ST_STATE carries the selective ACK that tells the
-		// peer which, so the ACK stays scheduled for that alone (utp_issue_deferred_acks()).
-		if (!sends_selective_ack())
+		// The packet carries ack_nr, so a scheduled ACK need not follow unless packets are
+		// held past a hole (selective ACK) or a window change still needs an ST_STATE.
+		if (!sends_selective_ack() && !rcv_win_unconfirmed)
 			removeSocketFromAckList(this);
 		// built before the floor came down
 		send_data((uint8_t*)pkt->data, pkt->length, type,
