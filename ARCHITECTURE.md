@@ -64,7 +64,7 @@ application
 | Context | Context creation, context options, logging |
 | Callbacks | The calls from libutp to the application, and their defaults |
 | Clock | The default clock, and the one clock reading per API call |
-| Platform | The route-MTU lookup of each OS |
+| Platform | The route-MTU lookup and default random numbers of each OS |
 | Support | Peer addresses and their text form, hashing, big-endian integers, small templates |
 
 An area does the job it owns, and asks the owner for every other job. For
