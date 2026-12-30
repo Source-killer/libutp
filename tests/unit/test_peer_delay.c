@@ -120,15 +120,18 @@ static void stall(const struct test_peer *peer)
 	expect_hold(&c, window, BASE, "stall");
 }
 
-// The peer's clock runs `percent` slow: its delay falls by that part of each 5 s.
+// The peer's clock runs `percent` slow: its delay falls by that part of the time. The window takes
+// a few KB per round trip, so this needs as many of them as a transfer has.
 static void slow_clock(const struct test_peer *peer, uint32_t percent, int target_us)
 {
 	long window = 0;
 	struct test_conn c = grown(peer, &window);
 	test_expect(utp_setsockopt(c.s, UTP_TARGET_DELAY, target_us) == 0, "set the delay target");
 	long after = window;
-	for (uint32_t j = 1; j <= 24; j++)
-		after = flight(&c, BASE - j * percent * (5 * SECOND / 100));
+	for (uint32_t ms = 100; ms <= 120000; ms += 100) {
+		test_now_ms += 90; // round_trip() adds 10
+		after = round_trip(&c, BASE - ms * 10 * percent);
+	}
 	test_expect(after < window / 2, "%s: a clock %u %% slow holds the window down (%ld to %ld bytes)",
 		peer->name, (unsigned)percent, window, after);
 	utp_destroy(c.ctx);
