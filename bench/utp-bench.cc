@@ -645,17 +645,19 @@ struct Peer
 
     // Calls into libutp. A call that may free or reuse a kept packet sends a zerocopy batch first; with
     // --zerocopy-span call, every call sends it afterwards too.
-    void process_udp(unsigned char const* buf, size_t len)
+    // `from`: the address the datagram came from, which behind NAT is not other->addr
+    void process_udp(unsigned char const* buf, size_t len, sockaddr_storage const& from)
     {
         before_free();
-        api.process_udp(ctx, buf, len, from(), addr_len(other->addr));
+        api.process_udp(ctx, buf, len, reinterpret_cast<sockaddr const*>(&from), addr_len(from));
         after_call();
     }
 
     void process_icmp(unsigned char const* buf, size_t len, uint16_t next_hop_mtu)
     {
         before_free();
-        api.process_icmp_fragmentation(ctx, buf, len, from(), addr_len(other->addr), next_hop_mtu);
+        api.process_icmp_fragmentation(ctx, buf, len, reinterpret_cast<sockaddr const*>(&other->addr),
+                                       addr_len(other->addr), next_hop_mtu);
         after_call();
     }
 
@@ -709,11 +711,6 @@ struct Peer
     }
 
 private:
-    [[nodiscard]] sockaddr const* from() const
-    {
-        return reinterpret_cast<sockaddr const*>(&other->addr);
-    }
-
     void before_free()
     {
         if (opt.zerocopy && opt.span != Span::Drain)
@@ -1097,7 +1094,7 @@ public:
         while (!inbox.empty() && inbox.front().deliver_at <= now)
         {
             Packet const& p = inbox.front();
-            peer.process_udp(p.buf.data(), p.len);
+            peer.process_udp(p.buf.data(), p.len, peer.other->addr);
             inbox.pop_front();
         }
     }
@@ -1442,6 +1439,11 @@ public:
             return;
         }
         End& e = end_[from.side];
+        if (opt.mmsg && std::memcmp(&e.to, a->address, a->address_len) != 0)
+        {
+            flush(from); // a batch goes to one address
+            std::memcpy(&e.to, a->address, a->address_len);
+        }
         if (opt.zerocopy)
         {
             if (from.is_kept(a))
@@ -1487,25 +1489,31 @@ public:
             unsigned char buf[65536];
             for (;;)
             {
-                ssize_t const n = recvfrom(e.fd, buf, sizeof(buf), MSG_DONTWAIT, nullptr, nullptr);
+                sockaddr_storage from;
+                socklen_t from_len = sizeof(from);
+                ssize_t const n = recvfrom(e.fd, buf, sizeof(buf), MSG_DONTWAIT,
+                                           reinterpret_cast<sockaddr*>(&from), &from_len);
                 ++peer.recv_calls;
                 if (n < 0)
                 {
                     return;
                 }
-                peer.process_udp(buf, static_cast<size_t>(n));
+                peer.process_udp(buf, static_cast<size_t>(n), from);
             }
         }
         auto& bufs = e.mm->recv_bufs;
         auto& ctrl = e.mm->recv_ctrl;
         mmsghdr msgs[Batch];
         iovec iovs[Batch];
+        sockaddr_storage froms[Batch];
         for (;;)
         {
             for (size_t i = 0; i < Batch; ++i)
             {
                 iovs[i] = { bufs[i], sizeof(bufs[i]) };
                 msgs[i] = {};
+                msgs[i].msg_hdr.msg_name = &froms[i];
+                msgs[i].msg_hdr.msg_namelen = sizeof(froms[i]);
                 msgs[i].msg_hdr.msg_iov = &iovs[i];
                 msgs[i].msg_hdr.msg_iovlen = 1;
                 msgs[i].msg_hdr.msg_control = ctrl[i];
@@ -1523,7 +1531,7 @@ public:
                 size_t const seg = gro_segment(msgs[i].msg_hdr, len);
                 for (size_t off = 0; off < len; off += seg)
                 {
-                    peer.process_udp(bufs[i] + off, std::min(seg, len - off));
+                    peer.process_udp(bufs[i] + off, std::min(seg, len - off), froms[i]);
                 }
             }
             if (static_cast<size_t>(n) < Batch)
@@ -1595,6 +1603,7 @@ private:
         int level = IPPROTO_IP; // of setsockopt(): IPv4's or IPv6's
         int mtu_discover = IP_MTU_DISCOVER;
         std::unique_ptr<MmsgBufs> mm; // --mmsg
+        sockaddr_storage to = {}; // --mmsg: where the batch goes; not other->addr behind NAT
         std::vector<Packet> outbox; // --mmsg: copies of the datagrams to send
         std::vector<Ref> refs; // --zerocopy-batch: the datagrams to send
         std::unique_ptr<std::array<unsigned char, 2048>[]> copies; // the ones libutp does not keep
@@ -1653,8 +1662,8 @@ private:
                          out[next - 1].len == seg && out[next].len <= seg && bytes + out[next].len <= 65000);
                 mmsghdr& m = msgs[n_msgs];
                 m = {};
-                m.msg_hdr.msg_name = &peer.other->addr;
-                m.msg_hdr.msg_namelen = addr_len(peer.other->addr);
+                m.msg_hdr.msg_name = &e.to;
+                m.msg_hdr.msg_namelen = addr_len(e.to);
                 m.msg_hdr.msg_iov = &iovs[n_iovs - (next - start)];
                 m.msg_hdr.msg_iovlen = next - start;
                 if (next - start > 1)
