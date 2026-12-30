@@ -246,10 +246,9 @@ void struct_utp_context::log_unchecked(int level, utp_socket *socket, char const
 
 void struct_utp_context::log_impl(int level, utp_socket *socket, char const *fmt, va_list va)
 {
-	char buf[4096];
+	char buf[LOG_BUF_SIZE];
 
-	vsnprintf(buf, 4096, fmt, va);
-	buf[4095] = '\0';
+	if (vsnprintf(buf, sizeof(buf), fmt, va) < 0) return;
 
 	utp_call_log(this, socket, level, reinterpret_cast<const uint8_t *>(buf));
 }

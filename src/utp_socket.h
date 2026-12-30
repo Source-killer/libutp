@@ -459,23 +459,19 @@ struct UTPSocket {
 	UTP_PRINTF_FORMAT(3, 4)
 	void log(int level, char const *fmt, ...)
 	{
-		va_list va;
-		char buf[4096], buf2[4096];
-
-		// don't bother with vsnprintf() etc calls if we're not going to log.
 		if (!ctx->would_log(level)) {
 			return;
 		}
 
+		char buf[struct_utp_context::LOG_BUF_SIZE];
+		va_list va;
 		va_start(va, fmt);
-		vsnprintf(buf, 4096, fmt, va);
+		const int n = vsnprintf(buf, sizeof(buf), fmt, va);
 		va_end(va);
-		buf[4095] = '\0';
+		if (n < 0) return;
 
-		snprintf(buf2, 4096, "%p %s %06u %s", (void*)this, addrfmt(addr, addrbuf), conn_id_recv, buf);
-		buf2[4095] = '\0';
-
-		ctx->log_unchecked(level, this, "%s", buf2);
+		ctx->log_unchecked(level, this, "%p %s %06u %s",
+			(void*)this, addrfmt(addr, addrbuf), conn_id_recv, buf);
 	}
 
 	void schedule_ack();
