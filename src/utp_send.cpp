@@ -284,9 +284,9 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
 
 	PacketFormatV1* p1 = (PacketFormatV1*)pkt->data;
 	p1->ack_nr = ack_nr;
-	// A resend, or a packet that waited in outbuf, would otherwise advertise the window from
-	// when it was built; a peer that takes the window from every packet (libtorrent) can then
-	// send more than our buffer has room for.
+	// Stamp here on every send so last_rcv_win holds only what went out, and a resend advertises
+	// the current window rather than its previous send's (peers such as libtorrent take the window
+	// from every packet).
 	last_rcv_win = get_rcv_window();
 	p1->windowsize = (uint32)last_rcv_win;
 	pkt->time_sent = utp_socket_microseconds(ctx, this);

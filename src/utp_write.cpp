@@ -103,6 +103,7 @@ void UTPSocket::write_outgoing_packet(size_t payload, uint flags, struct utp_iov
 	pkt->length = header_size + pkt->payload;
 	write_offset += payload;
 
+	// send_packet() sets the window, so that last_rcv_win holds only what the peer was sent.
 	PacketFormatV1* p1 = (PacketFormatV1*)pkt->data;
 	p1->set_version_and_type(1, flags);
 	p1->ext = 0;
