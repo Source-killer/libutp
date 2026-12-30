@@ -31,9 +31,13 @@
 
 // What one ACK newly acks, cumulatively and selectively.
 struct AckCount {
+	// Sentinel for min_rtt when an ACK gives no round-trip sample; must be non-negative and
+	// exceed every real RTT and uint32_t delay so std::min() and update_delays() skip it.
+	static constexpr int64_t NO_RTT_SAMPLE = std::numeric_limits<int64_t>::max();
+
 	int acks = 0;
 	size_t acked_bytes = 0;
-	int64_t min_rtt = std::numeric_limits<int64_t>::max();
+	int64_t min_rtt = NO_RTT_SAMPLE;
 	bool oldest_acked = false, newly_acked = false, sack_empty = false;
 	uint64_t max_sacked_send_nr = 0;
 };

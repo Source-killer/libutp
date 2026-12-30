@@ -53,6 +53,9 @@
 #define MIN_CLOSE_WAIT 4000
 #define MAX_CLOSE_WAIT 60000
 #define MAX_WINDOW_DECAY 100 // ms
+// Span of one delay average for clock_drift, in ms; apply_ccontrol() scales its drift
+// threshold for 5 s slots.
+#define AVERAGE_DELAY_SLOT_MS 5000
 
 #define REORDER_BUFFER_MAX_SIZE 2048
 #define OUTGOING_BUFFER_MAX_SIZE 2048
@@ -64,8 +67,6 @@
 // A peer that writes shorter masks, such as an older libutp, can still cause such samples.
 static constexpr int MAX_FLIGHT_PACKETS = int(SACK_MAX_BYTES) * 8 + 1;
 static_assert(MAX_FLIGHT_PACKETS < OUTGOING_BUFFER_MAX_SIZE, "room for the FIN");
-
-#define PACKET_SIZE 1435
 
 // if we receive 4 or more duplicate acks, we resend the packet
 // that hasn't been acked yet

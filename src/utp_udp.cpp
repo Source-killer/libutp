@@ -25,7 +25,9 @@
 
 #include "utp_socket.h"
 
+// RSTs remembered, to send each only once. A bound on what spoofed packets make us store.
 #define RST_INFO_LIMIT 1000
+// How long an RST stays remembered after the last packet it answers, in ms
 #define RST_INFO_TIMEOUT 10000
 // Cap incoming connections accepted from SYNs so a SYN flood cannot exhaust memory.
 #define MAX_INCOMING_SOCKETS 3000

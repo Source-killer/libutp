@@ -111,6 +111,7 @@ struct_utp_context::~struct_utp_context()
 
 utp_context* utp_init (int version)
 {
+	// 2 is the only version of the API
 	if (version != 2)
 		return NULL;
 	utp_context *ctx = new utp_context;
