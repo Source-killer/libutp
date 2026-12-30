@@ -825,8 +825,9 @@ struct UTPSocket {
 		size_t sent_window = std::numeric_limits<size_t>::max(); // the lowest of its packets
 	};
 	int ack_packet(uint16_t seq, uint64_t now, uint32_t peer_time, uint32_t peer_reply_micro, DelayCredit& credit);
-	void selective_ack(unsigned base, const uint8_t *mask, uint8_t len, bool dup_ack, uint64_t now,
-		uint32_t peer_time, uint32_t peer_reply_micro, uint64_t cut_send_nr, DelayCredit& credit);
+	int selective_ack(unsigned base, const uint8_t *mask, uint8_t len, bool dup_ack, uint64_t now,
+		uint32_t peer_time, uint32_t peer_reply_micro, DelayCredit& credit,
+		uint16_t (&resends)[MAX_EACK]);
 	void resend_lost(uint16_t v, OutgoingPacket *pkt, uint64_t cut_send_nr);
 	[[nodiscard]] size_t delay_decrease(const DelayCredit& credit, double overshoot) noexcept;
 	int apply_ccontrol(size_t bytes_acked, const DelayCredit& credit, size_t prev_peer_window,
