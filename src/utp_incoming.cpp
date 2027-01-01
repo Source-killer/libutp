@@ -310,7 +310,7 @@ static size_t receive_payload(UTPSocket *conn, const uint16_t pk_seq_nr, const u
 
 	if (seqnr != 0) {
 		const UTPSocket::HoldResult held = conn->hold_out_of_order(pk_seq_nr, seqnr, data, len);
-		if (held != UTPSocket::HoldResult::DROPPED) conn->schedule_ack();
+		conn->schedule_ack();
 		return held == UTPSocket::HoldResult::HELD ? len : 0;
 	}
 	deliver_in_order(conn, data, len);

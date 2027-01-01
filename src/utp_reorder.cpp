@@ -188,8 +188,7 @@ bool UTPSocket::is_reorder_ignored(const uint16_t pk_seq_nr, const unsigned seqn
 UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16_t pk_seq_nr, const unsigned seqnr,
 	const uint8_t *data, const size_t len)
 {
-	if (is_reorder_ignored(pk_seq_nr, seqnr))
-		return HoldResult::DROPPED;
+	assert(!is_reorder_ignored(pk_seq_nr, seqnr));
 
 	// In CS_FIN_SENT nothing more is read, so track only the sequence number.
 	const size_t held = state == CS_FIN_SENT ? 0 : len;
