@@ -26,12 +26,19 @@ static int sent_window(uint32_t window)
 	return test_type_of(test_sent) == TEST_ST_STATE && test_be32(test_sent + 12) == window;
 }
 
+static uint64_t on_read_buffer(utp_callback_arguments *a)
+{
+	read_buffered += a->len;
+	return 0;
+}
+
 // A connection whose ACK of the peer's DATA advertised a window of 0.
 static struct test_conn advertised_full(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, 77, 500);
 	utp_set_callback(c.ctx, UTP_GET_READ_BUFFER_SIZE, on_get_read_buffer_size);
-	read_buffered = RCVBUF;
+	utp_set_callback(c.ctx, UTP_ON_READ, on_read_buffer);
+	read_buffered = RCVBUF - 100;
 	test_send_seq(&c, c.peer_seq, 100);
 	test_expect(test_flush_ack(&c) && sent_window(0), "%s: the ACK advertises 0", peer->name);
 	return c;
@@ -108,6 +115,7 @@ static uint64_t on_read_drain(utp_callback_arguments *a)
 static void check_in_on_read(const struct test_peer *peer)
 {
 	struct test_conn c = advertised_full(peer);
+	read_buffered = RCVBUF - 1;
 	utp_set_callback(c.ctx, UTP_ON_READ, on_read_drain);
 	size_t const before = test_sent_count;
 	uint16_t const seq = (uint16_t)(c.peer_seq + 1);
@@ -121,8 +129,11 @@ static void check_in_on_read(const struct test_peer *peer)
 
 	// Reordered packet delivered via deliver_held_packet()
 	c = advertised_full(peer);
+	read_buffered = RCVBUF - 1;
 	test_send_seq(&c, (uint16_t)(c.peer_seq + 2), 1);
+	read_buffered = RCVBUF;
 	test_expect(test_flush_ack(&c) && sent_window(0), "%s: SACK advertises 0", peer->name);
+	read_buffered = RCVBUF - 1;
 	utp_set_callback(c.ctx, UTP_ON_READ, on_read_drain);
 	size_t const before_held = test_sent_count;
 	test_send_seq(&c, (uint16_t)(c.peer_seq + 1), 1);
@@ -157,7 +168,12 @@ static void check_in_on_read_held_data(const struct test_peer *peer)
 			"%s (%s): second write held by Nagle", peer->name, dir);
 
 		// Peer's DATA elicits ST_STATE(seq_nr=1003, window=init_win).
-		read_buffered = RCVBUF - init_win;
+		if (reopen) {
+			read_buffered = RCVBUF - 10;
+			utp_set_callback(c.ctx, UTP_ON_READ, on_read_buffer);
+		} else {
+			read_buffered = 0;
+		}
 		test_send_seq(&c, c.peer_seq, 10);
 		test_expect(test_flush_ack(&c) && sent_window(init_win)
 			&& test_seq_of(test_sent) == (uint16_t)(first_seq + 2),
@@ -167,10 +183,8 @@ static void check_in_on_read_held_data(const struct test_peer *peer)
 		// Peer's next DATA acks pkt 1001; window changes to next_win and flush_packets()
 		// releases pkt 1002 (lower seq_nr than ST_STATE 1003). The deferred ST_STATE must
 		// still go out.
-		if (reopen)
-			utp_set_callback(c.ctx, UTP_ON_READ, on_read_drain);
-		else
-			read_buffered = RCVBUF;
+		read_buffered = RCVBUF - 10;
+		utp_set_callback(c.ctx, UTP_ON_READ, reopen ? on_read_drain : on_read_buffer);
 		size_t const before = test_sent_count;
 		c.peer_ack = first_seq;
 		test_send_seq(&c, (uint16_t)(c.peer_seq + 1), 10);
