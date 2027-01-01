@@ -23,7 +23,7 @@ static uint64_t on_get_read_buffer_size(utp_callback_arguments *a)
 
 static int sent_window(uint32_t window)
 {
-	return test_type_of(test_sent) == TEST_ST_STATE && test_be32(test_sent + 12) == window;
+	return test_type_of(test_sent) == TEST_ST_STATE && test_wnd_size_of(test_sent) == window;
 }
 
 static uint64_t on_read_buffer(utp_callback_arguments *a)
@@ -212,7 +212,7 @@ static void check_resend_and_probe(const struct test_peer *peer)
 	read_buffered = RCVBUF;
 	test_expect(utp_write(c.s, test_data, 100) == 100, "%s: resend first write", peer->name);
 	uint16_t const seq = test_seq_of(test_sent);
-	test_expect(test_be32(test_sent + 12) == 0, "%s: first write advertises 0", peer->name);
+	test_expect(test_wnd_size_of(test_sent) == 0, "%s: first write advertises 0", peer->name);
 
 	// Schedule a deferred ACK via incoming DATA, drain buffer, and trigger a tail loss probe.
 	test_send_seq(&c, c.peer_seq++, 10);
@@ -227,10 +227,10 @@ static void check_resend_and_probe(const struct test_peer *peer)
 	const struct test_sent_packet *const ack_pkt = test_sent_nth(before_tlp + 1);
 	test_expect(resend_pkt != NULL && test_type_of(resend_pkt->head) == TEST_ST_DATA
 		&& test_seq_of(resend_pkt->head) == seq
-		&& test_be32(resend_pkt->head + 12) == RCVBUF,
+		&& test_wnd_size_of(resend_pkt->head) == RCVBUF,
 		"%s: TLP resend carries current window", peer->name);
 	test_expect(ack_pkt != NULL && test_type_of(ack_pkt->head) == TEST_ST_STATE
-		&& test_be32(ack_pkt->head + 12) == RCVBUF && !test_flush_ack(&c),
+		&& test_wnd_size_of(ack_pkt->head) == RCVBUF && !test_flush_ack(&c),
 		"%s: timer sends preserved ST_STATE after TLP resend", peer->name);
 	utp_destroy(c.ctx);
 
@@ -241,21 +241,21 @@ static void check_resend_and_probe(const struct test_peer *peer)
 	test_conn_grow(&c, 2);
 	uint16_t first = 0;
 	size_t const n = test_conn_fill(&c, &first);
-	test_expect(n >= 8 && test_be32(test_sent + 12) == 0,
+	test_expect(n >= 8 && test_wnd_size_of(test_sent) == 0,
 		"%s: multi-resend flight advertises 0 (%zu packets)", peer->name, n);
 	test_send_seq(&c, c.peer_seq++, 10);
 	read_buffered = 0;
 	size_t const before_r1 = test_sent_count;
 	test_conn_sack_lost(&c, first);
 	test_expect(test_sent_count == before_r1 + 1 && test_type_of(test_sent) == TEST_ST_DATA
-		&& test_seq_of(test_sent) == first && test_be32(test_sent + 12) == RCVBUF,
+		&& test_seq_of(test_sent) == first && test_wnd_size_of(test_sent) == RCVBUF,
 		"%s: first fast resend carries current window", peer->name);
 	read_buffered = RCVBUF;
 	size_t const before_r2 = test_sent_count;
 	test_conn_sack_lost(&c, (uint16_t)(first + 4));
 	test_expect(test_sent_count == before_r2 + 1 && test_type_of(test_sent) == TEST_ST_DATA
 		&& test_seq_of(test_sent) == (uint16_t)(first + 4)
-		&& test_be32(test_sent + 12) == 0,
+		&& test_wnd_size_of(test_sent) == 0,
 		"%s: second fast resend advertises 0", peer->name);
 	test_expect(test_flush_ack(&c) && sent_window(0),
 		"%s: scheduled ACK survives unconfirmed resends", peer->name);
@@ -267,13 +267,13 @@ static void check_resend_and_probe(const struct test_peer *peer)
 	read_buffered = RCVBUF;
 	test_expect(utp_write(c.s, test_data, 100) == 100, "%s: drain resend write", peer->name);
 	uint16_t const drain_seq = test_seq_of(test_sent);
-	test_expect(test_be32(test_sent + 12) == 0, "%s: drain first write advertises 0",
+	test_expect(test_wnd_size_of(test_sent) == 0, "%s: drain first write advertises 0",
 		peer->name);
 	read_buffered = 0;
 	test_now_ms += 100;
 	utp_check_timeouts(c.ctx);
 	test_expect(test_type_of(test_sent) == TEST_ST_DATA && test_seq_of(test_sent) == drain_seq
-		&& test_be32(test_sent + 12) == RCVBUF,
+		&& test_wnd_size_of(test_sent) == RCVBUF,
 		"%s: drain resend carries current window", peer->name);
 	check_immediate_update(&c, "after resend");
 	utp_destroy(c.ctx);
@@ -300,7 +300,7 @@ static void check_resend_and_probe(const struct test_peer *peer)
 		size_t const before_probe = test_dontfrag_count;
 		test_expect(utp_write(c.s, test_data, 100) == 100
 			&& test_dontfrag_count == before_probe + 1
-			&& test_be32(test_dontfrag + 12) == probe_win,
+			&& test_wnd_size_of(test_dontfrag) == probe_win,
 			"%s (%s): write sent as MTU probe advertising %u",
 			peer->name, dir, probe_win);
 		check_immediate_update(&c, reopen ? "after reopen MTU probe"
@@ -418,7 +418,7 @@ static void check_connecting(const struct test_peer *peer, uint32_t window, int 
 	read_buffered = RCVBUF - window;
 	struct test_conn c = { .ctx = ctx, .s = test_connect(ctx, peer), .peer = peer };
 	test_expect(test_sent_count == 1 && test_type_of(test_sent) == TEST_ST_SYN
-		&& test_be32(test_sent + 12) == window,
+		&& test_wnd_size_of(test_sent) == window,
 		"%s: the SYN advertises %u", peer->name, window);
 	uint16_t const syn_id = test_conn_id_of(test_sent);
 	uint16_t const syn_seq = test_seq_of(test_sent);
@@ -432,7 +432,7 @@ static void check_connecting(const struct test_peer *peer, uint32_t window, int 
 	test_receive_pkt(ctx, peer, &synack);
 	if (write_on_connect) {
 		test_expect(test_sent_count == before + 1 && test_type_of(test_sent) == TEST_ST_DATA
-			&& test_be32(test_sent + 12) == RCVBUF && !test_flush_ack(&c),
+			&& test_wnd_size_of(test_sent) == RCVBUF && !test_flush_ack(&c),
 			"%s, after SYN-ACK with write (win %u): DATA carries window, no extra ACK",
 			peer->name, window);
 	} else {
@@ -484,7 +484,7 @@ static void check_connecting_edge_cases(const struct test_peer *peer)
 		size_t const before_probe = test_dontfrag_count;
 		test_receive_pkt(ctx, peer, &synack);
 		test_expect(test_dontfrag_count == before_probe + 1
-			&& test_be32(test_dontfrag + 12) == RCVBUF,
+			&& test_wnd_size_of(test_dontfrag) == RCVBUF,
 			"%s: UTP_ON_CONNECT write sent as lone MTU probe", peer->name);
 		test_expect(test_flush_ack(&c) && sent_window(RCVBUF),
 			"%s: deferred ACK still follows after MTU probe in UTP_ON_CONNECT", peer->name);
@@ -505,7 +505,7 @@ static void check_connecting_edge_cases(const struct test_peer *peer)
 		test_now_ms += 4000;
 		utp_check_timeouts(ctx);
 		test_expect(test_type_of(test_sent) == TEST_ST_SYN
-			&& test_be32(test_sent + 12) == RCVBUF,
+			&& test_wnd_size_of(test_sent) == RCVBUF,
 			"%s: resent SYN carries current open window", peer->name);
 		struct test_pkt const synack = test_pkt(TEST_ST_STATE, syn_id, 100, syn_seq);
 		test_receive_pkt(ctx, peer, &synack);
@@ -558,7 +558,7 @@ static void check_older_data_wrap(const struct test_peer *peer)
 			test_expect(test_sent_count == before + 1
 				&& test_type_of(test_sent) == TEST_ST_DATA
 				&& test_seq_of(test_sent) == 0xFFFF
-				&& test_be32(test_sent + 12) == RCVBUF,
+				&& test_wnd_size_of(test_sent) == RCVBUF,
 				"%s (wrap ack): flush sends held DATA 0xFFFF with RCVBUF", peer->name);
 			check_immediate_update(&c, "after wrapped older DATA 0xFFFF");
 		}

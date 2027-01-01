@@ -48,33 +48,33 @@ static void check_in_order_drop(const struct test_peer *peer)
 	test_send_seq(&c, SEQ + 1, 600);
 	int acked = test_flush_ack(&c);
 	test_expect(acked && app_buffered == 600 && test_ack_of(test_sent) == SEQ + 1
-		&& test_be32(test_sent + 12) == 400,
+		&& test_wnd_size_of(test_sent) == 400,
 		"in-order %s: 600B accepted (buf %zu, ack %u, wnd %u)",
-		peer->name, app_buffered, test_ack_of(test_sent), test_be32(test_sent + 12));
+		peer->name, app_buffered, test_ack_of(test_sent), test_wnd_size_of(test_sent));
 
 	// 1 byte over remaining window (400): dropped, ACK still advertises 400.
 	test_send_seq(&c, SEQ + 2, 401);
 	acked = test_flush_ack(&c);
 	test_expect(acked && app_buffered == 600 && test_ack_of(test_sent) == SEQ + 1
-		&& test_be32(test_sent + 12) == 400,
+		&& test_wnd_size_of(test_sent) == 400,
 		"in-order %s: 401B dropped (buf %zu, ack %u, wnd %u)",
-		peer->name, app_buffered, test_ack_of(test_sent), test_be32(test_sent + 12));
+		peer->name, app_buffered, test_ack_of(test_sent), test_wnd_size_of(test_sent));
 
 	// Exact fit fills the window to 0.
 	test_send_seq(&c, SEQ + 2, 400);
 	acked = test_flush_ack(&c);
 	test_expect(acked && app_buffered == RCVBUF && test_ack_of(test_sent) == SEQ + 2
-		&& test_be32(test_sent + 12) == 0,
+		&& test_wnd_size_of(test_sent) == 0,
 		"in-order %s: 400B exact fit (buf %zu, ack %u, wnd %u)",
-		peer->name, app_buffered, test_ack_of(test_sent), test_be32(test_sent + 12));
+		peer->name, app_buffered, test_ack_of(test_sent), test_wnd_size_of(test_sent));
 
 	// 1 byte into a 0 window: dropped, ACK advertises 0.
 	test_send_seq(&c, SEQ + 3, 1);
 	acked = test_flush_ack(&c);
 	test_expect(acked && app_buffered == RCVBUF && test_ack_of(test_sent) == SEQ + 2
-		&& test_be32(test_sent + 12) == 0,
+		&& test_wnd_size_of(test_sent) == 0,
 		"in-order %s: 1B dropped at zero window (buf %zu, ack %u, wnd %u)",
-		peer->name, app_buffered, test_ack_of(test_sent), test_be32(test_sent + 12));
+		peer->name, app_buffered, test_ack_of(test_sent), test_wnd_size_of(test_sent));
 
 	// After draining, the resent packet is delivered.
 	app_buffered = 0;
@@ -82,7 +82,7 @@ static void check_in_order_drop(const struct test_peer *peer)
 	test_send_seq(&c, SEQ + 3, 100);
 	acked = test_flush_ack(&c);
 	test_expect(acked && app_buffered == 100 && test_ack_of(test_sent) == SEQ + 3
-		&& test_be32(test_sent + 12) == RCVBUF - 100,
+		&& test_wnd_size_of(test_sent) == RCVBUF - 100,
 		"in-order %s: resend accepted after drain (buf %zu, ack %u)",
 		peer->name, app_buffered, test_ack_of(test_sent));
 	utp_destroy(c.ctx);
@@ -98,9 +98,9 @@ static void check_out_of_order_drop(const struct test_peer *peer)
 	test_send_seq(&c, SEQ + 2, 401);
 	int acked = test_flush_ack(&c);
 	test_expect(acked && test_ack_of(test_sent) == SEQ && test_sent[1] == 0
-		&& test_be32(test_sent + 12) == 400,
+		&& test_wnd_size_of(test_sent) == 400,
 		"ooo %s: 401B dropped without SACK (ack %u, ext %u, wnd %u)",
-		peer->name, test_ack_of(test_sent), (unsigned)test_sent[1], test_be32(test_sent + 12));
+		peer->name, test_ack_of(test_sent), (unsigned)test_sent[1], test_wnd_size_of(test_sent));
 
 	test_send_seq(&c, SEQ + 2, 400);
 	acked = test_flush_ack(&c);
@@ -113,9 +113,9 @@ static void check_out_of_order_drop(const struct test_peer *peer)
 	test_send_seq(&c, SEQ + 3, 1);
 	acked = test_flush_ack(&c);
 	test_expect(acked && test_ack_of(test_sent) == SEQ && test_sack_of_sent(NULL) == 0x1u
-		&& test_be32(test_sent + 12) == 0,
+		&& test_wnd_size_of(test_sent) == 0,
 		"ooo %s: new packet dropped at zero window (sack 0x%x, wnd %u)",
-		peer->name, (unsigned)test_sack_of_sent(NULL), test_be32(test_sent + 12));
+		peer->name, (unsigned)test_sack_of_sent(NULL), test_wnd_size_of(test_sent));
 
 	uint32_t const dups = utp_get_stats(c.s)->nduprecv;
 	test_send_seq(&c, SEQ + 2, 400);
