@@ -164,8 +164,9 @@ static void slow_clock(const struct test_peer *peer, uint32_t percent, int targe
 }
 
 // The peer's clock runs too little slow for a penalty: the pauses of a transfer add none, also when
-// the first packet after each is `late` us late.
-static void pauses(const struct test_peer *peer, uint32_t percent, uint32_t late)
+// the first packet after each is `late` us late. That packet is alone in its 5 s window if the
+// traffic between two pauses, `burst` ms, just fills another.
+static void pauses(const struct test_peer *peer, uint32_t percent, uint32_t late, uint32_t burst)
 {
 	long window = 0;
 	uint32_t delay = BASE;
@@ -174,31 +175,53 @@ static void pauses(const struct test_peer *peer, uint32_t percent, uint32_t late
 	for (int i = 0; i < 8; i++) {
 		idle(&delay, percent, 100000);
 		round_trip(&c, delay + late);
-		long const after = send_slow(&c, &delay, percent, 100, 6000);
-		test_expect(after >= window, "%s: a clock %u %% slow, pause %d, then a packet %u us late:"
-			" the window holds (%ld to %ld bytes)", peer->name, (unsigned)percent, i, (unsigned)late,
-			window, after);
+		long const after = send_slow(&c, &delay, percent, 100, burst);
+		test_expect(after >= window, "%s: a clock %u %% slow, pause %d, then a packet %u us late and"
+			" %u ms of traffic: the window holds (%ld to %ld bytes)", peer->name, (unsigned)percent, i,
+			(unsigned)late, (unsigned)burst, window, after);
 		window = after;
 	}
 	utp_destroy(c.ctx);
 }
 
-// ACKs `gap` ms apart, about as long as a window of the average, give the same penalty as dense
-// ones: none for a clock 3 % slow, and one for a clock 10 % slow.
-static void sparse(const struct test_peer *peer, uint32_t gap)
+// Traffic for `burst` ms with an ACK each `gap` ms, then a pause of `pause` ms, over and over. The
+// penalty is the same as for dense ACKs, also when each window of the average has a pause in it: none
+// for a clock up to 3 % slow, and one for a clock 10 % slow.
+static void rhythm(const struct test_peer *peer, uint32_t gap, uint32_t burst, uint32_t pause)
 {
-	static const uint32_t percents[] = { 3, 10 };
+	static const uint32_t percents[] = { 0, 3, 10 };
 	for (size_t i = 0; i < sizeof percents / sizeof percents[0]; i++) {
 		long window = 0;
 		uint32_t delay = BASE;
 		struct test_conn c = grown(peer, &window);
 		test_expect(utp_setsockopt(c.s, UTP_TARGET_DELAY, LOW_TARGET) == 0, "set a low delay target");
-		long const after = send_slow(&c, &delay, percents[i], gap, 1200000);
+		long after = window;
+		for (uint32_t ms = 0; ms < 1200000; ms += burst + pause) {
+			after = send_slow(&c, &delay, percents[i], gap, burst);
+			idle(&delay, percents[i], pause);
+		}
 		bool const held = after < window / 2;
-		test_expect(held == (percents[i] == 10), "%s: a clock %u %% slow, an ACK each %u ms"
-			" (%ld to %ld bytes)", peer->name, (unsigned)percents[i], (unsigned)gap, window, after);
+		test_expect(held == (percents[i] == 10), "%s: a clock %u %% slow, an ACK each %u ms, bursts of"
+			" %u ms, pauses of %u ms (%ld to %ld bytes)", peer->name, (unsigned)percents[i],
+			(unsigned)gap, (unsigned)burst, (unsigned)pause, window, after);
 		utp_destroy(c.ctx);
 	}
+}
+
+// The connection has sent for 1 s only, then pauses for an hour: a clock 10 % slow still gets the
+// penalty within 90 s of traffic.
+static void early_pause(const struct test_peer *peer)
+{
+	long window = 0;
+	uint32_t delay = BASE;
+	struct test_conn c = grown(peer, &window);
+	test_expect(utp_setsockopt(c.s, UTP_TARGET_DELAY, LOW_TARGET) == 0, "set a low delay target");
+	send_slow(&c, &delay, 10, 100, 1000);
+	idle(&delay, 10, 3600000);
+	long const after = send_slow(&c, &delay, 10, 100, 90000);
+	test_expect(after < window / 2, "%s: a clock 10 %% slow holds the window down 90 s after an early"
+		" pause of 1 h (%ld to %ld bytes)", peer->name, window, after);
+	utp_destroy(c.ctx);
 }
 
 static uint64_t on_ms32(utp_callback_arguments *a)
@@ -257,11 +280,21 @@ static void check(const struct test_peer *peer)
 	stall(peer);
 	slow_clock(peer, 10, LOW_TARGET);
 	slow_clock(peer, 40, 100000);
-	pauses(peer, 0, 0);
-	pauses(peer, 0, 2 * SECOND);
-	pauses(peer, 3, 0);
-	sparse(peer, 4900);
-	sparse(peer, 5000);
+	pauses(peer, 0, 0, 6000);
+	pauses(peer, 0, 2 * SECOND, 6000);
+	pauses(peer, 3, 0, 6000);
+	pauses(peer, 0, 2 * SECOND, 5100);
+	pauses(peer, 3, SECOND / 2, 5100);
+	rhythm(peer, 4900, 4900, 0);
+	rhythm(peer, 5000, 5000, 0);
+	rhythm(peer, 9900, 9900, 0);
+	rhythm(peer, 10000, 10000, 0);
+	rhythm(peer, 10100, 10100, 0);
+	rhythm(peer, 11000, 11000, 0);
+	rhythm(peer, 29000, 29000, 0);
+	rhythm(peer, 100, 1000, 11000);
+	rhythm(peer, 100, 9000, 11000);
+	early_pause(peer);
 	wrapped_ms(peer);
 }
 

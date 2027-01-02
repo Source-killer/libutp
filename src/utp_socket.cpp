@@ -132,7 +132,6 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->peer_sent_data		= false;
 	conn->halving_active		= false;
 	conn->rcv_win_unconfirmed	= false;
-	conn->drift_paused			= false;
 	conn->last_rwin_decay		= 0;
 	conn->loss_halving_us		= 0;
 	conn->last_acked			= 0;
@@ -161,6 +160,8 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->eof_pkt				= 0;
 	conn->last_maxed_out_window	= 0;
 	conn->current_delay_sum		= 0;
+	conn->current_delay_ms_sum	= 0;
+	conn->average_delay_age		= 0;
 	conn->average_delay_base	= 0;
 	conn->retransmit_count		= 0;
 	conn->rto					= INITIAL_RTO;
@@ -190,7 +191,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->inflight_peak			= 0;
 	conn->inflight_peak_ms		= 0;
 	conn->clock_drift			= 0;
-	conn->clock_drift_raw		= 0;
+	conn->clock_drift_time		= 8 * AVERAGE_DELAY_SLOT_MS;
 	conn->ida					= UTPSocket::ACK_NOT_SCHEDULED;
 
 	memset(conn->extensions, 0, sizeof(conn->extensions));
