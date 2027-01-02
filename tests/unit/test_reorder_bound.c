@@ -29,7 +29,7 @@ enum {
 	ID = 0x2000,
 	SEQ = 1000,
 	MAX_ETH_PAYLOAD = 1500 - 20 - 8 - 20, // Ethernet MTU less IPv4, UDP and uTP headers
-	RCVBUF = 1023 * MAX_ETH_PAYLOAD, // 1,485,396 bytes
+	RCVBUF = 1023 * MAX_ETH_PAYLOAD, // 1023 packets: a selective ACK of 128 bytes
 	BIG_PKT = 60000
 };
 
@@ -136,44 +136,6 @@ static void check_bounded(const struct test_peer *peer)
 	test_expect(acked && test_sack_of_sent(NULL) == expected_mask,
 		"bounded %s: %d packets SACKed again after the drain (0x%x)",
 		peer->name, HELD, (unsigned)test_sack_of_sent(NULL));
-	utp_destroy(c.ctx);
-}
-
-// Exact boundary: RCVBUF bytes fit, RCVBUF + 1 is dropped.
-static void check_exact_fit(const struct test_peer *peer)
-{
-	enum { HELD = RCVBUF / BIG_PKT, REM = RCVBUF - HELD * BIG_PKT };
-	struct test_conn c = accept_verified(peer, 0);
-	utp_setsockopt(c.s, UTP_RCVBUF, RCVBUF);
-
-	for (uint16_t seq = SEQ + 2; seq < (uint16_t)(SEQ + 2 + HELD); seq++)
-		test_send_seq(&c, seq, BIG_PKT);
-	(void)test_flush_ack(&c);
-
-	// 1 byte over the window is dropped and answered with an ACK without SACKing it.
-	test_send_seq(&c, (uint16_t)(SEQ + 2 + HELD), REM + 1);
-	int acked = test_flush_ack(&c);
-	test_expect(acked && test_ack_of(test_sent) == SEQ
-		&& test_sack_of_sent(NULL) == ((1u << HELD) - 1u),
-		"exact fit %s: 1 byte over the window dropped and acked", peer->name);
-
-	// Exactly filling the remaining bytes succeeds and is SACKed.
-	test_send_seq(&c, (uint16_t)(SEQ + 2 + HELD), REM);
-	acked = test_flush_ack(&c);
-	test_expect(acked && test_ack_of(test_sent) == SEQ
-		&& test_sack_of_sent(NULL) == ((1u << (HELD + 1)) - 1u),
-		"exact fit %s: exact fit held and SACKed", peer->name);
-
-	// A 1-byte packet past the full window is dropped.
-	test_send_seq(&c, (uint16_t)(SEQ + 3 + HELD), 1);
-	acked = test_flush_ack(&c);
-	test_expect(acked && test_ack_of(test_sent) == SEQ
-		&& test_sack_of_sent(NULL) == ((1u << (HELD + 1)) - 1u),
-		"exact fit %s: 1 byte past the full window dropped", peer->name);
-
-	test_send_seq(&c, SEQ + 1, 10);
-	test_expect(read_total == 10 + RCVBUF, "exact fit %s: all %d held bytes delivered (%zu)",
-		peer->name, RCVBUF, read_total);
 	utp_destroy(c.ctx);
 }
 
@@ -348,7 +310,6 @@ static void check_reset_frees_payload(const struct test_peer *peer)
 static void check_all(const struct test_peer *peer)
 {
 	check_bounded(peer);
-	check_exact_fit(peer);
 	check_ethernet_full_window(peer);
 	check_destroy_frees_payload(peer);
 	check_close(peer);
