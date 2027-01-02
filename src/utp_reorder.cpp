@@ -193,14 +193,6 @@ UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16_t pk_seq_nr, con
 	// In CS_FIN_SENT nothing more is read, so track only the sequence number.
 	const size_t held = state == CS_FIN_SENT ? 0 : len;
 
-	// Drop a payload past the cap without SACKing it, so the peer resends it.
-	if (held > 0 && reorder_bytes + held > reorder_cap()) {
-		UTP_DEBUG_LOG(log, "Got out of order data past reorder buffer cap "
-			"reorder_count:%u reorder_bytes:%u len:%u", reorder_count,
-			(unsigned)reorder_bytes, (unsigned)held);
-		return HoldResult::REFUSED;
-	}
-
 	// The peer sets seqnr: the REORDER_BUFFER_MAX_SIZE check in receive_payload()
 	// limits the growth.
 	inbuf.ensure_size(pk_seq_nr + 1, seqnr + 1);

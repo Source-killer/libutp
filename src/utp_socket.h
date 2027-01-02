@@ -120,19 +120,6 @@ static const char *const statenames[] = {
 };
 #endif
 
-// Largest uTP payload at the 1500-byte Ethernet MTU that utp_route_udp_mtu() caps at
-// (POOLED_PACKET_DATA less the 20-byte uTP header: 1452 bytes).
-static constexpr size_t REORDER_MAX_PACKET_PAYLOAD = POOLED_PACKET_DATA - sizeof(PacketFormatV1);
-
-// The least payload bytes a socket may hold in the reorder buffer, whatever its opt_rcvbuf:
-// 1023 packets of Ethernet size, 1,485,396 bytes. reorder_cap() is higher for an opt_rcvbuf
-// above 742,698 bytes.
-// 1023 is the most data packets upstream libutp has in flight: 1024 slots, one kept for the FIN.
-// Only a sender that goes past the window can make a socket hold more than opt_rcvbuf.
-// A floor for all REORDER_BUFFER_MAX_SIZE - 1 slots would double the memory that each peer can
-// make a socket hold.
-static constexpr size_t REORDER_BUFFER_MIN_CAP = 1023 * REORDER_MAX_PACKET_PAYLOAD;
-
 // The path MTU search of one connection
 struct MtuSearch {
 	// Origin of ceiling; governs mtu_probe_lost() and mtu_reset() for probes at or below it
@@ -513,13 +500,10 @@ struct UTPSocket {
 	{
 		return (seq - ack_nr - 1) & SEQ_NR_MASK;
 	}
-	// The most payload bytes the reorder buffer may hold: a memory limit against a sender that
-	// goes past the window. One that keeps to get_rcv_window() stays within opt_rcvbuf.
-	[[nodiscard]] size_t reorder_cap() const noexcept { return std::max(2 * opt_rcvbuf, REORDER_BUFFER_MIN_CAP); }
 	// What hold_out_of_order() did with a packet
 	enum class HoldResult : uint8_t {
 		DROPPED, // past the peer's FIN, or held already: send no ACK
-		REFUSED, // over reorder_cap(), or no memory: send an ACK, which does not SACK it
+		REFUSED, // no memory: send an ACK, which does not SACK it
 		HELD,    // send an ACK
 	};
 	// Whether an out-of-order packet `seqnr` past the next expected is past EOF or already held.

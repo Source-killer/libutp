@@ -1,10 +1,10 @@
 /*
- * What libutp does with each out-of-order packet: hold it and ACK it, drop it, or refuse it past
- * the reorder buffer's cap. The overhead statistics tell how much of a packet libutp kept.
+ * What libutp does with each out-of-order packet: hold it, or drop it (a copy, past EOF, past the
+ * receive window). The overhead statistics tell how much of a packet libutp kept.
  */
 #include "utp_test.h"
 
-enum { ID = 0x2000, SEQ = 1000, LEN = 100, BIG = 60000, FIT = 1023 * 1452 / BIG };
+enum { ID = 0x2000, SEQ = 1000, LEN = 100, BIG = 60000, RCVBUF = 200000, FIT = RCVBUF / BIG };
 
 static size_t overhead; // of the last packet received
 static int reads;
@@ -69,14 +69,15 @@ static void check_empty_entry(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// A packet past the cap is all overhead.
+// A packet past the window is all overhead.
 static void check_refused_overhead(const struct test_peer *peer)
 {
 	struct test_conn c = accept_counted(peer);
+	utp_setsockopt(c.s, UTP_RCVBUF, RCVBUF);
 	test_send_seq(&c, SEQ + 2, BIG);
 	size_t const held = overhead;
 	for (int seq = SEQ + 3; seq <= SEQ + 2 + FIT; seq++) test_send_seq(&c, (uint16_t)seq, BIG);
-	test_expect(overhead == held + BIG, "hold %s: overhead %zu held, %zu past the cap", peer->name,
+	test_expect(overhead == held + BIG, "hold %s: overhead %zu held, %zu past the window", peer->name,
 		held, overhead);
 	utp_destroy(c.ctx);
 }

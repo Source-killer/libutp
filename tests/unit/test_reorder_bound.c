@@ -1,8 +1,6 @@
 /*
  * libutp's reorder buffer: payload bytes held while an earlier packet is
- * missing are bounded by max(2 * UTP_RCVBUF, 1023 * 1452) bytes: twice the
- * window, or 1023 packets (upstream libutp's flight limit) of Ethernet's
- * 1452-byte uTP payload. Only a peer that sends past the window gets there. Packets past the cap are dropped and the
+ * missing are bounded by the receive window. Packets past it are dropped and the
  * ACK that answers them does not SACK them, so the peer resends them. Once the
  * socket is closed nothing more is read, so utp_close() frees held payloads and
  * packets arriving in CS_FIN_SENT keep only their sequence numbers.
@@ -31,8 +29,7 @@ enum {
 	ID = 0x2000,
 	SEQ = 1000,
 	MAX_ETH_PAYLOAD = 1500 - 20 - 8 - 20, // Ethernet MTU less IPv4, UDP and uTP headers
-	SMALL_RCVBUF = 60 * 1024,
-	REORDER_CAP = 1023 * MAX_ETH_PAYLOAD, // the cap with SMALL_RCVBUF: 1,485,396 bytes
+	RCVBUF = 1023 * MAX_ETH_PAYLOAD, // 1,485,396 bytes
 	BIG_PKT = 60000
 };
 
@@ -91,14 +88,14 @@ static struct test_conn accept_verified(const struct test_peer *peer, size_t pkt
 	return c;
 }
 
-// REORDER_CAP holds 24 packets of 60,000 bytes (1,440,000 bytes); the 25th would
-// exceed the cap and is dropped without being SACKed. Filling the hole delivers the
+// RCVBUF holds 24 packets of 60,000 bytes (1,440,000 bytes); the 25th would
+// exceed the window and is dropped without being SACKed. Filling the hole delivers the
 // held packets in order, and resending the dropped ones delivers the rest.
 static void check_bounded(const struct test_peer *peer)
 {
-	enum { HELD = REORDER_CAP / BIG_PKT, TOTAL = HELD + 6 };
+	enum { HELD = RCVBUF / BIG_PKT, TOTAL = HELD + 6 };
 	struct test_conn c = accept_verified(peer, BIG_PKT);
-	utp_setsockopt(c.s, UTP_RCVBUF, SMALL_RCVBUF);
+	utp_setsockopt(c.s, UTP_RCVBUF, RCVBUF);
 
 	for (uint16_t seq = SEQ + 2; seq < (uint16_t)(SEQ + 2 + TOTAL); seq++)
 		test_send_seq(&c, seq, BIG_PKT);
@@ -132,7 +129,7 @@ static void check_bounded(const struct test_peer *peer)
 	test_expect(acked && test_ack_of(test_sent) == (uint16_t)(SEQ + 1 + TOTAL),
 		"bounded %s: ack_nr %d (%u)", peer->name, SEQ + 1 + TOTAL, test_ack_of(test_sent));
 
-	// The drain gave back the whole cap: as many packets fit behind a new hole.
+	// The drain gave back the whole window: as many packets fit behind a new hole.
 	for (uint16_t seq = SEQ + 3 + TOTAL; seq < (uint16_t)(SEQ + 3 + TOTAL + HELD); seq++)
 		test_send_seq(&c, seq, BIG_PKT);
 	acked = test_flush_ack(&c);
@@ -142,50 +139,49 @@ static void check_bounded(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// Exact boundary: REORDER_CAP bytes fit, REORDER_CAP + 1 is dropped.
-static void check_exact_cap(const struct test_peer *peer)
+// Exact boundary: RCVBUF bytes fit, RCVBUF + 1 is dropped.
+static void check_exact_fit(const struct test_peer *peer)
 {
-	enum { HELD = REORDER_CAP / BIG_PKT, REM = REORDER_CAP - HELD * BIG_PKT };
+	enum { HELD = RCVBUF / BIG_PKT, REM = RCVBUF - HELD * BIG_PKT };
 	struct test_conn c = accept_verified(peer, 0);
-	utp_setsockopt(c.s, UTP_RCVBUF, SMALL_RCVBUF);
+	utp_setsockopt(c.s, UTP_RCVBUF, RCVBUF);
 
 	for (uint16_t seq = SEQ + 2; seq < (uint16_t)(SEQ + 2 + HELD); seq++)
 		test_send_seq(&c, seq, BIG_PKT);
 	(void)test_flush_ack(&c);
 
-	// 1 byte over the cap is dropped and answered with an ACK without SACKing it.
+	// 1 byte over the window is dropped and answered with an ACK without SACKing it.
 	test_send_seq(&c, (uint16_t)(SEQ + 2 + HELD), REM + 1);
 	int acked = test_flush_ack(&c);
 	test_expect(acked && test_ack_of(test_sent) == SEQ
 		&& test_sack_of_sent(NULL) == ((1u << HELD) - 1u),
-		"exact cap %s: 1 byte over cap dropped and acked", peer->name);
+		"exact fit %s: 1 byte over the window dropped and acked", peer->name);
 
 	// Exactly filling the remaining bytes succeeds and is SACKed.
 	test_send_seq(&c, (uint16_t)(SEQ + 2 + HELD), REM);
 	acked = test_flush_ack(&c);
 	test_expect(acked && test_ack_of(test_sent) == SEQ
 		&& test_sack_of_sent(NULL) == ((1u << (HELD + 1)) - 1u),
-		"exact cap %s: exact cap held and SACKed", peer->name);
+		"exact fit %s: exact fit held and SACKed", peer->name);
 
-	// A 1-byte packet past the full cap is dropped.
+	// A 1-byte packet past the full window is dropped.
 	test_send_seq(&c, (uint16_t)(SEQ + 3 + HELD), 1);
 	acked = test_flush_ack(&c);
 	test_expect(acked && test_ack_of(test_sent) == SEQ
 		&& test_sack_of_sent(NULL) == ((1u << (HELD + 1)) - 1u),
-		"exact cap %s: 1 byte past full cap dropped", peer->name);
+		"exact fit %s: 1 byte past the full window dropped", peer->name);
 
 	test_send_seq(&c, SEQ + 1, 10);
-	test_expect(read_total == 10 + REORDER_CAP, "exact cap %s: all %d held bytes delivered (%zu)",
-		peer->name, REORDER_CAP, read_total);
+	test_expect(read_total == 10 + RCVBUF, "exact fit %s: all %d held bytes delivered (%zu)",
+		peer->name, RCVBUF, read_total);
 	utp_destroy(c.ctx);
 }
 
-// 1023 Ethernet packets (1452-byte payload) behind a hole fit under the cap, even with a
-// small UTP_RCVBUF.
+// 1023 Ethernet packets (1452-byte payload) behind a hole fit in a window of that size.
 static void check_ethernet_full_window(const struct test_peer *peer)
 {
 	struct test_conn c = accept_verified(peer, MAX_ETH_PAYLOAD);
-	utp_setsockopt(c.s, UTP_RCVBUF, SMALL_RCVBUF);
+	utp_setsockopt(c.s, UTP_RCVBUF, RCVBUF);
 
 	for (uint16_t seq = SEQ + 2; seq <= SEQ + 1 + 1023; seq++)
 		test_send_seq(&c, seq, MAX_ETH_PAYLOAD);
@@ -207,28 +203,6 @@ static void check_ethernet_full_window(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// A larger UTP_RCVBUF raises the cap to twice its size.
-static void check_large_rcvbuf(const struct test_peer *peer)
-{
-	enum { RCVBUF = 1024 * 1024, HELD = 2 * RCVBUF / BIG_PKT };
-	struct test_conn c = accept_verified(peer, BIG_PKT);
-	utp_setsockopt(c.s, UTP_RCVBUF, RCVBUF);
-
-	for (uint16_t seq = SEQ + 2; seq < (uint16_t)(SEQ + 2 + HELD + 4); seq++)
-		test_send_seq(&c, seq, BIG_PKT);
-	int const acked = test_flush_ack(&c);
-	test_expect(acked && test_ack_of(test_sent) == SEQ,
-		"large rcvbuf %s: ack_nr still %d", peer->name, SEQ);
-	size_t const bits = test_sack_bit_count(NULL);
-	test_expect(bits == HELD, "large rcvbuf %s: %d packets held and SACKed (got %zu)",
-		peer->name, HELD, bits);
-
-	test_send_seq(&c, SEQ + 1, BIG_PKT);
-	test_expect(read_total == (size_t)(HELD + 1) * BIG_PKT && !read_mismatch,
-		"large rcvbuf %s: %d packets read (%zu bytes)", peer->name, HELD + 1, read_total);
-	utp_destroy(c.ctx);
-}
-
 // Destroying the context of an open socket frees what it holds.
 static void check_destroy_frees_payload(const struct test_peer *peer)
 {
@@ -246,7 +220,7 @@ static void check_destroy_frees_payload(const struct test_peer *peer)
 static void check_close(const struct test_peer *peer)
 {
 	struct test_conn c = test_accept(peer, ID, SEQ);
-	utp_setsockopt(c.s, UTP_RCVBUF, SMALL_RCVBUF);
+	utp_setsockopt(c.s, UTP_RCVBUF, RCVBUF);
 
 	for (uint16_t seq = SEQ + 2; seq <= SEQ + 16; seq++) test_send_seq(&c, seq, BIG_PKT);
 	(void)test_flush_ack(&c);
@@ -257,7 +231,7 @@ static void check_close(const struct test_peer *peer)
 	long const held = heap_in_use();
 	utp_close(c.s);
 	long const closed = heap_in_use();
-	// More bytes than the cap: none of them count toward it.
+	// More bytes than the window: none of them count toward it.
 	for (uint16_t seq = SEQ + 17; seq <= SEQ + 42; seq++) test_send_seq(&c, seq, BIG_PKT);
 	long const after = heap_in_use();
 	if (held >= 0) {
@@ -315,11 +289,11 @@ static void check_close_during_drain(const struct test_peer *peer)
 // payloads immediately and leaving room for pre-EOF out-of-order packets.
 static void check_fin_prunes_trailing(const struct test_peer *peer)
 {
-	enum { HELD = REORDER_CAP / BIG_PKT };
+	enum { HELD = RCVBUF / BIG_PKT };
 	struct test_conn c = accept_verified(peer, 0);
-	utp_setsockopt(c.s, UTP_RCVBUF, SMALL_RCVBUF);
+	utp_setsockopt(c.s, UTP_RCVBUF, RCVBUF);
 
-	// Fill the cap with packets numbered past the future eof_pkt (SEQ + 3).
+	// Fill the window with packets numbered past the future eof_pkt (SEQ + 3).
 	for (uint16_t seq = SEQ + 4; seq < (uint16_t)(SEQ + 4 + HELD); seq++)
 		test_send_seq(&c, seq, BIG_PKT);
 	long const held = heap_in_use();
@@ -374,9 +348,8 @@ static void check_reset_frees_payload(const struct test_peer *peer)
 static void check_all(const struct test_peer *peer)
 {
 	check_bounded(peer);
-	check_exact_cap(peer);
+	check_exact_fit(peer);
 	check_ethernet_full_window(peer);
-	check_large_rcvbuf(peer);
 	check_destroy_frees_payload(peer);
 	check_close(peer);
 	check_close_during_drain(peer);

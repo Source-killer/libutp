@@ -280,17 +280,18 @@ static size_t receive_payload(UTPSocket *conn, const uint16_t pk_seq_nr, const u
 
 	const size_t len = (size_t)(packet_end - data);
 
-	// Drop payloads larger than the room in the read buffer so a peer ignoring wnd_size cannot grow the
-	// application's read buffer without bound. Empty payloads (e.g. a payloadless ST_FIN) and
+	// Drop payloads past UTP_RCVBUF so a peer ignoring wnd_size cannot grow the reorder buffer or
+	// the application's read buffer without bound. Empty payloads (e.g. a payloadless ST_FIN) and
 	// CS_FIN_SENT deliver no bytes to the application.
 	if (len > 0 && conn->state != CS_FIN_SENT) {
-		// Not get_rcv_window(): held bytes must not keep out the packet that fills the hole.
-		const bool fits = conn->rcvbuf_room() >= len;
+		const size_t room = conn->rcvbuf_room();
 		// UTP_GET_READ_BUFFER_SIZE may have closed, aborted, or re-entered delivery on this socket.
 		if (!should_accept_payload(conn, pk_seq_nr, seqnr)) {
 			return 0;
 		}
-		if (!fits && conn->state != CS_FIN_SENT) {
+		// Held bytes must not keep out the packet that fills the hole: only its arrival frees them.
+		const size_t needed = seqnr == 0 ? len : conn->reorder_bytes + len;
+		if (needed > room && conn->state != CS_FIN_SENT) {
 			// Tell the sender our current receive window without acknowledging this packet.
 			conn->schedule_ack();
 			return 0;

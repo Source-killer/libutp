@@ -1,6 +1,7 @@
 /*
  * Payloads larger than the room in the read buffer (UTP_RCVBUF minus
- * UTP_GET_READ_BUFFER_SIZE) are dropped without advancing ack_nr or SACKing
+ * UTP_GET_READ_BUFFER_SIZE, and minus the held bytes for an out-of-order
+ * payload) are dropped without advancing ack_nr or SACKing
  * them, and an ACK is scheduled so the sender learns the window. Empty
  * payloads (payloadless ST_FIN) and closed sockets (CS_FIN_SENT) deliver no
  * bytes to the application and are not dropped for a full read buffer.
@@ -135,23 +136,26 @@ static void check_out_of_order_drop(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// Held out-of-order bytes past UTP_RCVBUF (within reorder_cap()) must not stop
-// the missing packet from being accepted when the application buffer has room.
+// Held bytes that fill the window keep out more out-of-order data, but not the missing packet:
+// nothing else frees them.
 static void check_reorder_hole_no_deadlock(const struct test_peer *peer)
 {
 	struct test_conn c = open_buffered(peer);
 	test_send_seq(&c, SEQ + 2, 600);
-	test_send_seq(&c, SEQ + 3, 600); // 1200B held > RCVBUF (1000)
+	test_send_seq(&c, SEQ + 3, 401); // 1 byte past the window: dropped
+	test_send_seq(&c, SEQ + 3, 400);
+	test_send_seq(&c, SEQ + 4, 1); // window 0: dropped
 	int acked = test_flush_ack(&c);
-	test_expect(acked && test_ack_of(test_sent) == SEQ && test_sack_of_sent(NULL) == 0x3u,
-		"no deadlock %s: both held packets SACKed (0x%x)", peer->name,
-		(unsigned)test_sack_of_sent(NULL));
+	test_expect(acked && test_ack_of(test_sent) == SEQ && test_sack_of_sent(NULL) == 0x3u
+		&& test_wnd_size_of(test_sent) == 0,
+		"no deadlock %s: a full window held and SACKed (0x%x, wnd %u)", peer->name,
+		(unsigned)test_sack_of_sent(NULL), test_wnd_size_of(test_sent));
 
 	test_send_seq(&c, SEQ + 1, 600);
 	acked = test_flush_ack(&c);
-	test_expect(acked && app_read_total == 1800 && test_ack_of(test_sent) == SEQ + 3
+	test_expect(acked && app_read_total == 1600 && test_ack_of(test_sent) == SEQ + 3
 		&& test_sent[1] == 0,
-		"no deadlock %s: hole-filling packet drains all 1800B (%zu, ack %u)",
+		"no deadlock %s: hole-filling packet drains all 1600B (%zu, ack %u)",
 		peer->name, app_read_total, test_ack_of(test_sent));
 	utp_destroy(c.ctx);
 }
