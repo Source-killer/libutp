@@ -240,7 +240,14 @@ static uint64_t on_udp_mtu(utp_callback_arguments *a)
 }
 
 static uint64_t on_ms(utp_callback_arguments *a) { (void)a; return now_ms; }
-static uint64_t on_us(utp_callback_arguments *a) { (void)a; return now_ms * 1000; }
+// Each read is later than the one before, as on a real clock: packets sent in one ms differ.
+static uint64_t on_us(utp_callback_arguments *a)
+{
+	static uint64_t last;
+	(void)a;
+	last = last < now_ms * 1000 ? now_ms * 1000 : last + 1;
+	return last;
+}
 static uint64_t on_random(utp_callback_arguments *a) { return a->context == ctx_a ? random_a++ : random_b++; }
 static uint64_t on_accept(utp_callback_arguments *a) { sock_b = a->socket; return 0; }
 static uint64_t on_read_buffer_size(utp_callback_arguments *a) { (void)a; return unread; }
