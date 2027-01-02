@@ -30,10 +30,11 @@ done
 echo "one loss: $failed of 100 failed, at most $max bytes unread of $rcvbuf"
 
 for rate in 0.01 0.05; do
-	for seed in $(seq 1 50); do
+	times=$(for seed in $(seq 1 50); do
 		run -t 60000 -R 20000 -L $rate -s "$seed"
 		echo "$done_s"
-	done | awk -v r=$rate '$1 != "" { s += $1; n++ }
+	done) || exit 2
+	echo "$times" | awk -v r=$rate '$1 != "" { s += $1; n++ }
 		END { printf "loss %s: %d of %d done, mean %.2f s\n", r, n, NR, n ? s / n : 0 }'
 done
 

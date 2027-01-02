@@ -344,7 +344,7 @@ int main(int argc, char **argv)
 			char *e;
 			rcvbuf = (int)strtol(optarg, &e, 0);
 			if (*e == ':') read_from_ms = strtoull(e + 1, &e, 0);
-			if (*e == ':') unread = strtoul(e + 1, &e, 0);
+			if (*e == ':') peak_unread = unread = strtoul(e + 1, &e, 0);
 			if (*e != '\0' || rcvbuf <= 0) return 2;
 			break;
 		}
