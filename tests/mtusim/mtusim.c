@@ -1,5 +1,5 @@
 /*
- * Path MTU scenarios for the libutp MTU stack. Two libutp contexts on one
+ * Path MTU and slow reader scenarios for libutp. Two libutp contexts on one
  * fake clock, 5 ms each way; A connects to B and writes bytes of 0x5a (zero
  * bytes would decode as BitTorrent keep-alives). The link from A to B has an
  * IP MTU; a datagram over it is dropped if A sent it with UTP_UDP_DONTFRAG
@@ -36,12 +36,16 @@
  *     -A R        drop each B -> A packet (ACK) with probability R
  *     -I R        drop each ICMP report with probability R
  *     -J MS       add 0 to MS ms of delay to each packet: the link reorders
+ *     -R BYTES[:MS[:N]]  B's UTP_RCVBUF, and an application that buffers what it
+ *                 gets: it reads nothing until MS ms after the SYN, then all
+ *                 of it every 10 ms. N bytes are in the buffer at the start
  * -A, -I and -J each draw from their own stream, seeded by -s, so adding one
  * does not change which packets -L drops.
- * The last line, "stats:", sums up the MTU search for scripts.
+ * The last line, "stats:", sums up the run for scripts.
  *
  * Built with the tests, as <build>/tests/mtusim/mtusim; runs.sh repeats it
- * over seeds, and mtusim-regress.py compares two builds over regress.yaml.
+ * over seeds, mtusim-regress.py compares two builds over regress.yaml, and
+ * slow-reader.sh runs the -R scenarios.
  * Read the capture: tshark -r - -d udp.port==6881,bt-utp < out.pcap
  */
 #include <libutp/utp.h>
@@ -71,7 +75,7 @@ static long udp_mtu = -1, udp_mtu2 = -1, path_mtu = 65535, path_mtu2 = -1;
 static uint64_t udp_mtu_at, path_mtu_at, write2_at, end_ms = 5000;
 static size_t total = 100000, total2, written;
 static uint8_t payload[1 << 22];
-static utp_socket *sock_a;
+static utp_socket *sock_a, *sock_b;
 static double loss_rate;
 static int loss_burst = 1, burst_left;
 static uint64_t burst_ms; // a burst drops only packets sent within 1 ms of its first
@@ -79,6 +83,10 @@ static long seed = 1;
 static uint64_t write_every; // -W: repeat the -w write every this many ms
 static double ack_loss, icmp_loss; // -A, -I
 static uint64_t jitter_ms; // -J
+enum { READ_EVERY_MS = 10 };
+static int rcvbuf; // -R, 0: B's application reads at once
+static uint64_t read_from_ms;
+static size_t unread, peak_unread; // in the buffer of B's application
 static unsigned short ack_rng[3], icmp_rng[3], jitter_rng[3];
 static size_t writes2; // -w writes so far
 // DF DATA packets that reached B, MTU [ACK] lines, the first [DONE]
@@ -234,7 +242,8 @@ static uint64_t on_udp_mtu(utp_callback_arguments *a)
 static uint64_t on_ms(utp_callback_arguments *a) { (void)a; return now_ms; }
 static uint64_t on_us(utp_callback_arguments *a) { (void)a; return now_ms * 1000; }
 static uint64_t on_random(utp_callback_arguments *a) { return a->context == ctx_a ? random_a++ : random_b++; }
-static uint64_t on_accept(utp_callback_arguments *a) { (void)a; return 0; }
+static uint64_t on_accept(utp_callback_arguments *a) { sock_b = a->socket; return 0; }
+static uint64_t on_read_buffer_size(utp_callback_arguments *a) { (void)a; return unread; }
 static void write_more(utp_socket *s)
 {
 	size_t const want = total + total2 * writes2;
@@ -263,6 +272,11 @@ static uint64_t on_read(utp_callback_arguments *a)
 		received += a->len;
 		if (received == total || received == total + total2)
 			printf("%8.3f  B has all %zu bytes\n", t(), received);
+		if (rcvbuf > 0) {
+			unread += a->len;
+			if (unread > peak_unread) peak_unread = unread;
+			return 0;
+		}
 	}
 	utp_read_drained(a->socket);
 	return 0;
@@ -303,7 +317,7 @@ static void set_addr(struct sockaddr_storage *s, const char *ip)
 int main(int argc, char **argv)
 {
 	int loopback = 0, opt;
-	while ((opt = getopt(argc, argv, "6lu:U:p:P:iFDd:b:w:t:r:qL:s:W:A:I:J:")) != -1) {
+	while ((opt = getopt(argc, argv, "6lu:U:p:P:iFDd:b:w:t:r:qL:s:W:A:I:J:R:")) != -1) {
 		switch (opt) {
 		case '6': ipv6 = 1; break;
 		case 'l': loopback = 1; break;
@@ -326,6 +340,14 @@ int main(int argc, char **argv)
 		case 'A': ack_loss = strtod(optarg, NULL); break;
 		case 'I': icmp_loss = strtod(optarg, NULL); break;
 		case 'J': jitter_ms = strtoull(optarg, NULL, 0); break;
+		case 'R': {
+			char *e;
+			rcvbuf = (int)strtol(optarg, &e, 0);
+			if (*e == ':') read_from_ms = strtoull(e + 1, &e, 0);
+			if (*e == ':') unread = strtoul(e + 1, &e, 0);
+			if (*e != '\0' || rcvbuf <= 0) return 2;
+			break;
+		}
 		default: return 2;
 		}
 	}
@@ -354,6 +376,10 @@ int main(int argc, char **argv)
 	utp_set_callback(ctx_a, UTP_ON_CONNECT, on_connect);
 	utp_set_callback(ctx_a, UTP_ON_STATE_CHANGE, on_state);
 	utp_set_callback(ctx_b, UTP_ON_ACCEPT, on_accept);
+	if (rcvbuf > 0) utp_set_callback(ctx_b, UTP_GET_READ_BUFFER_SIZE, on_read_buffer_size);
+	// Without -R the receive window holds a whole write. The link has no speed limit: the flight
+	// would fill a smaller window, and the MTU search would wait for that.
+	utp_context_set_option(ctx_b, UTP_RCVBUF, rcvbuf > 0 ? rcvbuf : (int)sizeof payload);
 
 	sock_a = utp_create_socket(ctx_a);
 	utp_connect(sock_a, (const struct sockaddr *)&addr_b, addr_len);
@@ -382,13 +408,18 @@ int main(int argc, char **argv)
 		}
 		utp_check_timeouts(ctx_a);
 		utp_check_timeouts(ctx_b);
+		if (unread > 0 && sock_b != NULL && now_ms - START_MS >= read_from_ms
+			&& now_ms % READ_EVERY_MS == 0) {
+			unread = 0;
+			utp_read_drained(sock_b);
+		}
 	}
 	printf("%8.3f  end: A wrote %zu bytes, %zu DATA packets, %zu of them 596 bytes or less\n", t(), written, data_pkts, floor_pkts);
 	utp_socket_stats const *st = utp_get_stats(sock_a);
-	printf("stats: probes:%u lost_counted:%u delivered:%zu acked:%zu untracked:%zu done_floor:%ld done_ms:%llu last_floor:%ld received:%zu\n",
+	printf("stats: probes:%u lost_counted:%u delivered:%zu acked:%zu untracked:%zu done_floor:%ld done_ms:%llu last_floor:%ld received:%zu peak_unread:%zu\n",
 		st ? st->mtu_probes : 0, st ? st->mtu_probes_lost : 0, probes_delivered, probe_acks,
 		probes_delivered > probe_acks ? probes_delivered - probe_acks : 0, done_floor,
-		(unsigned long long)done_ms, last_floor, received);
+		(unsigned long long)done_ms, last_floor, received, peak_unread);
 	if (fclose(pcap) != 0) { perror("pcap"); return 1; }
 	utp_destroy(ctx_a);
 	utp_destroy(ctx_b);
