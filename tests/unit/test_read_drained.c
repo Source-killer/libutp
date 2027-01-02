@@ -237,7 +237,8 @@ static void check_in_on_read(const struct test_peer *peer)
 	uint16_t const missing = (uint16_t)(c.peer_seq + 1);
 	for (uint16_t i = 1; i <= 3; i++)
 		test_send_seq(&c, (uint16_t)(missing + i), 100);
-	test_expect(test_flush_ack(&c) && sent_window(500), "%s: SACK advertises 500", peer->name);
+	test_expect(test_flush_ack(&c) && sent_window(500 - 3 * 100),
+		"%s: SACK advertises 500 less the held bytes", peer->name);
 
 	utp_set_callback(c.ctx, UTP_ON_READ, on_read_drain);
 	size_t const before = test_sent_count;

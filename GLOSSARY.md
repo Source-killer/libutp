@@ -71,8 +71,9 @@ The most bytes in flight that the sender allows itself.
 _Avoid_: cwnd (except in comments about TCP)
 
 **Receive window**:
-The bytes a receiver can still take. Each packet advertises it. The sender's
-copy of the peer's value is **peer window** (max_window_user).
+The bytes a receiver can still take: UTP_RCVBUF less the bytes the application
+has not read and the bytes in the reorder buffer. Each packet advertises it. The
+sender's copy of the peer's value is **peer window** (max_window_user).
 
 **Zero window**:
 A receive window of 0. The sender then waits for it to open, or for the time

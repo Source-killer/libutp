@@ -1,8 +1,8 @@
 /*
  * libutp's reorder buffer: payload bytes held while an earlier packet is
- * missing are bounded by max(2 * UTP_RCVBUF, 1023 * 1452) bytes: a window
- * SACKed and another in flight, or 1023 packets (upstream libutp's flight limit)
- * of Ethernet's 1452-byte uTP payload. Packets past the cap are dropped and the
+ * missing are bounded by max(2 * UTP_RCVBUF, 1023 * 1452) bytes: twice the
+ * window, or 1023 packets (upstream libutp's flight limit) of Ethernet's
+ * 1452-byte uTP payload. Only a peer that sends past the window gets there. Packets past the cap are dropped and the
  * ACK that answers them does not SACK them, so the peer resends them. Once the
  * socket is closed nothing more is read, so utp_close() frees held payloads and
  * packets arriving in CS_FIN_SENT keep only their sequence numbers.
@@ -207,8 +207,7 @@ static void check_ethernet_full_window(const struct test_peer *peer)
 	utp_destroy(c.ctx);
 }
 
-// A larger UTP_RCVBUF raises the cap to twice its size: a sender with one packet lost
-// can have a window SACKed and another in flight.
+// A larger UTP_RCVBUF raises the cap to twice its size.
 static void check_large_rcvbuf(const struct test_peer *peer)
 {
 	enum { RCVBUF = 1024 * 1024, HELD = 2 * RCVBUF / BIG_PKT };

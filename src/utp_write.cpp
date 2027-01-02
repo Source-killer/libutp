@@ -320,7 +320,7 @@ void utp_read_drained(utp_socket *conn)
 			utp_update_clock(conn->ctx);
 			if (!accepts_window_update(conn) || rcvwin <= conn->last_rcv_win) return;
 			conn->send_ack();
-		// Schedule once the window has doubled or the buffer is empty: libtorrent counts every
+		// Schedule once the window has doubled or is all of opt_rcvbuf: libtorrent counts every
 		// ACK with the same ack_nr as a duplicate and resends at the third.
 		} else if (rcvwin >= std::min(2 * conn->last_rcv_win, conn->opt_rcvbuf)) {
 			conn->schedule_ack();

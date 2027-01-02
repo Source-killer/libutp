@@ -1,5 +1,5 @@
 /*
- * Payloads larger than the current receive window (UTP_RCVBUF minus
+ * Payloads larger than the room in the read buffer (UTP_RCVBUF minus
  * UTP_GET_READ_BUFFER_SIZE) are dropped without advancing ack_nr or SACKing
  * them, and an ACK is scheduled so the sender learns the window. Empty
  * payloads (payloadless ST_FIN) and closed sockets (CS_FIN_SENT) deliver no

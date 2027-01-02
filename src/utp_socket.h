@@ -128,8 +128,7 @@ static constexpr size_t REORDER_MAX_PACKET_PAYLOAD = POOLED_PACKET_DATA - sizeof
 // 1023 packets of Ethernet size, 1,485,396 bytes. reorder_cap() is higher for an opt_rcvbuf
 // above 742,698 bytes.
 // 1023 is the most data packets upstream libutp has in flight: 1024 slots, one kept for the FIN.
-// A sender stops counting SACKed packets toward cur_window, and get_rcv_window() does not
-// subtract held bytes, so while a hole persists such a sender can hold this much.
+// Only a sender that goes past the window can make a socket hold more than opt_rcvbuf.
 // A floor for all REORDER_BUFFER_MAX_SIZE - 1 slots would double the memory that each peer can
 // make a socket hold.
 static constexpr size_t REORDER_BUFFER_MIN_CAP = 1023 * REORDER_MAX_PACKET_PAYLOAD;
@@ -514,8 +513,8 @@ struct UTPSocket {
 	{
 		return (seq - ack_nr - 1) & SEQ_NR_MASK;
 	}
-	// The most payload bytes the reorder buffer may hold: one receive window SACKed and
-	// another in flight behind the same hole, as get_rcv_window() ignores held bytes.
+	// The most payload bytes the reorder buffer may hold: a memory limit against a sender that
+	// goes past the window. One that keeps to get_rcv_window() stays within opt_rcvbuf.
 	[[nodiscard]] size_t reorder_cap() const noexcept { return std::max(2 * opt_rcvbuf, REORDER_BUFFER_MIN_CAP); }
 	// What hold_out_of_order() did with a packet
 	enum class HoldResult : uint8_t {
@@ -536,13 +535,20 @@ struct UTPSocket {
 	// Free entries in the reorder buffer past eof_pkt
 	void drop_reorder_past_eof() noexcept;
 
-	// Calculates the current receive window
-	size_t get_rcv_window()
+	// The room left in the application's read buffer
+	size_t rcvbuf_room()
 	{
-		// Trim window down according to what's already in buffer.
 		const size_t numbuf = utp_call_get_read_buffer_size(this->ctx, this);
 		assert((int)numbuf >= 0);
 		return opt_rcvbuf > numbuf ? opt_rcvbuf - numbuf : 0;
+	}
+
+	// The receive window to advertise: the room in the read buffer less the held bytes. They take
+	// that room once the hole fills, and a sender does not count SACKed bytes as in flight.
+	size_t get_rcv_window()
+	{
+		const size_t room = rcvbuf_room();
+		return room > reorder_bytes ? room - reorder_bytes : 0;
 	}
 
 	void resend_lost_packets(uint16_t reported_end, uint64_t cut_send_nr);

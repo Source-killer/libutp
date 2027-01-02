@@ -533,8 +533,8 @@ static void check_older_data_wrap(const struct test_peer *peer)
 			"%s (wrap %d): second write 0xFFFF held by Nagle", peer->name, with_data);
 
 		// Peer's DATA elicits ST_STATE(seq_nr=0x0000, window=0).
-		read_buffered = RCVBUF;
 		test_send_seq(&c, c.peer_seq, 10);
+		read_buffered = RCVBUF;
 		test_expect(test_flush_ack(&c) && sent_window(0) && test_seq_of(test_sent) == 0x0000,
 			"%s (wrap %d): ST_STATE(seq 0) advertises 0", peer->name, with_data);
 
