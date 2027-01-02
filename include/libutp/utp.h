@@ -157,6 +157,8 @@ enum {
 	UTP_ON_READ,
 	UTP_ON_OVERHEAD_STATISTICS,
 	UTP_ON_STATE_CHANGE,
+	// The bytes the application has not read. A payload that does not fit in UTP_RCVBUF less this
+	// is dropped, and the peer resends it.
 	UTP_GET_READ_BUFFER_SIZE,
 	UTP_ON_DELAY_SAMPLE,
 	// The largest UDP payload the MTU search may probe, for a peer. The
@@ -178,7 +180,8 @@ enum {
     UTP_LOG_DEBUG,
 	// Buffer sizes in bytes, at least 1. Setting less returns -1 and changes nothing.
 	UTP_SNDBUF,	// the most bytes in flight; one full packet always fits, even if it is larger
-	UTP_RCVBUF,	// the receive window to advertise, less the bytes the application has not read;
+	UTP_RCVBUF,	// the receive window to advertise, less the bytes the application has not read and
+			// those held until a missing packet arrives; a payload past it is dropped;
 			// a window smaller than the peer's packets can stop the peer from sending for good
 	UTP_TARGET_DELAY,	// the queueing delay LEDBAT aims at, in us, at least 1; setting less returns -1
 				// Limit: a route change that adds more than this to outbound one-way delay
