@@ -236,35 +236,6 @@ static void deliver_in_order(UTPSocket *conn, const uint8_t *data, const size_t 
 	conn->schedule_ack();
 }
 
-// Whether `conn` can still accept incoming DATA or FIN packets and `pk_seq_nr` has not been
-// delivered, passed EOF, or already held in the reorder buffer. Sets `seqnr` to its offset past
-// the next expected packet.
-[[nodiscard]] static bool should_accept_payload(UTPSocket *const conn, const uint16_t pk_seq_nr,
-	unsigned &seqnr)
-{
-	if (conn->state != CS_CONNECTED
-		&& conn->state != CS_CONNECTED_FULL
-		&& conn->state != CS_FIN_SENT) {
-		return false;
-	}
-
-	seqnr = conn->past_expected(pk_seq_nr);
-	// A callback in utp_process_incoming() or UTP_GET_READ_BUFFER_SIZE handed us a copy of this
-	// packet, or UTP_ON_READ has it now.
-	if (seqnr >= REORDER_BUFFER_MAX_SIZE || (conn->reading && seqnr == 0)) {
-		++conn->_stats.nduprecv;
-		conn->schedule_ack();
-		return false;
-	}
-
-	// Past EOF or already held in the reorder buffer: drop silently (no ACK).
-	if (seqnr != 0 && conn->is_reorder_ignored(pk_seq_nr, seqnr)) {
-		return false;
-	}
-
-	return true;
-}
-
 static size_t receive_payload(UTPSocket *conn, const uint16_t pk_seq_nr, const uint8_t pk_flags,
 	const uint8_t *data, const uint8_t *packet_end)
 {
@@ -273,29 +244,35 @@ static size_t receive_payload(UTPSocket *conn, const uint16_t pk_seq_nr, const u
 		return 0;
 	}
 
-	unsigned seqnr;
-	if (!should_accept_payload(conn, pk_seq_nr, seqnr)) {
+	const size_t len = (size_t)(packet_end - data);
+	// First: UTP_GET_READ_BUFFER_SIZE may close, abort or re-enter delivery on this socket.
+	const bool reads = conn->state == CS_CONNECTED || conn->state == CS_CONNECTED_FULL;
+	const size_t room = len > 0 && reads ? conn->rcvbuf_room() : 0;
+
+	// The connection is not in a state that can accept data?
+	if (conn->state != CS_CONNECTED &&
+		conn->state != CS_CONNECTED_FULL &&
+		conn->state != CS_FIN_SENT) {
 		return 0;
 	}
 
-	const size_t len = (size_t)(packet_end - data);
+	// A callback handed us a copy of this packet.
+	const unsigned seqnr = conn->past_expected(pk_seq_nr);
+	if (seqnr >= REORDER_BUFFER_MAX_SIZE) {
+		++conn->_stats.nduprecv;
+		conn->schedule_ack();
+		return 0;
+	}
 
-	// Drop payloads past UTP_RCVBUF so a peer ignoring wnd_size cannot grow the reorder buffer or
-	// the application's read buffer without bound. Empty payloads (e.g. a payloadless ST_FIN) and
-	// CS_FIN_SENT deliver no bytes to the application.
-	if (len > 0 && conn->state != CS_FIN_SENT) {
-		const size_t room = conn->rcvbuf_room();
-		// UTP_GET_READ_BUFFER_SIZE may have closed, aborted, or re-entered delivery on this socket.
-		if (!should_accept_payload(conn, pk_seq_nr, seqnr)) {
-			return 0;
-		}
-		// Held bytes must not keep out the packet that fills the hole: only its arrival frees them.
-		const size_t needed = seqnr == 0 ? len : conn->reorder_bytes + len;
-		if (needed > room && conn->state != CS_FIN_SENT) {
-			// Tell the sender our current receive window without acknowledging this packet.
-			conn->schedule_ack();
-			return 0;
-		}
+	// Drop a payload past UTP_RCVBUF: a peer that ignores the window must not grow our buffers.
+	// Held bytes do not keep out the packet that fills the hole: only its arrival frees them.
+	if (seqnr != 0) {
+		const UTPSocket::HoldResult held = conn->hold_out_of_order(pk_seq_nr, seqnr, data, len, room);
+		if (held != UTPSocket::HoldResult::DROPPED) conn->schedule_ack();
+		if (held != UTPSocket::HoldResult::HELD) return 0;
+	} else if (len > room && conn->state != CS_FIN_SENT) {
+		conn->schedule_ack();
+		return 0;
 	}
 
 	// Is this a finalize packet?
@@ -310,12 +287,7 @@ static size_t receive_payload(UTPSocket *conn, const uint16_t pk_seq_nr, const u
 		conn->drop_reorder_past_eof();
 	}
 
-	if (seqnr != 0) {
-		const UTPSocket::HoldResult held = conn->hold_out_of_order(pk_seq_nr, seqnr, data, len);
-		conn->schedule_ack();
-		return held == UTPSocket::HoldResult::HELD ? len : 0;
-	}
-	deliver_in_order(conn, data, len);
+	if (seqnr == 0) deliver_in_order(conn, data, len);
 	return len;
 }
 

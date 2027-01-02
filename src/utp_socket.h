@@ -503,15 +503,13 @@ struct UTPSocket {
 	// What hold_out_of_order() did with a packet
 	enum class HoldResult : uint8_t {
 		DROPPED, // past the peer's FIN, or held already: send no ACK
-		REFUSED, // no memory: send an ACK, which does not SACK it
+		REFUSED, // past the window, or no memory: send an ACK, which does not SACK it
 		HELD,    // send an ACK
 	};
-	// Whether an out-of-order packet `seqnr` past the next expected is past EOF or already held.
-	// Counts already-held packets as duplicates.
-	[[nodiscard]] bool is_reorder_ignored(uint16_t pk_seq_nr, unsigned seqnr);
-	// Hold the packet `seqnr` past the next one expected, until the ones before it arrive
+	// Hold the packet `seqnr` past the next one expected, until the ones before it arrive.
+	// `room`: rcvbuf_room(), which all held bytes must fit in
 	[[nodiscard]] HoldResult hold_out_of_order(uint16_t pk_seq_nr, unsigned seqnr, const uint8_t *data,
-		size_t len);
+		size_t len, size_t room);
 	// Free payloads held in the reorder buffer, keeping only sequence markers
 	void drop_reorder_payload() noexcept;
 	// Free all entries held in the reorder buffer

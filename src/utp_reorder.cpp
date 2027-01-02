@@ -161,41 +161,45 @@ bool UTPSocket::deliver_held_packet()
 	return true;
 }
 
-bool UTPSocket::is_reorder_ignored(const uint16_t pk_seq_nr, const unsigned seqnr)
+// Getting an out of order packet.
+// The packet needs to be remembered and rearranged later.
+// Returns HELD if it keeps the packet, DROPPED or REFUSED if not.
+UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16_t pk_seq_nr, const unsigned seqnr,
+	const uint8_t *data, const size_t len, const size_t room)
 {
 	// if we have received a FIN packet, and the EOF-sequence number
 	// is lower than the sequence number of the packet we just received
 	// something is wrong.
 	if (got_fin && wrapping_compare_less(eof_pkt, pk_seq_nr, SEQ_NR_MASK)) {
 		UTP_DEBUG_LOG(log, "Got an invalid packet sequence number, past EOF "
-			"reorder_count:%u", reorder_count);
-		return true;
+			"reorder_count:%u len:%u (rb:%u)",
+			reorder_count, (unsigned)len, (unsigned)utp_call_get_read_buffer_size(ctx, this));
+		return HoldResult::DROPPED;
 	}
 
-	// Every entry in inbuf has seqnr < inbuf.mask (hold_out_of_order() grows inbuf to
-	// seqnr + 1 before inserting), so a larger seqnr cannot already be held.
-	if (seqnr < inbuf.mask && inbuf.get(pk_seq_nr) != NULL) {
+	// Grow the buffer before the check for a duplicate: in a buffer that is too small,
+	// pk_seq_nr wraps onto the slot of an older packet.
+	// The peer sets seqnr: the REORDER_BUFFER_MAX_SIZE check in receive_payload() limits the growth.
+	inbuf.ensure_size(pk_seq_nr + 1, seqnr + 1);
+
+	// Has this packet already been received? (i.e. a duplicate)
+	// If that is the case, just discard it.
+	if (inbuf.get(pk_seq_nr) != NULL) {
 		++_stats.nduprecv;
-		return true;
+
+		return HoldResult::DROPPED;
 	}
-
-	return false;
-}
-
-// Getting an out of order packet.
-// The packet needs to be remembered and rearranged later.
-// Returns HELD if it keeps the packet, DROPPED or REFUSED if not.
-UTPSocket::HoldResult UTPSocket::hold_out_of_order(const uint16_t pk_seq_nr, const unsigned seqnr,
-	const uint8_t *data, const size_t len)
-{
-	assert(!is_reorder_ignored(pk_seq_nr, seqnr));
 
 	// In CS_FIN_SENT nothing more is read, so track only the sequence number.
 	const size_t held = state == CS_FIN_SENT ? 0 : len;
 
-	// The peer sets seqnr: the REORDER_BUFFER_MAX_SIZE check in receive_payload()
-	// limits the growth.
-	inbuf.ensure_size(pk_seq_nr + 1, seqnr + 1);
+	// Drop a payload past the window without SACKing it, so the peer resends it.
+	if (held > 0 && reorder_bytes + held > room) {
+		UTP_DEBUG_LOG(log, "Got out of order data past the window "
+			"reorder_count:%u reorder_bytes:%u len:%u", reorder_count,
+			(unsigned)reorder_bytes, (unsigned)held);
+		return HoldResult::REFUSED;
+	}
 
 	// Allocate memory to fit the packet that needs to re-ordered, or store
 	// the empty sentinel when no payload bytes need to be kept.
